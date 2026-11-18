@@ -1,0 +1,22 @@
+{
+  "verified": true,
+  "archive_sha256": "14fd2a9508b9ec03f379e3c26cdf8a4d0651db6da820608ccb2ae58282124ce6",
+  "files": 346,
+  "commands": 10,
+  "hosted_tool_tests": {
+    "passed": 12,
+    "failed": 1
+  },
+  "original_local_tests": {
+    "passed": 13,
+    "failed": 0
+  },
+  "instrumented_local_test": {
+    "passed": 1,
+    "failed": 0,
+    "filtered": 4
+  },
+  "captured_feature_occurrences": 2,
+  "hosted_failure_resolved": false,
+  "scanner_fix_claimed": false
+}
