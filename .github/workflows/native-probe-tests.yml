@@ -41,7 +41,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Record original workflow and source
-        uses: actions/github-script@v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
@@ -74,7 +74,7 @@ jobs:
             fs.writeFileSync(process.env.RUNNER_TEMP + '/runner-source.json', encoded);
             core.notice(encoded, {title: 'runner-source-v1'});
       - name: Retain original source receipt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runner-source-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-source.json
@@ -85,9 +85,9 @@ jobs:
     runs-on: ${{ ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNNER_ROUTES || '{}')['ubuntu-24.04'] || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the pinned focused-test compiler
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Reject retired compiler acquisition and missing workflow triggers
         run: |
           python3 tools/test-retired-acquisition.py -v
@@ -97,10 +97,10 @@ jobs:
           set -euo pipefail
           {
             git rev-parse HEAD HEAD^{tree}
-            rustc +1.99.1 -vV
-            cargo +1.99.1 --version
+            rustc +1.100.1 -vV
+            cargo +1.100.1 --version
             sha256sum .github/workflows/native-probe-tests.yml crates/lustr-bench/Cargo.toml crates/lustr-bench/Cargo.lock crates/lustr-bench/src/bin/lustr-bench-gate.rs crates/lustr-bench/src/main.rs crates/lustr-bench/tests/routed.rs
-            cargo +1.99.1 test --manifest-path crates/lustr-bench/Cargo.toml --locked --bin lustr-bench-gate --test routed
+            cargo +1.100.1 test --manifest-path crates/lustr-bench/Cargo.toml --locked --bin lustr-bench-gate --test routed
           } 2>&1 | tee "$RUNNER_TEMP/cargo-gate-controls.log"
       - name: Reject invalid current performance and release assessments
         run: python3 tools/test-assess-current-performance.py -v
@@ -108,13 +108,13 @@ jobs:
         run: python3 tools/test-retained-results.py -v
       - name: Reject missing, conflicting and nonzero-work retention evidence
         env:
-          RUSTUP_TOOLCHAIN: '1.99.1'
-        run: cargo +1.99.1 test --manifest-path crates/lustr-bench/Cargo.toml --locked --bin lustr-mixed-bench
+          RUSTUP_TOOLCHAIN: '1.100.1'
+        run: cargo +1.100.1 test --manifest-path crates/lustr-bench/Cargo.toml --locked --bin lustr-mixed-bench
       - name: Verify owned daemon exit and cold-state lifecycle
-        run: cargo +1.99.1 test --manifest-path crates/lustr-bench/Cargo.toml --locked --bin lustr-bench --test native_state -- --test-threads=1
+        run: cargo +1.100.1 test --manifest-path crates/lustr-bench/Cargo.toml --locked --bin lustr-bench --test native_state -- --test-threads=1
       - name: Replay strict public project projections and reject private-field leakage
         run: |
-          cargo +1.99.1 build --manifest-path crates/lustr-bench/Cargo.toml --locked --example replay
+          cargo +1.100.1 build --manifest-path crates/lustr-bench/Cargo.toml --locked --example replay
           python3 tools/test-coordinator-campaign.py --replay crates/lustr-bench/target/debug/examples/replay
       - name: Recover encrypted originals and reject corrupt or misdirected evidence
         run: python3 tools/test-encrypted-evidence.py
@@ -127,15 +127,15 @@ jobs:
       - name: Test actual transient input isolation and failure recovery
         run: |
           set -euo pipefail
-          rustc +1.99.1 --edition=2024 --test crates/lustr-semantic/src/mixed_link_input.rs -o "$RUNNER_TEMP/link-input-tests"
+          rustc +1.100.1 --edition=2024 --test crates/lustr-semantic/src/mixed_link_input.rs -o "$RUNNER_TEMP/link-input-tests"
           "$RUNNER_TEMP/link-input-tests" 2>&1 | tee "$RUNNER_TEMP/link-input-tests.log"
       - name: Measure only the changed copy policy (not compiler speed)
         run: |
           set -euo pipefail
-          rustc +1.99.1 --edition=2024 -C opt-level=3 tools/measure-mixed-link-input.rs -o "$RUNNER_TEMP/link-input-probe"
+          rustc +1.100.1 --edition=2024 -C opt-level=3 tools/measure-mixed-link-input.rs -o "$RUNNER_TEMP/link-input-probe"
           {
             git rev-parse HEAD HEAD^{tree}
-            rustc +1.99.1 -vV
+            rustc +1.100.1 -vV
             uname -srm
             lscpu
             sha256sum crates/lustr-semantic/src/mixed_link_input.rs crates/lustr-semantic/src/mixed_objects.rs tools/measure-mixed-link-input.rs "$RUNNER_TEMP/link-input-probe"
@@ -143,7 +143,7 @@ jobs:
           "$RUNNER_TEMP/link-input-probe" "$RUNNER_TEMP/link-input-measurements" | tee "$RUNNER_TEMP/link-input-pairs.jsonl"
       - name: Preserve focused results including failed attempts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: link-input-evidence-${{ github.sha }}-${{ github.run_attempt }}
           if-no-files-found: error
