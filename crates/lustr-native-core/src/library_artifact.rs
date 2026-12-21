@@ -148,10 +148,10 @@ pub(crate) fn object_contents(bytes: &[u8], mapping: &BTreeMap<String, String>) 
     let file = object::File::parse(bytes).map_err(|error| error.to_string())?;
     let mut sections = Vec::new();
     for section in file.sections() {
-        let object::SectionFlags::Elf { sh_flags } = section.flags() else {
+        let object::SectionFlags::Elf { sh_flags, .. } = section.flags() else {
             return Err("non-ELF emitted section".into());
         };
-        if sh_flags & u64::from(object::elf::SHF_ALLOC) == 0 {
+        if sh_flags.0 & object::elf::SHF_ALLOC.0 == 0 {
             continue;
         }
         let mut relocations = Vec::new();
@@ -187,7 +187,7 @@ pub(crate) fn object_contents(bytes: &[u8], mapping: &BTreeMap<String, String>) 
             ]));
         }
         sections.push(
-            json!({"name":section.name().map_err(|error| error.to_string())?,"size":section.size(),"align":section.align(),"flags":sh_flags,
+            json!({"name":section.name().map_err(|error| error.to_string())?,"size":section.size(),"align":section.align(),"flags":sh_flags.0,
             "data_sha256":hash(section.data().map_err(|error| error.to_string())?),"relocations":relocations}),
         );
     }
