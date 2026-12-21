@@ -1,68 +1,81 @@
-# Native compiler requirement
+# lustr compiler contract
 
-The user clarified the project requirement after the rustc-based preview work.
-This contract supersedes the earlier plan to treat a Cargo coordinator plus a
-full Rust compatibility compiler as the project's implementation.
+Current direction: combine Lust's established fast compilation of its supported
+subset with complete Rust compilation through lustr.
 
-## Required behavior
+## Required result
 
-Lust is the starting compiler and must remain unchanged from its pinned upstream
-source. Everything it already supports must use Lust. Lustr-owned code must
-supply the remaining Rust language, library and crate behavior through qualified
-interfaces to that baseline. blueFe delivers the combined compiler.
+lustr is the project and toolchain name. It is not a requirement to invent an
+independent frontend or reconstruct Rust one feature at a time. Importing and
+using the upstream rustc implementation is explicitly permitted, with pinned
+source/toolchain identities, licenses, notices and provenance. blueFe packages
+the combined toolchain.
 
-The [upstream preservation policy](upstream-lust.md) requires both necessity and
-faster-results evidence for every proposed Lust divergence. No exception is
-currently admitted. Changing or renaming a copied Lust implementation, or
-applying an unrecorded generated patch, does not satisfy this rule.
+Preserve Lust's native path, incremental behavior and speed for the code and
+requests it supports. Full Rust, including no_std, may use the identified
+upstream Rust implementation. There is no requirement that every full-Rust
+feature match Lust's subset speed or be reimplemented before delivery.
 
-The intended result accepts unchanged full Rust projects while retaining and
-extending Lust's fast development compilation. Full language coverage and
-equivalent-workload speed are both requirements. Neither follows from a
-wrapper, a successful parse, an optimized rustc build, or a few fixtures.
+Use the simplest working combination of the existing implementations. Reuse
+prior code and qualification. Investigate an earlier failure before repeating
+its approach. A shell wrapper that merely finds an external stock compiler is
+not by itself the finished integration: deliver the matched components,
+selection rules, runtime/sysroot, Cargo behavior and real user commands.
 
-The integration must compose existing Lust-supported code and Lustr's additions
-in the same program. A bounded source-library interface now supplies native
-additions; full frontend and crate/metadata extension remain incomplete.
-Do not replace that work with source keyword guesses, a rustc wrapper, or an
-unproved edit to the upstream compiler.
+## Compiler and Cargo boundaries
 
-## Transitional components
+The finished destination includes automatic cooperation within mixed work,
+not only whole-target selection. An eligible native function and code requiring
+full Rust must execute in one unchanged output through real symbols, instance
+identities, layouts, FnAbi and drop/unwind contracts. Keep Lust's retained
+frontend and body-edit path useful without running full Rust analysis first.
+Repeated rustc_driver calls create fresh contexts; a daemon alone does not
+provide this reuse. Whole-target routing is an initial delivery step.
 
-The current `crates/lustr` coordinator's `auto` mode selects Cargo/rustc.
-The published `preview-2026.11.09-2` packages contain no native Lust compiler.
-Their full Rust support and performance evidence belong to the rustc
-compatibility path. They do not satisfy this native compiler requirement.
+Use one lustr-facing toolchain and Cargo's real graph, configuration, jobserver
+and parallel units. Preserve source, package/target selection, features, target,
+profiles, panic strategy, build scripts, proc macros and diagnostics.
 
-Keep existing compatibility tools usable while the replacement is developed.
-Their fallback must be explicit and must not count as native language coverage,
-native acceleration, or project completion. rustc remains useful as a bootstrap
-compiler and a differential oracle. Its optional Cranelift, frontend scheduling
-and compiler-build experiments are separate research.
+Lust has no rustc-compatible rlib/rmeta format. Do not fabricate metadata,
+dep-info or ABI compatibility. A unit requiring Rust metadata or unsupported
+semantics can use the full Rust implementation. Whole-target Lust compilation
+and mixing native objects with Rust crates are distinct contracts.
 
-The native compiler currently emits C/TinyCC development artifacts. It has no
-Rust rlib emitter, and its language and standard-library support remain
-incomplete. These are implementation gaps, not permission to reduce the full
-Rust requirement. A C object and an empty metadata file cannot substitute for
-Rust library metadata and ABI compatibility.
+Choose engines from actual request/artifact contracts and native results, not
+source keyword guesses. Unsupported native compilation may proceed through the
+full compiler before execution. Compilation errors stay errors when neither
+engine accepts. Never retry an already executed application or test through
+another compiler; preserve crashes and signals.
 
-## Evidence required for each expansion
+The existing full compiler runs through its proper executable startup. A prior
+late-loaded compiler-library experiment failed TLS initialization; importing
+the implementation does not justify repeating that failed loading mechanism.
 
-- First reproduce valid Rust rejected by native Lust, or a native behavior
-  differing from rustc. Preserve the source and first failure.
-- Implement the expansion in Lustr-owned code. Do not change the application to
-  avoid the feature or route its acceptance through rustc. Any necessary Lust
-  patch must first pass the separate necessity and faster-results admission gate.
-- Check native compilation, emitted artifacts and runtime results against the
-  oracle. Retain invalid-program rejection, ownership, panic and drop checks.
-- Test mixed programs containing existing and new native features. Check warm
-  daemon answers against cold native compilation after relevant edits.
-- Measure native cold, warm, no-op, body, signature, type and invalid edits
-  separately. Bind source, compiler, configuration and cache state. Retain
-  failures and regressions. Compiler-build and rustc-wrapper timings cannot
-  stand in for these measurements.
+## Source and delivery
 
-No universal speed ratio or proof of all Rust semantics is claimed by this
-contract. The requirement remains open until the actual compiler and its
-representative full-project evidence meet it. Memory-safety conversion remains
-future work and must preserve the working compiler's behavior.
+Preserve the pristine Lust reference and its [explicit integration policy](upstream-lust.md).
+Imports of Rust belong in separately identified source/toolchain components.
+The permission to import does not authorize unexplained changes to Lust,
+hidden overlays, changes to blueFe's protected pin, or license/history loss.
+
+The semantic-image and native language experiments remain retained research.
+Their missing traits, generic bodies or core records are not prerequisites for
+full Rust delivery through the imported implementation. Do not resume
+feature-by-feature reconstruction as the assumed architecture.
+
+## Qualification
+
+Check unchanged full Rust projects, real Cargo dependencies, build scripts,
+proc macros, tests, invalid Rust and panic/drop behavior. Exercise no_std with
+the real core/alloc identities and appropriate target/runtime/link evidence.
+A host-linked native example does not establish freestanding support.
+
+Measure the integrated Lust path against the same pinned Lust on equivalent
+supported work. Keep cold, no-op, edits, rejection and compile-plus-test results
+separate. Preserve regressions and exact identities. Upstream's speed results
+motivate this path but do not establish a ratio for an unmeasured integration.
+Full-Rust behavior and Lust-path performance are separate acceptance checks.
+
+Report actual engines, platforms, imports and limits. Do not claim independent
+Rust semantics or whole-toolchain memory safety. Keep source, failed firsts,
+published PR7, rollback, evidence and ownership intact.

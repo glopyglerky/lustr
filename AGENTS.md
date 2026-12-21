@@ -1,40 +1,33 @@
 # Work on this fork
 
+
 ## Current priority and ownership
 
-The user's later clarification makes native compiler expansion the current
-requirement: start with Lust, retain its fast compilation path for everything it
-supports, and extend that pipeline through Lustr to cover the full Rust language.
-blueFe delivers the combined toolchain. A coordinator that forwards full Rust
-to rustc and rustc build tuning do not complete this requirement. Migration
-toward memory-safe Rust remains a separate, later optimization goal.
+The current requirement is complete Rust compilation through lustr, preserving
+Lust's fast native compilation for its supported subset. lustr is the combined
+project/toolchain name. Importing and using upstream rustc implementation is
+explicitly allowed with licenses, notices and pinned provenance. Do not require
+independent reconstruction of all Rust semantics or equal speed for every
+full-Rust feature.
 
-`compiler/native` is the exact upstream Lust baseline, not an unrestricted
-Lustr editing area. Keep its complete tracked tree identical to `upstream/lust.pin`.
-Lustr-owned expansion, fixtures and helpers belong outside that tree. The same
-necessity and faster-results requirement applies to Rust implementation changes
-in blueFe, under its upstream source pin. No generated
-overlay, vendored copy rename or build-time patch may conceal a Lust divergence.
-Any proposed Lust change needs both a reproducible necessity case and faster
-equivalent-workload results before admission. Correctness tests alone are insufficient.
-The current root Cargo project builds the compiler entry candidate in `src/`.
-The owned C ABI native entry is `crates/lustr-native-core`; the transitional
-coordinator is a separate project in `crates/lustr`. Read
-[the entry contract](docs/compiler-set/native-driver.md) before changing routing.
-Do not mistake this integration for completed native language coverage. The
-optional pinned semantic driver is `crates/lustr-semantic`. Keep the primary
-README, source map, decisions and divergence records about this fork's actual
-behavior. Preserve required upstream compatibility, licensing and source history.
-Do not claim complete native Rust or whole-toolchain memory safety prematurely.
+Use the simplest working combination. Preserve Cargo's real graph and artifact
+contracts. Reuse and investigate the prior integration before repeating a
+failed approach. The native semantic-image work stays retained research; do not
+continue feature-by-feature expansion as the assumed delivery architecture.
+Whole-target selection is partial progress; preserve the automatic mixed-work
+destination and Lust's retained frontend/body-edit acceleration.
+
+Keep the pristine Lust reference and explicit integration guard. Imported Rust
+must remain separately identified; no hidden changes to Lust or blueFe's
+protected Rust pin. Read the current contract and entry contract before routing
+changes. Preserve published PR7, unique source and failed evidence.
 
 ## Product contract
 
-Follow [the native compiler contract](docs/compiler-set/native-contract.md).
-Use unchanged upstream Lust for its supported code and implement missing support
-in Lustr-owned code through explicit, qualified interfaces. Preserve accepted behavior and differential testing
-discipline. Added features must execute through native compilation, with actual
-runtime and rejection evidence. Do not rewrite applications into the subset,
-disable required checks, or count a rustc fallback as native feature support.
+Follow [the compiler contract](docs/compiler-set/native-contract.md). Full Rust
+may use the imported upstream implementation. Preserve Lust's supported path
+and qualify actual combined behavior. Never fabricate Rust metadata, rewrite
+applications into the subset or conceal the engine that produced an artifact.
 
 ## Correctness rules
 

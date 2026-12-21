@@ -6,21 +6,37 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'build.rs'
+      - 'src/**'
+      - 'tests/compiler_contract.rs'
       - 'compiler/native/**'
+      - 'crates/lustr-native-core/**'
       - 'crates/lustr/**'
       - 'crates/lustr-semantic/**'
       - 'upstream/lust.pin'
+      - 'upstream/lust.integration'
+      - 'upstream/lust-integration.*'
       - 'tools/lust-upstream-check.rs'
+      - 'tools/*mixed*'
+      - 'tools/build-tinycc-pic.rs'
       - '.github/workflows/compiler-set.yml'
   pull_request:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'build.rs'
+      - 'src/**'
+      - 'tests/compiler_contract.rs'
       - 'compiler/native/**'
+      - 'crates/lustr-native-core/**'
       - 'crates/lustr/**'
       - 'crates/lustr-semantic/**'
       - 'upstream/lust.pin'
+      - 'upstream/lust.integration'
+      - 'upstream/lust-integration.*'
       - 'tools/lust-upstream-check.rs'
+      - 'tools/*mixed*'
+      - 'tools/build-tinycc-pic.rs'
       - '.github/workflows/compiler-set.yml'
   workflow_dispatch:
 
@@ -33,17 +49,26 @@ concurrency:
 
 jobs:
   upstream-lust:
-    name: Unchanged upstream Lust source
+    name: Pinned Lust reference and declared integration
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Obtain the exact pristine reference objects
+        uses: actions/checkout@v4
+        with:
+          repository: t3dotgg/lust-lang
+          ref: 240e08d91d4aed0299639f6f11fd522912b248f9
+          path: .lust-pristine-reference
+          persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install 1.99.1 --profile minimal
-      - name: Check upstream source identity
+      - name: Check exact candidate source identity (release admission is separate)
+        env:
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ github.workspace }}/.lust-pristine-reference/.git/objects
         run: |
           rustc +1.99.1 --edition=2024 tools/lust-upstream-check.rs -o "$RUNNER_TEMP/lust-upstream-check"
-          "$RUNNER_TEMP/lust-upstream-check"
-      - name: Verify the source guard rejects drift
+          "$RUNNER_TEMP/lust-upstream-check" --candidate
+      - name: Verify exact integration and reject unexpected drift
         run: |
           rustc +1.99.1 --edition=2024 --test tools/lust-upstream-check.rs -o "$RUNNER_TEMP/lust-upstream-check-tests"
           "$RUNNER_TEMP/lust-upstream-check-tests"
@@ -61,6 +86,56 @@ jobs:
         run: cargo +nightly-2026-11-05 build --manifest-path crates/lustr-semantic/Cargo.toml --locked --offline
       - name: Verify actual compiler semantics and artifact interoperability
         run: python3 crates/lustr-semantic/tests/test_probe.py -v
+
+  mixed-source-build:
+    name: Source-built mixed Rust and Lust
+    runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-11-09
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Obtain the exact pristine reference objects
+        uses: actions/checkout@v4
+        with:
+          repository: t3dotgg/lust-lang
+          ref: 240e08d91d4aed0299639f6f11fd522912b248f9
+          path: .lust-pristine-reference
+          persist-credentials: false
+      - name: Install matching complete Rust development libraries
+        run: rustup toolchain install nightly-2026-11-09 --profile minimal --component rustc-dev --component llvm-tools --component rustfmt --target wasm32-unknown-unknown
+      - name: Obtain the pinned TinyCC source
+        uses: actions/checkout@v4
+        with:
+          repository: TinyCC/tinycc
+          ref: 43c7708b85681a2fd4451c8a541af4494a8919b2
+          path: .tinycc-pristine-reference
+          persist-credentials: false
+      - name: Build TinyCC constructor
+        run: rustc --edition=2024 tools/build-tinycc-pic.rs -o "$RUNNER_TEMP/build-tinycc-pic"
+      - name: Build upstream TinyCC with shared-library relocations
+        run: '"$RUNNER_TEMP/build-tinycc-pic" "$GITHUB_WORKSPACE/.tinycc-pristine-reference" "$RUNNER_TEMP/lustr-tinycc"'
+      - name: Prepare locked dependencies for offline source builds
+        run: |
+          cargo fetch --manifest-path compiler/native/Cargo.toml --locked
+          cargo fetch --manifest-path crates/lustr-native-core/Cargo.toml --locked
+          cargo fetch --manifest-path crates/lustr/Cargo.toml --locked
+          cargo fetch --manifest-path crates/lustr-semantic/Cargo.toml --locked
+          cargo fetch --manifest-path Cargo.toml --locked
+      - name: Build source toolchain constructor
+        run: rustc --edition=2024 tools/build-mixed-toolchain.rs -o "$RUNNER_TEMP/build-mixed-toolchain"
+      - name: Build complete local toolchain without a predecessor package
+        env:
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ github.workspace }}/.lust-pristine-reference/.git/objects
+        run: '"$RUNNER_TEMP/build-mixed-toolchain" "$GITHUB_WORKSPACE" --current-sdk "$RUNNER_TEMP/lustr-tinycc/install" "$RUNNER_TEMP/lustr-source-built"'
+      - name: Build real mixed-project qualifier
+        run: rustc --edition=2024 tools/mixed-compiler-qualification.rs -o "$RUNNER_TEMP/mixed-compiler-qualification"
+      - name: Execute mixed Cargo graph, edits, invalidation, warnings and rejection
+        run: '"$RUNNER_TEMP/mixed-compiler-qualification" "$RUNNER_TEMP/mixed-project" "$RUNNER_TEMP/lustr-source-built/toolchain/bin/cargo" "$RUNNER_TEMP/lustr-source-built/toolchain/bin/lustr"'
+      - name: Build retained Cargo check qualifier
+        run: rustc --edition=2024 tools/mixed-check-qualification.rs -o "$RUNNER_TEMP/mixed-check-qualification"
+      - name: Verify retained checks and freshly encoded Rust metadata
+        run: '"$RUNNER_TEMP/mixed-check-qualification" "$RUNNER_TEMP/mixed-check-project" "$RUNNER_TEMP/lustr-source-built/toolchain/bin/lustr" "$RUNNER_TEMP/lustr-source-built/toolchain/bin/rustc-reference"'
 
   compatibility:
     name: Cargo compatibility (${{ matrix.os }})
@@ -125,17 +200,17 @@ jobs:
           LUST_TEST_ABI_EVIDENCE: ${{ github.workspace }}/compiler-set-mixed-abi
         run: cargo +nightly-2026-11-05 test --manifest-path crates/lustr/Cargo.toml --locked --offline --test mixed_abi actual_cranelift -- --ignored --nocapture
       - name: Compile and test the coordinator with its complementary backend
-        run: target/debug/cargo-lust --engine cranelift test --manifest-path crates/lustr/Cargo.toml --target-dir crates/lustr/target/complement-tests --locked --offline
+        run: crates/lustr/target/debug/cargo-lust --engine cranelift test --manifest-path crates/lustr/Cargo.toml --target-dir crates/lustr/target/complement-tests --locked --offline
       - name: Build coordinator for measurement
         run: cargo +nightly-2026-11-05 build --manifest-path crates/lustr/Cargo.toml --release --locked --offline
       - name: Measure the selected backend
-        run: python3 crates/lustr/bench/measure.py --coordinator target/release/cargo-lust --engine cranelift --samples 6 --output compiler-set-cranelift.json
+        run: python3 crates/lustr/bench/measure.py --coordinator crates/lustr/target/release/cargo-lust --engine cranelift --samples 6 --output compiler-set-cranelift.json
       - name: Build native dependency for real-project qualification
         run: compiler/native/scripts/build-tcc.sh
       - name: Compile, test, and measure unchanged Lust with both backends
         env:
           LUST_TCC_HOME: ${{ github.workspace }}/compiler/native/third_party/tcc
-        run: python3 crates/lustr/bench/measure-project.py --coordinator "$GITHUB_WORKSPACE/target/release/cargo-lust" --project compiler/native --samples 2 --output compiler-set-lust-project.json
+        run: python3 crates/lustr/bench/measure-project.py --coordinator "$GITHUB_WORKSPACE/crates/lustr/target/release/cargo-lust" --project compiler/native --samples 2 --output compiler-set-lust-project.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
