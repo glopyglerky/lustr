@@ -1418,7 +1418,7 @@ pub struct Scope {
     /// clear it, so the form is L0203 there.
     pub fn_ptr_free: bool,
     /// A top-level parameter or return type being resolved from a signature.
-    pub(crate) imported_fn_type: Option<ast::TyId>,
+    pub(crate) projection_root: Option<ast::TyId>,
     /// The regioned types of an impl's header (Self and the trait's type
     /// args): their outlives requirements are implied bounds of the impl
     /// and its methods (`check::outlives`).
@@ -1508,6 +1508,8 @@ pub struct ResolveCx<'x> {
     /// Authoritative external projection results, keyed by resolved trait name.
     pub imported_projections: Option<&'x FxMap<Sym, Vec<ImportedProjection>>>,
     pub generic_associated: &'x crate::intern::FxSet<DefId>,
+    local_declarations: &'x FxMap<DefId, AssociatedTypeGenerics>,
+    local_assignments: &'x FxMap<(DefId, DefId), ImplAssociatedType>,
     /// Type aliases by name (collect pass 1.5). A generic alias's target
     /// is over its own params (`Param(i)`).
     pub aliases: &'x crate::driver::read_cover::NameMap<Ty>,
@@ -3691,7 +3693,7 @@ pub fn resolve_scoped(
             if let [trait_seg] = trait_path.as_slice()
                 && let Some(imported) = cx.imported_projections.and_then(|items| items.get(&trait_seg.name))
             {
-                if scope.imported_fn_type != Some(id) {
+                if scope.projection_root != Some(id) {
                     return Err(not_yet("L0621", span, "imported associated types outside direct function parameters and returns"));
                 }
                 // The resolver rewrites these names using the actual imported
@@ -3722,11 +3724,61 @@ pub fn resolve_scoped(
             let trait_def = trait_def_of_path(cx, interner, known, trait_path, span)?;
             let seg = trait_path.last().unwrap();
             let tr = resolve_trait_path_args(ast, interner, known, cx, tys, scope, trait_def, seg, base, span)?;
+            if scope.projection_root == Some(id) && !seg.has_args()
+                && let [item] = segs.as_slice()
+                && let Some(record) = cx.index.trait_record(tr.def)
+                && let Some(assoc) = record.assoc_by_name(item.name)
+                && cx.generic_associated.contains(&assoc)
+                && let Some(declaration) = cx.local_declarations.get(&assoc)
+                && declaration.reference_family_lifetime(tys, cx.lang.sized).is_some()
+            {
+                let GenericArgs::Angle(args) = &item.args else {
+                    return Err(Diag::new("L0110", span, "missing associated lifetime argument", "Supply the associated lifetime."));
+                };
+                let [AstArg::Lifetime(lifetime)] = args.as_slice() else {
+                    return Err(Diag::new("L0110", span, "expected one associated lifetime argument", "Supply one lifetime."));
+                };
+                let region = scope_region(interner, scope, Some(*lifetime), span)?;
+                if let Some(referent) = local_reference_family(cx, tys, tr, assoc) {
+                    let inner = referent.intern(tys);
+                    return Ok(tys.intern(TyKind::Ref(region, Mut::Shared, inner)));
+                }
+                if record.local && record.methods.is_empty() && record.assoc_items.len() == 1
+                    && matches!(tys.kind(base), TyKind::Adt(_, args) if tys.args(args).is_empty())
+                    && cx.index.impls_of_trait(tr.def).is_empty()
+                {
+                    return Err(Diag::new("L0110", span, "no implementation of this trait for the receiver",
+                        "Use a type that implements the trait, or add the required implementation."));
+                }
+                return Err(not_yet("L0621", span, "this local associated lifetime application"));
+            }
             projection_of(cx, tys, tr, segs, span, interner)
         }
         TyExpr::Path(segs) => resolve_path_ty(ast, interner, known, cx, tys, scope, segs, span),
         _ => Err(not_yet("L0602", span, "this type form")),
     }
+}
+
+/// The same closed reference family as the provider metadata path. Only a
+/// concrete receiver with one exact, unconditional impl participates. Use
+/// the retained assignment with its own regions, never the erased impl type.
+/// The normal impl and coherence passes still prove all item obligations,
+/// including the receiver outlives clause, before any body is admitted.
+fn local_reference_family(cx: &ResolveCx, tys: &impl TyIntern, tr: TraitRef, assoc: DefId) -> Option<ProjectionReferent> {
+    let [GenericArg::Ty(receiver)] = tys.args(tr.args) else { return None };
+    let TyKind::Adt(_, args) = tys.kind(*receiver) else { return None };
+    if !tys.args(args).is_empty() { return None; }
+    let mut matches = cx.index.impls_of_trait(tr.def).iter().map(|&id| cx.index.get(id))
+        .filter(|rec| rec.local && rec.trait_ref.args == tr.args);
+    let record = matches.next()?;
+    if matches.next().is_some() || !record.generics.params.is_empty() || !record.generics.predicates.is_empty() {
+        return None;
+    }
+    let assignment = cx.local_assignments.get(&(record.def, assoc))?;
+    let binder = assignment.declaration.single_lifetime()?;
+    let TyKind::Ref(actual, Mut::Shared, inner) = tys.kind(assignment.value) else { return None };
+    if actual != binder { return None; }
+    ProjectionReferent::from_type(tys, inner)
 }
 
 /// `<T>::Assoc` and `T::Assoc`: the trait comes from the scope's
@@ -6304,6 +6356,8 @@ impl GenTables {
             trait_names: &NO_DEFS,
             imported_projections: None,
             generic_associated: &self.generic_associated,
+            local_declarations: &self.trait_assoc_generics,
+            local_assignments: &self.impl_assoc_generics,
             aliases: &NO_TYS,
             generic_aliases: &NO_ALIASES,
             index: &self.index,
@@ -6322,6 +6376,8 @@ impl GenTables {
             trait_names: &self.trait_names,
             imported_projections: self.imported_projections.as_ref(),
             generic_associated: &self.generic_associated,
+            local_declarations: &self.trait_assoc_generics,
+            local_assignments: &self.impl_assoc_generics,
             aliases,
             generic_aliases: &self.generic_aliases,
             index: &self.index,
@@ -6535,9 +6591,9 @@ fn resolve_signature_ty(
     id: ast::TyId,
     scope: &Scope,
 ) -> Result<Ty, Diag> {
-    if cx.imported_projections.is_some() && matches!(ast.ty(id), TyExpr::QPath { .. }) {
+    if (cx.imported_projections.is_some() || !cx.generic_associated.is_empty()) && matches!(ast.ty(id), TyExpr::QPath { .. }) {
         let mut direct = scope.clone();
-        direct.imported_fn_type = Some(id);
+        direct.projection_root = Some(id);
         return resolve_scoped(ast, interner, known, cx, tys, id, &direct);
     }
     resolve_scoped(ast, interner, known, cx, tys, id, scope)

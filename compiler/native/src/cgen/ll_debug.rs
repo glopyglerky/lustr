@@ -26,6 +26,7 @@ impl DebugVariant {
     }
 }
 
+#[derive(Default)]
 pub(super) struct DebugFn {
     entries: Vec<String>,
     files: BTreeMap<String, usize>,
@@ -36,22 +37,15 @@ pub(super) struct DebugFn {
     active: Vec<(Local, usize)>,
     bindings: BTreeMap<Local, (usize, u32, u32, usize, String)>,
     scopes: BTreeMap<(Local, usize), (usize, usize)>,
-    entry_locals: Vec<Option<Vec<Local>>>,
+    entry_locals: Vec<Option<BlockEntry>>,
+    previous_block: Option<usize>,
 }
 
 impl DebugFn {
     pub(super) fn new(function: &FnGen<'_, '_>, linkage: Option<&str>, optimized: bool) -> Result<Self, String> {
         let mut debug = Self {
             entries: vec![String::new()],
-            files: BTreeMap::new(),
-            types: HashMap::new(),
-            locations: BTreeMap::new(),
-            scope_files: BTreeMap::new(),
-            subprogram: 0,
-            active: Vec::new(),
-            bindings: BTreeMap::new(),
-            scopes: BTreeMap::new(),
-            entry_locals: Vec::new(),
+            ..Self::default()
         };
         let def = function.p.fn_def(function.body.fn_id);
         let (file, line, _) = debug.source(function, def.name_span).ok_or("Rust debug function has no source location")?;
@@ -610,12 +604,24 @@ impl DebugFn {
     }
 
     pub(super) fn enter_block(&mut self, body: &mut String, block: usize, cleanup: bool) {
-        self.active.clear();
-        if !cleanup && let Some(locals) = self.entry_locals[block].clone() {
-            for local in locals {
-                self.declare(body, local, false);
-            }
+        // The prior block's declarations dominate this continuation
+        // only on a unique normal edge. Reuse the common lexical prefix,
+        // including its exact stack slots and scope nodes. At a join or
+        // a changed parent, rebuild the affected scopes as before.
+        // Cleanup blocks can be emitted between a call and its normal
+        // successor. They neither observe nor change the normal scope stack.
+        if cleanup { return; }
+        let Some(entry) = self.entry_locals[block].take() else {
+            self.active.clear();
+            self.previous_block = None;
+            return;
+        };
+        let keep = entry.inherited(self.previous_block, &self.active);
+        self.active.truncate(keep);
+        for &local in &entry.locals[keep..] {
+            self.declare(body, local, false);
         }
+        self.previous_block = Some(block);
     }
 
     pub(super) fn has_binding(&self, local: Local) -> bool {
@@ -633,15 +639,69 @@ impl DebugFn {
     }
 }
 
+#[derive(Default)]
+struct BlockEntry {
+    locals: Vec<Local>,
+    sole_predecessor: Option<usize>,
+}
+
+impl BlockEntry {
+    fn inherited(&self, previous: Option<usize>, active: &[(Local, usize)]) -> usize {
+        if previous.is_none() || previous != self.sole_predecessor {
+            return 0;
+        }
+        self.locals.iter().zip(active).take_while(|(local, (prior, _))| **local == *prior).count()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn debug_declarations_only_cross_a_dominating_edge_with_the_same_parent() {
+    let active = [(1, 8), (3, 9), (5, 11)];
+    let mut entry = BlockEntry { locals: vec![1, 3, 5, 7], sole_predecessor: Some(2) };
+    assert_eq!(entry.inherited(Some(2), &active), 3);
+    assert_eq!(entry.inherited(Some(0), &active), 0);
+    assert_eq!(entry.inherited(None, &active), 0);
+    entry.locals = vec![1, 5];
+    assert_eq!(entry.inherited(Some(2), &active), 1);
+    entry.sole_predecessor = None;
+    assert_eq!(entry.inherited(Some(2), &active), 0);
+    assert_eq!(entry.inherited(None, &active), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn unwind_blocks_do_not_multiply_debug_declarations() {
+    let mut debug = DebugFn::default();
+    let mut body = String::new();
+    for i in 0..128usize {
+        let local = (i + 1) as Local;
+        debug.bindings.insert(local, (0, local as u32, 1, 0, "\"x\"".into()));
+        debug.entry_locals.push(Some(BlockEntry {
+            locals: (1..=local).collect(),
+            sole_predecessor: i.checked_sub(1).map(|previous| 2 * previous),
+        }));
+        debug.entry_locals.push(None);
+        debug.enter_block(&mut body, 2 * i, false);
+        debug.enter_block(&mut body, 2 * i + 1, true);
+    }
+    assert_eq!(body.matches("@llvm.dbg.declare").count(), 128);
+    assert_eq!(debug.scopes.len(), 128);
+    // A join reached through another path must establish its own bindings.
+    debug.entry_locals.push(Some(BlockEntry { locals: vec![1, 2], sole_predecessor: None }));
+    debug.enter_block(&mut body, 256, false);
+    assert_eq!(body.matches("@llvm.dbg.declare").count(), 130);
+}
+
 /// Local storage known initialized on every normal predecessor. A call's
 /// destination becomes live on its normal edge, never on its unwind edge.
-fn incoming_locals(body: &Body, tracked: impl Fn(Local) -> bool) -> Vec<Option<Vec<Local>>> {
-    let mut incoming = vec![None; body.blocks.len()];
-    incoming[0] = Some(Vec::new());
+fn incoming_locals(body: &Body, tracked: impl Fn(Local) -> bool) -> Vec<Option<BlockEntry>> {
+    let mut incoming: Vec<_> = (0..body.blocks.len()).map(|_| None).collect();
+    incoming[0] = Some(BlockEntry::default());
     let mut queue = VecDeque::from([0]);
     while let Some(block_id) = queue.pop_front() {
         let block = &body.blocks[block_id];
-        let mut locals = incoming[block_id].clone().expect("reachable block");
+        let mut locals = incoming[block_id].as_ref().expect("reachable block").locals.clone();
         let initialize = |locals: &mut Vec<Local>, local| {
             if tracked(local)
                 && let Err(index) = locals.binary_search(&local)
@@ -675,11 +735,17 @@ fn incoming_locals(body: &Body, tracked: impl Fn(Local) -> bool) -> Vec<Option<V
         for next in successors {
             let next = next.0 as usize;
             let changed = if let Some(old) = &mut incoming[next] {
-                let before = old.len();
-                old.retain(|local| locals.binary_search(local).is_ok());
-                old.len() != before
+                // A fixed-point revisit from the same predecessor is
+                // still a single edge. A second predecessor breaks dominance
+                // even if the two sets of live locals agree exactly.
+                if old.sole_predecessor != Some(block_id) {
+                    old.sole_predecessor = None;
+                }
+                let before = old.locals.len();
+                old.locals.retain(|local| locals.binary_search(local).is_ok());
+                old.locals.len() != before
             } else {
-                incoming[next] = Some(locals.clone());
+                incoming[next] = Some(BlockEntry { locals: locals.clone(), sole_predecessor: Some(block_id) });
                 true
             };
             if changed {

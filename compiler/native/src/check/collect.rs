@@ -5129,7 +5129,18 @@ fn collect_with_definitions_inner(
     // The trait of each trait impl, by item index, for the trait-system
     // key (`gen_reuse::trait_key`).
     let mut impl_traits: HashMap<usize, (DefId, bool, DefId)> = HashMap::default();
-    for (item_idx, item) in ast.items.iter().enumerate() {
+    // A signature can project through a local associated lifetime even when
+    // its impl is written later. Collect the type-only assignments first,
+    // preserving item indices, function order and the single impl visit.
+    let type_only = |item: &ast::Item| matches!(&item.kind, ItemKind::Impl(imp)
+        if !imp.in_body && imp.fns.is_empty() && imp.consts.is_empty()
+            && imp.types.iter().any(|at| !at.generics.params.is_empty()));
+    let mut early = Vec::new();
+    if !p.gx.generic_associated.is_empty() {
+        early.extend(ast.items.iter().enumerate().filter(|(_, item)| type_only(item)));
+    }
+    let rest = ast.items.iter().enumerate().filter(|(_, item)| early.is_empty() || !type_only(item));
+    for (item_idx, item) in early.iter().copied().chain(rest) {
         match &item.kind {
             ItemKind::Fn(def) => {
                 let hash = crate::def::free_fn_hash(p.stable_crate, &[], interner.get(def.name));

@@ -5441,10 +5441,10 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf
      #[test]
 diff --git a/src/cgen/ll_debug.rs b/src/cgen/ll_debug.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..df5a060658af1299c67232510b375a9833f49dee
+index 0000000000000000000000000000000000000000..3c0c05d1d5f65d8bdac7b042fcac63157cc6805b
 --- /dev/null
 +++ b/src/cgen/ll_debug.rs
-@@ -0,0 +1,737 @@
+@@ -0,0 +1,803 @@
 +// Rust source debug records for the LLVM emitter. The native checker and
 +// lowerer supply bindings and types; LLVM resolves instruction and frame
 +// locations to the addresses in the emitted object.
@@ -5473,6 +5473,7 @@ index 0000000000000000000000000000000000000000..df5a060658af1299c67232510b375a98
 +    }
 +}
 +
++#[derive(Default)]
 +pub(super) struct DebugFn {
 +    entries: Vec<String>,
 +    files: BTreeMap<String, usize>,
@@ -5483,22 +5484,15 @@ index 0000000000000000000000000000000000000000..df5a060658af1299c67232510b375a98
 +    active: Vec<(Local, usize)>,
 +    bindings: BTreeMap<Local, (usize, u32, u32, usize, String)>,
 +    scopes: BTreeMap<(Local, usize), (usize, usize)>,
-+    entry_locals: Vec<Option<Vec<Local>>>,
++    entry_locals: Vec<Option<BlockEntry>>,
++    previous_block: Option<usize>,
 +}
 +
 +impl DebugFn {
 +    pub(super) fn new(function: &FnGen<'_, '_>, linkage: Option<&str>, optimized: bool) -> Result<Self, String> {
 +        let mut debug = Self {
 +            entries: vec![String::new()],
-+            files: BTreeMap::new(),
-+            types: HashMap::new(),
-+            locations: BTreeMap::new(),
-+            scope_files: BTreeMap::new(),
-+            subprogram: 0,
-+            active: Vec::new(),
-+            bindings: BTreeMap::new(),
-+            scopes: BTreeMap::new(),
-+            entry_locals: Vec::new(),
++            ..Self::default()
 +        };
 +        let def = function.p.fn_def(function.body.fn_id);
 +        let (file, line, _) = debug.source(function, def.name_span).ok_or("Rust debug function has no source location")?;
@@ -6057,12 +6051,24 @@ index 0000000000000000000000000000000000000000..df5a060658af1299c67232510b375a98
 +    }
 +
 +    pub(super) fn enter_block(&mut self, body: &mut String, block: usize, cleanup: bool) {
-+        self.active.clear();
-+        if !cleanup && let Some(locals) = self.entry_locals[block].clone() {
-+            for local in locals {
-+                self.declare(body, local, false);
-+            }
++        // The prior block's declarations dominate this continuation
++        // only on a unique normal edge. Reuse the common lexical prefix,
++        // including its exact stack slots and scope nodes. At a join or
++        // a changed parent, rebuild the affected scopes as before.
++        // Cleanup blocks can be emitted between a call and its normal
++        // successor. They neither observe nor change the normal scope stack.
++        if cleanup { return; }
++        let Some(entry) = self.entry_locals[block].take() else {
++            self.active.clear();
++            self.previous_block = None;
++            return;
++        };
++        let keep = entry.inherited(self.previous_block, &self.active);
++        self.active.truncate(keep);
++        for &local in &entry.locals[keep..] {
++            self.declare(body, local, false);
 +        }
++        self.previous_block = Some(block);
 +    }
 +
 +    pub(super) fn has_binding(&self, local: Local) -> bool {
@@ -6080,15 +6086,69 @@ index 0000000000000000000000000000000000000000..df5a060658af1299c67232510b375a98
 +    }
 +}
 +
++#[derive(Default)]
++struct BlockEntry {
++    locals: Vec<Local>,
++    sole_predecessor: Option<usize>,
++}
++
++impl BlockEntry {
++    fn inherited(&self, previous: Option<usize>, active: &[(Local, usize)]) -> usize {
++        if previous.is_none() || previous != self.sole_predecessor {
++            return 0;
++        }
++        self.locals.iter().zip(active).take_while(|(local, (prior, _))| **local == *prior).count()
++    }
++}
++
++#[cfg(test)]
++#[test]
++fn debug_declarations_only_cross_a_dominating_edge_with_the_same_parent() {
++    let active = [(1, 8), (3, 9), (5, 11)];
++    let mut entry = BlockEntry { locals: vec![1, 3, 5, 7], sole_predecessor: Some(2) };
++    assert_eq!(entry.inherited(Some(2), &active), 3);
++    assert_eq!(entry.inherited(Some(0), &active), 0);
++    assert_eq!(entry.inherited(None, &active), 0);
++    entry.locals = vec![1, 5];
++    assert_eq!(entry.inherited(Some(2), &active), 1);
++    entry.sole_predecessor = None;
++    assert_eq!(entry.inherited(Some(2), &active), 0);
++    assert_eq!(entry.inherited(None, &active), 0);
++}
++
++#[cfg(test)]
++#[test]
++fn unwind_blocks_do_not_multiply_debug_declarations() {
++    let mut debug = DebugFn::default();
++    let mut body = String::new();
++    for i in 0..128usize {
++        let local = (i + 1) as Local;
++        debug.bindings.insert(local, (0, local as u32, 1, 0, "\"x\"".into()));
++        debug.entry_locals.push(Some(BlockEntry {
++            locals: (1..=local).collect(),
++            sole_predecessor: i.checked_sub(1).map(|previous| 2 * previous),
++        }));
++        debug.entry_locals.push(None);
++        debug.enter_block(&mut body, 2 * i, false);
++        debug.enter_block(&mut body, 2 * i + 1, true);
++    }
++    assert_eq!(body.matches("@llvm.dbg.declare").count(), 128);
++    assert_eq!(debug.scopes.len(), 128);
++    // A join reached through another path must establish its own bindings.
++    debug.entry_locals.push(Some(BlockEntry { locals: vec![1, 2], sole_predecessor: None }));
++    debug.enter_block(&mut body, 256, false);
++    assert_eq!(body.matches("@llvm.dbg.declare").count(), 130);
++}
++
 +/// Local storage known initialized on every normal predecessor. A call's
 +/// destination becomes live on its normal edge, never on its unwind edge.
-+fn incoming_locals(body: &Body, tracked: impl Fn(Local) -> bool) -> Vec<Option<Vec<Local>>> {
-+    let mut incoming = vec![None; body.blocks.len()];
-+    incoming[0] = Some(Vec::new());
++fn incoming_locals(body: &Body, tracked: impl Fn(Local) -> bool) -> Vec<Option<BlockEntry>> {
++    let mut incoming: Vec<_> = (0..body.blocks.len()).map(|_| None).collect();
++    incoming[0] = Some(BlockEntry::default());
 +    let mut queue = VecDeque::from([0]);
 +    while let Some(block_id) = queue.pop_front() {
 +        let block = &body.blocks[block_id];
-+        let mut locals = incoming[block_id].clone().expect("reachable block");
++        let mut locals = incoming[block_id].as_ref().expect("reachable block").locals.clone();
 +        let initialize = |locals: &mut Vec<Local>, local| {
 +            if tracked(local)
 +                && let Err(index) = locals.binary_search(&local)
@@ -6122,11 +6182,17 @@ index 0000000000000000000000000000000000000000..df5a060658af1299c67232510b375a98
 +        for next in successors {
 +            let next = next.0 as usize;
 +            let changed = if let Some(old) = &mut incoming[next] {
-+                let before = old.len();
-+                old.retain(|local| locals.binary_search(local).is_ok());
-+                old.len() != before
++                // A fixed-point revisit from the same predecessor is
++                // still a single edge. A second predecessor breaks dominance
++                // even if the two sets of live locals agree exactly.
++                if old.sole_predecessor != Some(block_id) {
++                    old.sole_predecessor = None;
++                }
++                let before = old.locals.len();
++                old.locals.retain(|local| locals.binary_search(local).is_ok());
++                old.locals.len() != before
 +            } else {
-+                incoming[next] = Some(locals.clone());
++                incoming[next] = Some(BlockEntry { locals: locals.clone(), sole_predecessor: Some(block_id) });
 +                true
 +            };
 +            if changed {
@@ -6820,7 +6886,7 @@ index b345e1ed639e2ee95c51087067b2cda839893c6b..6138dc1153b080c82941d059232dbc0d
          }
          let mut t = self.resolve(ct);
 diff --git a/src/check/collect.rs b/src/check/collect.rs
-index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..bf195e34b2889dc4824c10e9cd28752aa1d024e9 100644
+index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..ef9778945df72cf6fad72a9ee81fc2afcbe8166c 100644
 --- a/src/check/collect.rs
 +++ b/src/check/collect.rs
 @@ -398,6 +398,9 @@ pub struct Program {
@@ -6954,7 +7020,27 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..bf195e34b2889dc4824c10e9cd28752a
      // Without resolver tables the file has no `use` at all (any `use`
      // routes to the resolver), so a non-prelude std type lust knows by
      // name cannot be in scope (W-STD-A; the resolver checks its paths).
-@@ -5165,7 +5237,12 @@ pub fn collect_reuse(
+@@ -5057,7 +5129,18 @@ pub fn collect_reuse(
+     // The trait of each trait impl, by item index, for the trait-system
+     // key (`gen_reuse::trait_key`).
+     let mut impl_traits: HashMap<usize, (DefId, bool, DefId)> = HashMap::default();
+-    for (item_idx, item) in ast.items.iter().enumerate() {
++    // A signature can project through a local associated lifetime even when
++    // its impl is written later. Collect the type-only assignments first,
++    // preserving item indices, function order and the single impl visit.
++    let type_only = |item: &ast::Item| matches!(&item.kind, ItemKind::Impl(imp)
++        if !imp.in_body && imp.fns.is_empty() && imp.consts.is_empty()
++            && imp.types.iter().any(|at| !at.generics.params.is_empty()));
++    let mut early = Vec::new();
++    if !p.gx.generic_associated.is_empty() {
++        early.extend(ast.items.iter().enumerate().filter(|(_, item)| type_only(item)));
++    }
++    let rest = ast.items.iter().enumerate().filter(|(_, item)| early.is_empty() || !type_only(item));
++    for (item_idx, item) in early.iter().copied().chain(rest) {
+         match &item.kind {
+             ItemKind::Fn(def) => {
+                 let hash = crate::def::free_fn_hash(p.stable_crate, &[], interner.get(def.name));
+@@ -5165,7 +5248,12 @@ pub fn collect_reuse(
                              p.regions.impl_regions.insert(impl_def, head);
                          }
                      }
@@ -6968,7 +7054,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..bf195e34b2889dc4824c10e9cd28752a
                      let item = crate::check::outlives::Item {
                          implied: impl_scope.header_regioned.clone(),
                          required,
-@@ -5266,8 +5343,11 @@ pub fn collect_reuse(
+@@ -5266,8 +5354,11 @@ pub fn collect_reuse(
                  // Rustc E0116: no inherent impl on a std type (W-STD-C).
                  if trait_ref.is_none()
                      && let Some(a) = owner
@@ -6982,7 +7068,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..bf195e34b2889dc4824c10e9cd28752a
                  {
                      errs.push(Diag::new(
                          "L0616",
-@@ -5645,9 +5725,7 @@ pub fn collect_reuse(
+@@ -5645,9 +5736,7 @@ pub fn collect_reuse(
  pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
      let Some(main) = p.main else { return };
      let f = p.fn_info(main);
@@ -6993,7 +7079,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..bf195e34b2889dc4824c10e9cd28752a
          errs.push(Diag::new(
              "L0110",
              f.def(&p.ast).name_span,
-@@ -5657,6 +5735,11 @@ pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
+@@ -5657,6 +5746,11 @@ pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
      }
  }
  
@@ -7005,7 +7091,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..bf195e34b2889dc4824c10e9cd28752a
  /// The parts of field type `fty` of Adt `id` that rustc's derive bounds
  /// on top of `T: Trait` per type param: every path type whose first
  /// segment names a type param, with more segments (`T::Item`, also inside
-@@ -8394,7 +8477,10 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
+@@ -8394,7 +8488,10 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,
@@ -7017,7 +7103,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..bf195e34b2889dc4824c10e9cd28752a
              }
          } else if segs.len() == 2 {
              // `Self::f(..)` names the impl type `Self` means here.
-@@ -10514,13 +10600,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
+@@ -10514,13 +10611,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
          // `OnceCell<T>` is std's `UnsafeCell<Option<T>>`: its source
          // fields (the `Option<T>` and a `PhantomData`) with the niche
          // hidden.
@@ -7164,7 +7250,7 @@ index f31b8af0e01c3261fd76f2a4e82954e9de656aca..629b1471654155f02430dd628fc2ae12
          })
      }
 diff --git a/src/check/generics.rs b/src/check/generics.rs
-index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d76053416486572ccefa2d 100644
+index 084f420a96af81551cafc7aa39f3f8c23edf4d25..05651e2e40e94644d3fddbf5a1ec19c6f5ae051f 100644
 --- a/src/check/generics.rs
 +++ b/src/check/generics.rs
 @@ -1365,6 +1365,9 @@ pub struct Scope {
@@ -7182,11 +7268,11 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
      /// clear it, so the form is L0203 there.
      pub fn_ptr_free: bool,
 +    /// A top-level parameter or return type being resolved from a signature.
-+    pub(crate) imported_fn_type: Option<ast::TyId>,
++    pub(crate) projection_root: Option<ast::TyId>,
      /// The regioned types of an impl's header (Self and the trait's type
      /// args): their outlives requirements are implied bounds of the impl
      /// and its methods (`check::outlives`).
-@@ -1493,10 +1498,16 @@ pub struct ResolveCx<'x> {
+@@ -1493,10 +1498,18 @@ pub struct ResolveCx<'x> {
      /// User Adt template def and declared type/const parameter
      /// count, by session-local index.
      pub adt_info: &'x [(DefId, usize)],
@@ -7200,10 +7286,12 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
 +    /// Authoritative external projection results, keyed by resolved trait name.
 +    pub imported_projections: Option<&'x FxMap<Sym, Vec<ImportedProjection>>>,
 +    pub generic_associated: &'x crate::intern::FxSet<DefId>,
++    local_declarations: &'x FxMap<DefId, AssociatedTypeGenerics>,
++    local_assignments: &'x FxMap<(DefId, DefId), ImplAssociatedType>,
      /// Type aliases by name (collect pass 1.5). A generic alias's target
      /// is over its own params (`Param(i)`).
      pub aliases: &'x crate::driver::read_cover::NameMap<Ty>,
-@@ -1510,6 +1521,53 @@ pub struct ResolveCx<'x> {
+@@ -1510,6 +1523,53 @@ pub struct ResolveCx<'x> {
      pub(crate) anon_wants: Option<&'x AnonWants>,
  }
  
@@ -7257,7 +7345,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
  /// The anonymous consts (`ast::Ast::anon_consts`) that collect met in
  /// signatures, by value id, with the type each must have when the
  /// position gives one. check/const_body.rs checks each as a body.
-@@ -3385,7 +3443,7 @@ fn resolve_trait_path_args(
+@@ -3385,7 +3445,7 @@ fn resolve_trait_path_args(
                          inputs.push(GenericArg::Const(c));
                      }
                      AstArg::Binding { name, span: bspan, kind } => {
@@ -7266,7 +7354,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
                              Diag::new(
                                  "L0102",
                                  *bspan,
-@@ -3394,7 +3452,15 @@ fn resolve_trait_path_args(
+@@ -3394,7 +3454,15 @@ fn resolve_trait_path_args(
                              )
                          })?;
                          let bound = match kind {
@@ -7283,14 +7371,14 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
                              ast::BindingKind::EqConst(e) => {
                                  GenericArg::Const(resolve_const_arg(ast, interner, known, tys, scope, *e, *bspan)?)
                              }
-@@ -3622,6 +3688,33 @@ pub fn resolve_scoped(
+@@ -3622,6 +3690,33 @@ pub fn resolve_scoped(
              Ok(tys.intern(TyKind::FnPtr(sig)))
          }
          TyExpr::QPath { self_ty, trait_path, segs } => {
 +            if let [trait_seg] = trait_path.as_slice()
 +                && let Some(imported) = cx.imported_projections.and_then(|items| items.get(&trait_seg.name))
 +            {
-+                if scope.imported_fn_type != Some(id) {
++                if scope.projection_root != Some(id) {
 +                    return Err(not_yet("L0621", span, "imported associated types outside direct function parameters and returns"));
 +                }
 +                // The resolver rewrites these names using the actual imported
@@ -7317,7 +7405,71 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              let base = resolve_scoped(ast, interner, known, cx, tys, *self_ty, scope)?;
              if trait_path.is_empty() {
                  return assoc_projection(cx, tys, scope, base, segs, span, interner);
-@@ -3685,7 +3778,7 @@ fn assoc_projection(
+@@ -3629,6 +3724,34 @@ pub fn resolve_scoped(
+             let trait_def = trait_def_of_path(cx, interner, known, trait_path, span)?;
+             let seg = trait_path.last().unwrap();
+             let tr = resolve_trait_path_args(ast, interner, known, cx, tys, scope, trait_def, seg, base, span)?;
++            if scope.projection_root == Some(id) && !seg.has_args()
++                && let [item] = segs.as_slice()
++                && let Some(record) = cx.index.trait_record(tr.def)
++                && let Some(assoc) = record.assoc_by_name(item.name)
++                && cx.generic_associated.contains(&assoc)
++                && let Some(declaration) = cx.local_declarations.get(&assoc)
++                && declaration.reference_family_lifetime(tys, cx.lang.sized).is_some()
++            {
++                let GenericArgs::Angle(args) = &item.args else {
++                    return Err(Diag::new("L0110", span, "missing associated lifetime argument", "Supply the associated lifetime."));
++                };
++                let [AstArg::Lifetime(lifetime)] = args.as_slice() else {
++                    return Err(Diag::new("L0110", span, "expected one associated lifetime argument", "Supply one lifetime."));
++                };
++                let region = scope_region(interner, scope, Some(*lifetime), span)?;
++                if let Some(referent) = local_reference_family(cx, tys, tr, assoc) {
++                    let inner = referent.intern(tys);
++                    return Ok(tys.intern(TyKind::Ref(region, Mut::Shared, inner)));
++                }
++                if record.local && record.methods.is_empty() && record.assoc_items.len() == 1
++                    && matches!(tys.kind(base), TyKind::Adt(_, args) if tys.args(args).is_empty())
++                    && cx.index.impls_of_trait(tr.def).is_empty()
++                {
++                    return Err(Diag::new("L0110", span, "no implementation of this trait for the receiver",
++                        "Use a type that implements the trait, or add the required implementation."));
++                }
++                return Err(not_yet("L0621", span, "this local associated lifetime application"));
++            }
+             projection_of(cx, tys, tr, segs, span, interner)
+         }
+         TyExpr::Path(segs) => resolve_path_ty(ast, interner, known, cx, tys, scope, segs, span),
+@@ -3636,6 +3759,28 @@ pub fn resolve_scoped(
+     }
+ }
+ 
++/// The same closed reference family as the provider metadata path. Only a
++/// concrete receiver with one exact, unconditional impl participates. Use
++/// the retained assignment with its own regions, never the erased impl type.
++/// The normal impl and coherence passes still prove all item obligations,
++/// including the receiver outlives clause, before any body is admitted.
++fn local_reference_family(cx: &ResolveCx, tys: &impl TyIntern, tr: TraitRef, assoc: DefId) -> Option<ProjectionReferent> {
++    let [GenericArg::Ty(receiver)] = tys.args(tr.args) else { return None };
++    let TyKind::Adt(_, args) = tys.kind(*receiver) else { return None };
++    if !tys.args(args).is_empty() { return None; }
++    let mut matches = cx.index.impls_of_trait(tr.def).iter().map(|&id| cx.index.get(id))
++        .filter(|rec| rec.local && rec.trait_ref.args == tr.args);
++    let record = matches.next()?;
++    if matches.next().is_some() || !record.generics.params.is_empty() || !record.generics.predicates.is_empty() {
++        return None;
++    }
++    let assignment = cx.local_assignments.get(&(record.def, assoc))?;
++    let binder = assignment.declaration.single_lifetime()?;
++    let TyKind::Ref(actual, Mut::Shared, inner) = tys.kind(assignment.value) else { return None };
++    if actual != binder { return None; }
++    ProjectionReferent::from_type(tys, inner)
++}
++
+ /// `<T>::Assoc` and `T::Assoc`: the trait comes from the scope's
+ /// associated sources for that Self type. Exactly one source may
+ /// name the assoc item, as in Rust without disambiguation.
+@@ -3685,7 +3830,7 @@ fn assoc_projection(
      }
  }
  
@@ -7326,7 +7478,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
  /// through its supertraits as rustc does for a trait reference's
  /// binding (`ExactSizeIterator<Item = ..>` names
  /// `Iterator::Item`). A qualified path must name the defining
-@@ -3693,8 +3786,8 @@ fn assoc_projection(
+@@ -3693,8 +3838,8 @@ fn assoc_projection(
  /// this. None when no supertrait path names it, or when two
  /// different items of the name are reachable (rustc reports
  /// that binding ambiguous).
@@ -7337,7 +7489,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
      let mut seen: Vec<DefId> = Vec::new();
      let mut stack = vec![trait_def];
      while let Some(def) = stack.pop() {
-@@ -3705,8 +3798,8 @@ fn assoc_in_supers(cx: &ResolveCx, tys: &impl TyIntern, trait_def: DefId, name:
+@@ -3705,8 +3850,8 @@ fn assoc_in_supers(cx: &ResolveCx, tys: &impl TyIntern, trait_def: DefId, name:
          let rec = cx.index.trait_record(def)?;
          if let Some(d) = rec.assoc_by_name(name) {
              match found {
@@ -7348,7 +7500,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
                  Some(_) => return None,
              }
          }
-@@ -3741,6 +3834,12 @@ fn projection_of(
+@@ -3741,6 +3886,12 @@ fn projection_of(
              "Check the spelling against the trait definition.",
          )
      })?;
@@ -7361,7 +7513,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
      Ok(tys.intern(TyKind::Projection(AssocId(assoc), tr.args)))
  }
  
-@@ -4537,7 +4636,10 @@ pub(crate) fn resolve_path_ty(
+@@ -4537,7 +4688,10 @@ pub(crate) fn resolve_path_ty(
                              })
                              .collect()
                      })
@@ -7373,7 +7525,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
                  let min = g_ast.map_or(n_params, crate::check::defaults::required);
                  resolve_generic_args(
                      ast,
-@@ -4563,6 +4665,27 @@ pub(crate) fn resolve_path_ty(
+@@ -4563,6 +4717,27 @@ pub(crate) fn resolve_path_ty(
                  _ => &[],
              };
              check_const_arg_types(ast, interner, known, cx, tys, scope, g, written, &gargs, span)?;
@@ -7401,7 +7553,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
          }
          // Omitted trailing params take their defaults.
          let n_written = gargs.iter().filter(|g| !matches!(g, GenericArg::Lifetime(_))).count();
-@@ -4912,7 +5035,7 @@ pub(crate) fn bound_predicates(
+@@ -4912,7 +5087,7 @@ pub(crate) fn bound_predicates(
              Ok(_) if interner.get(lt.name) == "static" => out.push(Predicate::TypeOutlives(lhs, Region::Static)),
              // `T: 'a` on a fn or inherent method: its calls prove it.
              Ok(_) if scope.type_outlives
@@ -7410,7 +7562,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
                  && let Some(&(_, i)) = scope.lifetimes.iter().find(|(n, _)| *n == lt.name) =>
              {
                  out.push(Predicate::TypeOutlives(lhs, Region::Param(i)))
-@@ -5562,10 +5685,251 @@ pub struct InstanceInfo {
+@@ -5562,10 +5737,251 @@ pub struct InstanceInfo {
  /// by check, mono, and the driver. Parallel vecs are indexed by
  /// the session-local `AdtId` / `LocalDefId` of the compat tables
  /// in `Program`, including the instances mono appends.
@@ -7662,7 +7814,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
      pub trait_scopes: FxMap<DefId, Scope>,
      pub trait_methods: FxMap<DefId, TraitMethodTemplate>,
      /// Signatures of the lang trait methods, by method def
-@@ -5575,6 +5939,8 @@ pub struct GenTables {
+@@ -5575,6 +5991,8 @@ pub struct GenTables {
      /// Associated type defaults from trait definitions, in trait
      /// signature form (over the trait's params, Self at 0).
      pub trait_assoc_defaults: FxMap<DefId, Ty>,
@@ -7671,7 +7823,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
      /// User traits written `unsafe trait`: their impls must be
      /// `unsafe impl`, and no other impl may be.
      pub trait_unsafe: FxMap<DefId, bool>,
-@@ -5833,10 +6199,14 @@ impl Default for GenTables {
+@@ -5833,10 +6251,14 @@ impl Default for GenTables {
              lang: LangTraits::new(),
              index: ImplIndex::new(),
              trait_names: crate::driver::read_cover::NameMap::new("trait"),
@@ -7686,7 +7838,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              trait_unsafe: FxMap::default(),
              trait_assoc_consts: FxMap::default(),
              wf_headers: Vec::new(),
-@@ -5929,8 +6299,11 @@ impl GenTables {
+@@ -5929,8 +6351,13 @@ impl GenTables {
          ResolveCx {
              type_names: &NO_ADTS,
              adt_info: &self.adt_info,
@@ -7695,10 +7847,12 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              trait_names: &NO_DEFS,
 +            imported_projections: None,
 +            generic_associated: &self.generic_associated,
++            local_declarations: &self.trait_assoc_generics,
++            local_assignments: &self.impl_assoc_generics,
              aliases: &NO_TYS,
              generic_aliases: &NO_ALIASES,
              index: &self.index,
-@@ -5944,8 +6317,11 @@ impl GenTables {
+@@ -5944,8 +6371,13 @@ impl GenTables {
          ResolveCx {
              type_names,
              adt_info: &self.adt_info,
@@ -7707,10 +7861,12 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              trait_names: &self.trait_names,
 +            imported_projections: self.imported_projections.as_ref(),
 +            generic_associated: &self.generic_associated,
++            local_declarations: &self.trait_assoc_generics,
++            local_assignments: &self.impl_assoc_generics,
              aliases,
              generic_aliases: &self.generic_aliases,
              index: &self.index,
-@@ -6051,16 +6427,6 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -6051,16 +6483,6 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
              .collect();
          if !lts.is_empty() {
              p.gx.adt_lifetimes.insert(def, lts);
@@ -7727,7 +7883,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
          }
          // Associated items: types live in the type namespace, consts and
          // methods in the value namespace. A second item of one name in one
-@@ -6076,7 +6442,11 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -6076,7 +6498,11 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
                  ));
                  continue;
              }
@@ -7740,7 +7896,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
          }
          for ac in &tdef.consts {
              if assoc_items.iter().any(|&(_, n, is_ty)| !is_ty && n == ac.name) || tdef.fns.iter().any(|f| f.name == ac.name) {
-@@ -6154,6 +6524,25 @@ fn valid_receiver(tys: &impl TyIntern, t: Ty, self_ty: Ty) -> bool {
+@@ -6154,6 +6580,25 @@ fn valid_receiver(tys: &impl TyIntern, t: Ty, self_ty: Ty) -> bool {
      }
  }
  
@@ -7755,9 +7911,9 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
 +    id: ast::TyId,
 +    scope: &Scope,
 +) -> Result<Ty, Diag> {
-+    if cx.imported_projections.is_some() && matches!(ast.ty(id), TyExpr::QPath { .. }) {
++    if (cx.imported_projections.is_some() || !cx.generic_associated.is_empty()) && matches!(ast.ty(id), TyExpr::QPath { .. }) {
 +        let mut direct = scope.clone();
-+        direct.imported_fn_type = Some(id);
++        direct.projection_root = Some(id);
 +        return resolve_scoped(ast, interner, known, cx, tys, id, &direct);
 +    }
 +    resolve_scoped(ast, interner, known, cx, tys, id, scope)
@@ -7766,7 +7922,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
  /// Resolves one fn signature in template form: self parameter,
  /// params, and return, under the combined scope. Handles
  /// `impl Trait` argument sugar by growing the generics. Returns
-@@ -6236,7 +6625,7 @@ pub fn resolve_fn_sig(
+@@ -6236,7 +6681,7 @@ pub fn resolve_fn_sig(
              let lhs = apit_param(ast, interner, known, cx, tys, &mut generics, &mut scope, bounds, ast.ty_span(n), errs);
              scope.apit.push((n, lhs));
          }
@@ -7775,7 +7931,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              // No Sized check here: a declaration with no body may
              // name unsized params (rustc allows it). The value
              // positions of a fn with a body are `check_written_wf`'s.
-@@ -6308,7 +6697,7 @@ pub fn resolve_fn_sig(
+@@ -6308,7 +6753,7 @@ pub fn resolve_fn_sig(
                  }
              }
          }
@@ -7784,7 +7940,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              errs.push(d);
              ERROR
          }),
-@@ -6580,7 +6969,7 @@ fn region_sig(
+@@ -6580,7 +7025,7 @@ fn region_sig(
          let t = if let TyExpr::ImplTrait { .. } = ast.ty(param.ty) {
              *params.get(skip + i)?
          } else {
@@ -7793,7 +7949,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
          };
          for _ in names.len()..counter.load(Ordering::Relaxed) as usize {
              names.push(format!("the lifetime of parameter {}", i + 1));
-@@ -6615,7 +7004,7 @@ fn region_sig(
+@@ -6615,7 +7060,7 @@ fn region_sig(
          // goes to `RegionTables::opaque_sigs`, whose rules never read
          // the return.
          Some(t) if opaque_caps.is_some() || matches!(ast.ty(t), TyExpr::ImplTrait { .. }) => UNIT,
@@ -7802,7 +7958,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              Ok(t) => t,
              Err(d) => {
                  if d.code == "L0202" {
-@@ -7198,9 +7587,6 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7198,9 +7643,6 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
          for (at_i, assoc_def) in assoc_defs {
              let ast::ItemKind::Trait(tdef) = &p.ast.items[item_i].kind else { unreachable!() };
              let at = &tdef.types[at_i];
@@ -7812,7 +7968,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              let self_args: Vec<GenericArg> = (0..generics.params.len() as u32)
                  .map(|i| {
                      let t = p.tys.intern(TyKind::Param(ParamId(i)));
-@@ -7211,13 +7597,43 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7211,13 +7653,43 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
              let proj = p.tys.intern(TyKind::Projection(AssocId(assoc_def), trait_args));
              let at_bounds = at.bounds.clone();
              let at_where = at.where_clause.clone();
@@ -7857,7 +8013,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
                  }
                  // An associated type has an implicit `Sized` bound
                  // unless the trait writes `type A: ?Sized` (rustc
-@@ -7230,8 +7646,36 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7230,8 +7702,36 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
                      let args = p.tys.intern_args(&[GenericArg::Ty(proj)]);
                      preds.push(Predicate::Trait(Binder::plain(TraitRef { def: cx.lang.sized, args, bindings: EMPTY_BINDINGS })));
                  }
@@ -7895,7 +8051,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
                  if at_default.is_some() {
                      // Associated type defaults are unstable in
                      // rustc (E0658); rule zero rejects them.
-@@ -7245,6 +7689,16 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7245,6 +7745,16 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
                          Err(diag) => errs.push(diag),
                      }
                  }
@@ -7912,7 +8068,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              }
          }
          // Associated consts: resolve and store the type for impl
-@@ -7469,7 +7923,15 @@ pub(crate) fn insert_synthetic(
+@@ -7469,7 +7979,15 @@ pub(crate) fn insert_synthetic(
  fn static_header_regions(p: &mut Program, imp: &ast::ImplDef, rec: &TraitRecord, scope: &Scope, errs: &mut Vec<Diag>) {
      let self_param = p.tys.intern(TyKind::Param(ParamId(0)));
      let mut wants: Vec<Ty> = Vec::new();
@@ -7929,7 +8085,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
          let Predicate::TypeOutlives(x, Region::Static) = *pred else { continue };
          if x == self_param {
              wants.extend(scope.self_ty_regioned);
-@@ -7558,19 +8020,82 @@ pub fn finish_trait_impl(
+@@ -7558,19 +8076,82 @@ pub fn finish_trait_impl(
              ));
              continue;
          };
@@ -8014,7 +8170,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              }
              None => errs.push(Diag::new(
                  "L0110",
-@@ -11002,7 +11527,11 @@ fn instance_adt_id(p: &mut Program, def: DefId, args: ArgsId) -> AdtId {
+@@ -11002,7 +11583,11 @@ fn instance_adt_id(p: &mut Program, def: DefId, args: ArgsId) -> AdtId {
      let mut key = p.instance_key_hash(&crate::driver::graph::InstanceKey { def, args }).0;
      let at = loop {
          let at = (p.gx.inst_order.base + p.gx.inst_order.place_of(key)) as usize;
@@ -8027,7 +8183,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              break at;
          }
          key = key.rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15;
-@@ -13176,6 +13705,12 @@ fn made_among(p: &Program, t: Ty, before: &[AdtId], depth: u32) -> bool {
+@@ -13176,6 +13761,12 @@ fn made_among(p: &Program, t: Ty, before: &[AdtId], depth: u32) -> bool {
  
  /// `ensure_adt_instances_in` for types already in the global
  /// store (signatures and fields at collect time).
@@ -8040,7 +8196,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
  fn ensure_global_adt_instances(p: &mut Program, t: Ty, depth: u32) {
      if depth > 32 {
          return;
-@@ -13697,15 +14232,153 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13697,15 +14288,153 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
          .collect();
      for rec in records {
          let Some(trec) = p.gx.index.trait_record(rec.trait_def).cloned() else { continue };
@@ -8198,7 +8354,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              // `trait Tr: 'static`: the impl's Self type must be `'static`;
              // `type Req: 'static`: the impl's binding of `Req` must be.
              if let Predicate::TypeOutlives(t, Region::Static) = pred {
-@@ -13739,15 +14412,15 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13739,15 +14468,15 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
              goals.push(TraitRef { def: b.value.def, args, bindings });
          }
          if goals.is_empty() && statics.is_empty() {
@@ -8217,7 +8373,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
                  format!("this impl of `{tname}` does not satisfy the `'static` bound the trait requires"),
                  "Implement the trait for a type without references, or add `'static` bounds to the impl's type parameters.",
              ));
-@@ -13758,13 +14431,13 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13758,13 +14487,13 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
                  let tname = p.display_path(trec.name);
                  errs.push(Diag::new(
                      "L0612",
@@ -8234,7 +8390,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
  }
  
  /// Supertrait cycles among user traits (rustc E0391): an edge
-@@ -14472,6 +15145,15 @@ fn wf_goals(p: &mut Program, adt_idx: &FxMap<DefId, usize>, t: Ty, seen: &mut Ve
+@@ -14472,6 +15201,15 @@ fn wf_goals(p: &mut Program, adt_idx: &FxMap<DefId, usize>, t: Ty, seen: &mut Ve
              if let Some(def) = p.gx.index.trait_of_assoc(assoc.0) {
                  out.push(TraitRef { def, args: a, bindings: EMPTY_BINDINGS });
              }
@@ -8250,7 +8406,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
              in_args(p, seen, out, sized, a);
          }
          TyKind::FnDef(_, a) | TyKind::Closure(_, a) | TyKind::Opaque(_, a) => in_args(p, seen, out, sized, a),
-@@ -14703,9 +15385,16 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
+@@ -14703,9 +15441,16 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
          if rec.synthetic != Synthetic::None || !rec.local {
              continue;
          }
@@ -8269,7 +8425,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..44cf9a37aa51518362d7605341648657
      }
      for (ty, generics, span) in &p.gx.wf_headers {
          items.push((vec![(*ty, *span)], Vec::new(), generics.clone(), *span));
-@@ -14728,6 +15417,25 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
+@@ -14728,6 +15473,25 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
              .collect();
          let args = p.tys.intern_args(&own);
          generics.predicates.push(Predicate::Trait(Binder::plain(TraitRef { def: rec.def, args, bindings: EMPTY_BINDINGS })));

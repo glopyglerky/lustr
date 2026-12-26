@@ -4312,3 +4312,59 @@ fn host_discovery_uses_the_installed_native_facts_without_a_child() {
     assert!(!custom.status.success() && custom.stdout.is_empty());
     assert!(String::from_utf8_lossy(&custom.stderr).contains("cannot query native target facts"));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_local_reference_family_preserves_lifetimes_and_definition_order() {
+    let f = Fixture::new("local-family");
+    f.source("Cargo.toml", "[package]\nname=\"associated\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
+    let declaration = "struct Token;\ntrait Access { type Borrowed<'a> where Self: 'a; }\n";
+    let reader = "fn value<'a>(input: <Token as Access>::Borrowed<'a>) -> &'a u32 { input }\n";
+    let main = "fn main() { let n = 17u32; println!(\"{}\", *value(&n)); }\n";
+    let implementation = "impl Access for Token { type Borrowed<'r> = &'r u32 where Self: 'r; }\n";
+    let base = format!("{declaration}{reader}{main}");
+    let initial = format!("{base}{implementation}");
+    let binary = f.root.join("target/debug/associated");
+    let mut previous = Vec::new();
+    for (stage, source, expected) in [
+        ("forward", initial.clone(), Some("17\n")),
+        ("changed", format!("{base}{}", implementation.replace("u32", "bool")), None),
+        ("repair", initial.replace("17u32", "19u32"), Some("19\n")),
+        ("escape", initial.replace("-> &'a", "-> &'static"), None),
+        ("missing-impl", base.clone(), None),
+        ("impl-first", format!("{implementation}{base}"), Some("17\n")),
+        ("wrong-arity", initial.replace("Borrowed<'a>)", "Borrowed<'a, 'a>)"), None),
+        ("wider", initial.replace("17u32", "217u32"), Some("217\n")),
+    ] {
+        let input = f.source("src/main.rs", &source);
+        let control = f.invoke(&format!("{stage}-oracle"), Command::new(&oracle).env_remove("LD_LIBRARY_PATH")
+            .current_dir(&f.root).args(["--edition=2024", "--emit=metadata"]).arg(&input));
+        assert_eq!(control.status.code(), Some(if expected.is_some() { 0 } else { 1 }), "{stage}");
+        for operation in ["check", "run"] {
+            let run = f.invoke(&format!("{stage}-{operation}"), f.native_cargo().env_remove("CARGO_PROFILE_DEV_DEBUG")
+                .args([operation, "--quiet", "--offline"]));
+            if let Some(expected) = expected {
+                assert!(run.status.success(), "{stage}-{operation}: {}", String::from_utf8_lossy(&run.stderr));
+                if operation == "run" {
+                    assert_eq!(run.stdout, expected.as_bytes());
+                    previous = std::fs::read(&binary).unwrap();
+                }
+            } else {
+                assert_eq!(run.status.code(), Some(101), "{stage}-{operation}");
+                assert!(run.stdout.is_empty());
+                let error = String::from_utf8_lossy(&run.stderr);
+                let expected = if stage == "escape" { "L0733" } else { "L0110" };
+                assert!(error.contains(expected), "{stage}-{operation}: {error}");
+                assert_eq!(std::fs::read(&binary).unwrap(), previous);
+            }
+        }
+    }
+    let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
+    assert!(!trace.is_empty());
+    for row in trace.lines() {
+        let record = serde_json::from_str::<serde_json::Value>(row).unwrap();
+        assert!(matches!(record["engine"].as_str(), Some("lust" | "lust-failed")), "{row}");
+    }
+}
