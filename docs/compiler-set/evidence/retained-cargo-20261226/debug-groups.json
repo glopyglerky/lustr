@@ -1,0 +1,943 @@
+{
+  "calls": 2048,
+  "first_timeout": {
+    "declares": 2100225,
+    "ir_bytes": 219551140,
+    "revision": "eb6ee1e92eb48accc5276e05078d17fedab763f7",
+    "timeout_seconds": 120
+  },
+  "full_rust_coverage": false,
+  "performance_qualified": false,
+  "results": [
+    {
+      "declares": 2100224,
+      "elapsed_ns": 128089620505,
+      "ir_bytes": 219551040,
+      "local_nodes": 2049,
+      "role": "first attempt",
+      "source_sha256": "86876d94c8b3958f18fee070f1b96e7ea9620307320548b4b4e1ea73f98f9c10"
+    },
+    {
+      "declares": 2049,
+      "elapsed_ns": 9212786847,
+      "ir_bytes": 1861217,
+      "linked_verification": {
+        "duplicate_filename_warnings": 4,
+        "errors": 0
+      },
+      "local_nodes": 2049,
+      "named_locals": 2049,
+      "role": "corrected",
+      "source_sha256": "86876d94c8b3958f18fee070f1b96e7ea9620307320548b4b4e1ea73f98f9c10"
+    }
+  ],
+  "scope": "Linux x86-64, diagnostic development builds in a scratch toolchain, before the clean optimized package. Timings are single shared-host observations. The first attempt missed scopes across interleaved cleanup blocks.",
+  "work": [
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 1,
+      "operation": "check",
+      "source_sha256": "7f63fc9eb52d6911dc3163871ae061f9249fb5c96975e520be4725b22d62cfd6",
+      "stage": "prime",
+      "status": 0,
+      "work": [
+        {
+          "checked": 2,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2,
+          "instances": 2,
+          "invalidated": 0,
+          "mode": "full",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [],
+      "fresh": [
+        true
+      ],
+      "functions": 1,
+      "operation": "check",
+      "source_sha256": "7f63fc9eb52d6911dc3163871ae061f9249fb5c96975e520be4725b22d62cfd6",
+      "stage": "noop",
+      "status": 0,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 1,
+      "operation": "check",
+      "source_sha256": "15a907088c87d9fd72a061c0d932791ac4c011df0cc244a482bd1e0ac07a92b3",
+      "stage": "edit",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2,
+          "instances": 2,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 1,
+      "operation": "check",
+      "source_sha256": "334090770af8e9d8994b3bae474edee9892ed42179d0b88a77255a2f2a9f0d58",
+      "stage": "wider",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2,
+          "instances": 2,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust-failed",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [],
+      "functions": 1,
+      "operation": "check",
+      "source_sha256": "cd33d8d332123188a41f0d078be12a1e48de019e0334e216ac34336d0a2227d4",
+      "stage": "invalid",
+      "status": 101,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 1,
+      "operation": "check",
+      "source_sha256": "35602e0ef74669dada7ab4106e058bb5860fb74f925f07e1dfda4b4b57a84c6a",
+      "stage": "repair",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2,
+          "instances": 2,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 1,
+      "operation": "build",
+      "source_sha256": "7f63fc9eb52d6911dc3163871ae061f9249fb5c96975e520be4725b22d62cfd6",
+      "stage": "prime",
+      "status": 0,
+      "work": [
+        {
+          "checked": 2,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2,
+          "instances": 2,
+          "invalidated": 0,
+          "mode": "full",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [],
+      "fresh": [
+        true
+      ],
+      "functions": 1,
+      "operation": "build",
+      "source_sha256": "7f63fc9eb52d6911dc3163871ae061f9249fb5c96975e520be4725b22d62cfd6",
+      "stage": "noop",
+      "status": 0,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 1,
+      "operation": "build",
+      "source_sha256": "15a907088c87d9fd72a061c0d932791ac4c011df0cc244a482bd1e0ac07a92b3",
+      "stage": "edit",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2,
+          "instances": 2,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 1,
+      "operation": "build",
+      "source_sha256": "334090770af8e9d8994b3bae474edee9892ed42179d0b88a77255a2f2a9f0d58",
+      "stage": "wider",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2,
+          "instances": 2,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust-failed",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [],
+      "functions": 1,
+      "operation": "build",
+      "source_sha256": "cd33d8d332123188a41f0d078be12a1e48de019e0334e216ac34336d0a2227d4",
+      "stage": "invalid",
+      "status": 101,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 1,
+      "operation": "build",
+      "source_sha256": "35602e0ef74669dada7ab4106e058bb5860fb74f925f07e1dfda4b4b57a84c6a",
+      "stage": "repair",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2,
+          "instances": 2,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 512,
+      "operation": "check",
+      "source_sha256": "eda09f4bde199d4f873c7d8644030734c86bd533491b26ff42e1cc196543a7ee",
+      "stage": "prime",
+      "status": 0,
+      "work": [
+        {
+          "checked": 513,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 513,
+          "instances": 513,
+          "invalidated": 0,
+          "mode": "full",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [],
+      "fresh": [
+        true
+      ],
+      "functions": 512,
+      "operation": "check",
+      "source_sha256": "eda09f4bde199d4f873c7d8644030734c86bd533491b26ff42e1cc196543a7ee",
+      "stage": "noop",
+      "status": 0,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 512,
+      "operation": "check",
+      "source_sha256": "30918e75b10fc35c4007cf1d9be8154d6c2d9368a2848eb0b5ef22186d155842",
+      "stage": "edit",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 513,
+          "instances": 513,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 512,
+      "operation": "check",
+      "source_sha256": "b6866c53a16661a833b914f8579024b803d1fd1b71bae046166e4a82a6e36d08",
+      "stage": "wider",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 513,
+          "instances": 513,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust-failed",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [],
+      "functions": 512,
+      "operation": "check",
+      "source_sha256": "9909090e1d04a8237d64228af45568ee3b0f507343a00377da8afeeb6243c747",
+      "stage": "invalid",
+      "status": 101,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 512,
+      "operation": "check",
+      "source_sha256": "5c600c50ada5e964ebdce4df8099e1ef06418fa17bc68761e2d0467e905146ac",
+      "stage": "repair",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 513,
+          "instances": 513,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 512,
+      "operation": "build",
+      "source_sha256": "eda09f4bde199d4f873c7d8644030734c86bd533491b26ff42e1cc196543a7ee",
+      "stage": "prime",
+      "status": 0,
+      "work": [
+        {
+          "checked": 513,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 513,
+          "instances": 513,
+          "invalidated": 0,
+          "mode": "full",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [],
+      "fresh": [
+        true
+      ],
+      "functions": 512,
+      "operation": "build",
+      "source_sha256": "eda09f4bde199d4f873c7d8644030734c86bd533491b26ff42e1cc196543a7ee",
+      "stage": "noop",
+      "status": 0,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 512,
+      "operation": "build",
+      "source_sha256": "30918e75b10fc35c4007cf1d9be8154d6c2d9368a2848eb0b5ef22186d155842",
+      "stage": "edit",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 513,
+          "instances": 513,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 512,
+      "operation": "build",
+      "source_sha256": "b6866c53a16661a833b914f8579024b803d1fd1b71bae046166e4a82a6e36d08",
+      "stage": "wider",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 513,
+          "instances": 513,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust-failed",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [],
+      "functions": 512,
+      "operation": "build",
+      "source_sha256": "9909090e1d04a8237d64228af45568ee3b0f507343a00377da8afeeb6243c747",
+      "stage": "invalid",
+      "status": 101,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 512,
+      "operation": "build",
+      "source_sha256": "5c600c50ada5e964ebdce4df8099e1ef06418fa17bc68761e2d0467e905146ac",
+      "stage": "repair",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 513,
+          "instances": 513,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 2048,
+      "operation": "check",
+      "source_sha256": "86876d94c8b3958f18fee070f1b96e7ea9620307320548b4b4e1ea73f98f9c10",
+      "stage": "prime",
+      "status": 0,
+      "work": [
+        {
+          "checked": 2049,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2049,
+          "instances": 2049,
+          "invalidated": 0,
+          "mode": "full",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [],
+      "fresh": [
+        true
+      ],
+      "functions": 2048,
+      "operation": "check",
+      "source_sha256": "86876d94c8b3958f18fee070f1b96e7ea9620307320548b4b4e1ea73f98f9c10",
+      "stage": "noop",
+      "status": 0,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 2048,
+      "operation": "check",
+      "source_sha256": "6fa194ff9fdbde4c1e5f977adc4cb5bc7f03ca02296c050d21d8a80b845443f0",
+      "stage": "edit",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2049,
+          "instances": 2049,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 2048,
+      "operation": "check",
+      "source_sha256": "12ac95747c36b42d7a159895aa86cf93853d3add533709db74957aec1d7427cc",
+      "stage": "wider",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2049,
+          "instances": 2049,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust-failed",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [],
+      "functions": 2048,
+      "operation": "check",
+      "source_sha256": "ce71cdf875f8a847572db0d867fa01718fcf27d928f8726e045f090bb3b01cf6",
+      "stage": "invalid",
+      "status": 101,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 2048,
+      "operation": "check",
+      "source_sha256": "5be2c6ceef80ecc8a64a0871150c97050e3cae3dda2f2ae3f0b2ef76279bda7c",
+      "stage": "repair",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2049,
+          "instances": 2049,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "check",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 2048,
+      "operation": "build",
+      "source_sha256": "86876d94c8b3958f18fee070f1b96e7ea9620307320548b4b4e1ea73f98f9c10",
+      "stage": "prime",
+      "status": 0,
+      "work": [
+        {
+          "checked": 2049,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2049,
+          "instances": 2049,
+          "invalidated": 0,
+          "mode": "full",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [],
+      "fresh": [
+        true
+      ],
+      "functions": 2048,
+      "operation": "build",
+      "source_sha256": "86876d94c8b3958f18fee070f1b96e7ea9620307320548b4b4e1ea73f98f9c10",
+      "stage": "noop",
+      "status": 0,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 2048,
+      "operation": "build",
+      "source_sha256": "6fa194ff9fdbde4c1e5f977adc4cb5bc7f03ca02296c050d21d8a80b845443f0",
+      "stage": "edit",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2049,
+          "instances": 2049,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 2048,
+      "operation": "build",
+      "source_sha256": "12ac95747c36b42d7a159895aa86cf93853d3add533709db74957aec1d7427cc",
+      "stage": "wider",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2049,
+          "instances": 2049,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust-failed",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [],
+      "functions": 2048,
+      "operation": "build",
+      "source_sha256": "ce71cdf875f8a847572db0d867fa01718fcf27d928f8726e045f090bb3b01cf6",
+      "stage": "invalid",
+      "status": 101,
+      "work": []
+    },
+    {
+      "entries": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ],
+      "fresh": [
+        false
+      ],
+      "functions": 2048,
+      "operation": "build",
+      "source_sha256": "5be2c6ceef80ecc8a64a0871150c97050e3cae3dda2f2ae3f0b2ef76279bda7c",
+      "stage": "repair",
+      "status": 0,
+      "work": [
+        {
+          "checked": 1,
+          "crate": "body_edit",
+          "event": "native",
+          "functions": 2049,
+          "instances": 2049,
+          "invalidated": 0,
+          "mode": "bodies",
+          "reemitted": 0,
+          "reused": 0,
+          "role": "build",
+          "schema": "lustr-work-v1"
+        }
+      ]
+    }
+  ]
+}

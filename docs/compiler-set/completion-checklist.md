@@ -27,7 +27,12 @@ orders the work below without introducing another register.
 
 The [December 26 implementation record](retained-cargo-20261226.md) updates the
 historical baseline below. The integration branch starts at `3a8d2c63`.
-The current compiler candidate is `6b98dbc3`. P0 repaired dependency resolution, archive validation and the stale
+The current compiler candidate is `1393a578`. The local reference family and
+shared bool and char projections extend P1/P2. P3/P9 reuse dominating debug
+declarations, omit unreferenced C adapters on closed debug groups and avoid
+a discovery process for plain host cfg. The 2,048-call stress build passed
+the original timeout in a driver-denied development run. The clean optimized
+package needs a separate performance comparison. P0 repaired dependency resolution, archive validation and the stale
 transitive dependency hash. P1/P2/P7 have installed controls for checked associated
 lifetimes and renamed direct dependencies in the public library and metadata
 modules. P3/P9 bound unoptimized debug codegen groups and count actual work.
@@ -331,7 +336,14 @@ does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
 
-Current P0/P1 repair, base `d89969c0`: the P1/P2 worker owns conditional impl
+December 26, source `1393a578` on `next`. Latest scope and original timeout
+are in the [implementation record](retained-cargo-20261226.md#debug-compilation-and-local-projections-at-1393a578).
+Preserve both the new local signature test and the independent SDK reader.
+The next mixed check still requires a real upstream service over the native
+type and borrow facts. The strict async case remains a failing gate.
+
+
+Earlier P0/P1 repair, base `d89969c0`: the P1/P2 worker owns conditional impl
 associated-item environments in `check/generics.rs`, native region validation,
 their dependency fingerprints and focused/public qualification. Independent
 pinned-Rust evidence accepts item-local `T: Copy` and `T: 'static` assignments

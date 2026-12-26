@@ -197,3 +197,56 @@ fixtures in the regular suite were excluded. Several compatibility tests
 deliberately use a Rust driver. Independent coverage is reported separately.
 The blueFe source guard and its drift test passed, as did the 21 pairing,
 project replay and solver isolation controls. These are local Linux results.
+
+## Debug compilation and local projections at 1393a578
+
+The earlier 512-helper Cargo run spent longer building with Lustr than with
+the SDK. Two separate costs showed up when inspecting the emitted LLVM and
+the processes spawned on a body edit.
+
+* The debug compiler compiled C wrappers for functions called only through
+  their native LLVM symbols. The emitter now consults current and retained
+  references across the program. Groups without C callers, helpers, glue,
+  copies, entry points or trampolines can go straight to an object. A changed
+  pointer use restores required adapters, even in an otherwise unchanged group.
+  The compiler reuses its worker pool and skips speculative prefetch by default
+  for small development builds. Explicit prefetch settings still apply.
+* A call chain repeated all prior local variable declarations at each normal
+  continuation. For 2,048 calls, a clean build at `eb6ee1e9` hit the 120-second
+  timeout. Its main LLVM input had 2,100,225 declarations for 2,049 locals.
+  The first fix still repeated declarations when unwind blocks appeared between
+  normal successors in emission order. Now a sole normal predecessor can pass
+  on the unchanged prefix of live slots and lexical scopes. Joins rebuild the
+  scopes. Cleanup blocks never inherit the normal debug locations.
+
+The [development observations](evidence/retained-cargo-20261226/debug-groups.json)
+record the original timeout, an unsuccessful first attempt and the corrected
+run. The same generated source produced 2,049 declarations in 1,861,217 bytes
+of main LLVM input. The main object had all 2,049 named local variables. The
+linked executable passed LLVM debug verification with four duplicate filename
+warnings. A separate driver-denied run passed the original 36 operations at
+the original timeout. These scratch runs used a locally built native compiler
+and entry during development. The elapsed times are single observations on a
+shared host. They cannot establish release performance.
+
+For ordinary host discovery the installed entry embeds the default cfg output
+of its verified native compiler. The request still validates target, stdin and
+other flags before writing any results. Queries with explicit cfg arguments
+use the native parser. The installed entry test relocates just that executable,
+compares its default facts byte for byte with the resolver and verifies that a
+custom request fails when the required resolver is absent.
+
+The same concrete reference family now works in a local function signature.
+The collector visits type-only associated assignments once before resolving
+function signatures. The projection uses the actual trait, receiver, assignment
+binder and caller region. The impl checker still checks the associated bounds
+and receiver obligations. The retained test checks declaration order, provider
+changes, lifetime escape, missing impl, arity, repair and execution. Shared
+references to booleans and characters also round-trip through Cargo provider
+metadata and an independent SDK reader. The combination of stub archive and
+sidecar metadata constitutes the build dependency on this Cargo profile.
+
+The general solver adapter, async lowering and independent mixed project
+compilation remain open. The driver-denied blueFe async case at `eb6ee1e9`
+exited 101. The projection case passed. Earlier compatibility measurements
+remain separate from independent coverage.
