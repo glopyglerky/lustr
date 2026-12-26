@@ -107,16 +107,16 @@ jobs:
           path: .lust-pristine-reference
           persist-credentials: false
       - name: Install Rust
-        run: rustup toolchain install 1.100.1 --profile minimal
+        run: rustup toolchain install 1.101.0 --profile minimal
       - name: Check exact candidate source identity (release admission is separate)
         env:
           GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ github.workspace }}/.lust-pristine-reference/.git/objects
         run: |
-          rustc +1.100.1 --edition=2024 tools/lust-upstream-check.rs -o "$RUNNER_TEMP/lust-upstream-check"
+          rustc +1.101.0 --edition=2024 tools/lust-upstream-check.rs -o "$RUNNER_TEMP/lust-upstream-check"
           "$RUNNER_TEMP/lust-upstream-check" --candidate
       - name: Verify exact integration and reject unexpected drift
         run: |
-          rustc +1.100.1 --edition=2024 --test tools/lust-upstream-check.rs -o "$RUNNER_TEMP/lust-upstream-check-tests"
+          rustc +1.101.0 --edition=2024 --test tools/lust-upstream-check.rs -o "$RUNNER_TEMP/lust-upstream-check-tests"
           "$RUNNER_TEMP/lust-upstream-check-tests"
 
   selective-metadata-research:
@@ -616,13 +616,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+        run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt
       - name: Format check
-        run: cargo +1.100.1 fmt --manifest-path crates/lustr/Cargo.toml -- --check
+        run: cargo +1.101.0 fmt --manifest-path crates/lustr/Cargo.toml -- --check
       - name: Check paired statistical methods
         run: python3 -m unittest discover -s crates/lustr/bench -p "test_*.py" -v
       - name: Test every retained planning, retired entry and reference contract
-        run: cargo +1.100.1 test --manifest-path crates/lustr/Cargo.toml --locked --offline
+        run: cargo +1.101.0 test --manifest-path crates/lustr/Cargo.toml --locked --offline
 
   minimum-rust:
     name: Planning helpers minimum Rust
