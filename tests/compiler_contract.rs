@@ -4032,6 +4032,9 @@ fn cargo_library_retains_multiple_renamed_dependencies() {
         ("initial", source.to_owned(), b"20\n".as_slice()),
         ("left-edit", source.replace("19", "18"), b"21\n".as_slice()),
         ("repair", source.to_owned(), b"20\n".as_slice()),
+        ("one-used", source.to_owned(), b"42\n".as_slice()),
+        ("unused-edit", source.to_owned(), b"42\n".as_slice()),
+        ("both-used", source.to_owned(), b"27\n".as_slice()),
     ] {
         if stage == "repair" {
             f.source("left/src/lib.rs", "#![no_std]\npub fn mask(value: u64) -> u64 { true }\n");
@@ -4041,7 +4044,17 @@ fn cargo_library_retains_multiple_renamed_dependencies() {
             assert!(!invalid.status.success());
             assert!(String::from_utf8_lossy(&invalid.stderr).contains("bool"));
         }
-        f.source("left/src/lib.rs", &changed);
+        match stage {
+            "one-used" => {
+                f.source("consumer/src/lib.rs", "#![no_std]\npub fn evaluate(value: u64) -> u64 { zebra::mask(value) }\n");
+            }
+            "unused-edit" => { f.source("right/src/lib.rs", &source.replace("19", "8")); }
+            "both-used" => {
+                f.source("consumer/src/lib.rs", "#![no_std]\npub fn evaluate(value: u64) -> u64 { zebra::mask(value) ^ alpha::mask(value) }\n");
+            }
+            _ => {}
+        }
+        if matches!(stage, "left-edit" | "repair") { f.source("left/src/lib.rs", &changed); }
         let output = f.succeeds(stage, f.native_cargo().args([
             "build", "-p", "consumer", "--frozen", "--message-format=json",
         ]));
@@ -4058,6 +4071,12 @@ fn cargo_library_retains_multiple_renamed_dependencies() {
                 }
             }
         }
+        let metadata = externs.iter().find(|path| path.extension().is_some_and(|ext| ext == "rmeta")).unwrap();
+        let facts = f.succeeds(&format!("{stage}-dependencies"), Command::new(&original)
+            .env_remove("LD_LIBRARY_PATH").arg("-Zls=root").arg(metadata));
+        let facts = String::from_utf8(facts.stdout).unwrap();
+        assert!(facts.contains(" left-"), "{facts}");
+        assert_eq!(facts.contains(" right-"), !matches!(stage, "one-used" | "unused-edit"), "{facts}");
         let reader = f.source("reader.rs", "fn main() { println!(\"{}\", consumer::evaluate(57)); }\n");
         let binary = f.root.join(format!("reader-{stage}"));
         let mut link = Command::new(&original);
@@ -4078,4 +4097,37 @@ fn cargo_library_retains_multiple_renamed_dependencies() {
     for route in ["rust-request", "rust-complement", "host-proc-macro"] {
         assert!(!trace.contains(route), "{trace}");
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_retains_only_proven_local_impl_facts_across_client_edits() {
+    let f = Fixture::new("cargo-local-impl-fact");
+    f.source("Cargo.toml", "[package]\nname='reader'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nschema={path='schema'}\n");
+    f.source("schema/Cargo.toml", "[package]\nname='schema'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = "pub struct Token; pub trait Read {} impl Read for Token {}\npub fn mask(x: u64) -> u64 { x ^ 42 }\n";
+    f.source("schema/src/lib.rs", provider);
+    let check = |name: &str, n: u64| {
+        f.source("src/main.rs", &format!("fn main() {{ println!(\"{{}}\", schema::mask({n})); }}\n"));
+        let observed = f.root.join(format!("{name}.jsonl"));
+        f.succeeds(name, f.command("cargo").args(["check", "--offline", "-p", "reader"])
+            .env("LUST_DAEMON_IDLE", "30").env("LUSTR_WORK_PATH", &observed));
+        std::fs::read_to_string(observed).unwrap().lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>()
+    };
+    let reader = |events: &[serde_json::Value]| events.iter().filter(|e| e["role"] == "metadata-reader").count();
+    let first = check("prime", 1);
+    assert_eq!(reader(&first), 1, "{first:?}");
+    let next = check("edit", 2);
+    assert_eq!(reader(&next), 0, "{next:?}");
+    assert!(next.iter().any(|e| e["event"] == "metadata-reuse"), "{next:?}");
+    assert!(next.iter().any(|e| e["event"] == "rust-driver" && e["role"] == "cargo-unit"));
+    f.source("schema/src/lib.rs", &provider.replace("42", "43"));
+    let changed = check("provider-change", 3);
+    assert_eq!(reader(&changed), 1, "{changed:?}");
+    f.source("schema/src/lib.rs", "#![no_std]\npub fn mask(x: u64) -> u64 { x ^ 43 }\n");
+    let native = check("native", 4);
+    assert!(native.iter().any(|e| e["crate"] == "reader"));
+    assert!(native.iter().all(|e| e["event"] == "native"), "{native:?}");
 }
