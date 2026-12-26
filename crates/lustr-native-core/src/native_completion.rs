@@ -34,6 +34,7 @@ pub(crate) struct FamilyImplementation {
     pub span: diag::Span,
     pub item: FamilyDefinition,
     pub lifetime: FamilyDefinition,
+    pub receiver_outlives: Option<diag::Span>,
     pub referent: ProjectionReferent,
 }
 
@@ -92,7 +93,7 @@ pub(crate) fn complete_family(p: &check::collect::Program, map: &diag::SourceMap
             if implementation.is_unsafe || implementation.is_negative || implementation.in_body
                 || !implementation.generics.params.is_empty() || !implementation.where_clause.preds.is_empty()
                 || !implementation.inner_attrs.is_empty() || !implementation.fns.is_empty() || !implementation.consts.is_empty()
-                || !value.attrs.is_empty() || !value.where_clause.preds.is_empty()
+                || !value.attrs.is_empty()
             {
                 return Err(unsupported);
             }
@@ -103,7 +104,21 @@ pub(crate) fn complete_family(p: &check::collect::Program, map: &diag::SourceMap
             let Some(region) = assignment.declaration.single_lifetime() else { return Err(fail); };
             let ty::TyKind::Ref(actual, ty::Mut::Shared, inner) = p.tys.kind(assignment.value) else { return Err(fail); };
             if actual != region { return Err(fail); }
+            // The metadata clause must name this checked receiver and the
+            // assignment's own binder, never the trait's parent parameter.
+            let receiver_outlives = match (value.where_clause.preds.as_slice(), assignment.declaration.region_predicates.as_slice()) {
+                ([], []) => None,
+                ([ast::WherePred::Type { binder, bounds, .. }], [ty::Predicate::TypeOutlives(receiver, bound)])
+                    if binder.is_empty() && *bound == region
+                        && matches!(p.tys.args(record.trait_ref.args), [ty::GenericArg::Ty(actual)] if actual == receiver) =>
+                {
+                    let [ast::TraitBound::Lifetime(lt)] = bounds.as_slice() else { return Err(unsupported); };
+                    Some(lt.span)
+                }
+                _ => return Err(unsupported),
+            };
             Some(FamilyImplementation {
+                receiver_outlives,
                 span: implementation.span, item: named(value.name, value.name_span, value.span),
                 lifetime: impl_lifetime, referent: ProjectionReferent::from_type(&p.tys, inner).ok_or(fail)?,
             })

@@ -787,7 +787,14 @@ mod tests {
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
 fn ordinary_cargo_checks_and_links_associated_lifetimes_across_native_crates() {
-    assert_associated_lifetime_workspace("associated-lifetime-workspace", "", "*input", b"17\n");
+    assert_associated_lifetime_workspace("associated-lifetime-workspace", "", "*input", b"17\n", "");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_preserves_the_implementation_outlives_clause() {
+    assert_associated_lifetime_workspace("associated-impl-outlives", "", "*input", b"17\n", " where Self: 'r");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -795,7 +802,7 @@ fn ordinary_cargo_checks_and_links_associated_lifetimes_across_native_crates() {
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
 fn ordinary_cargo_links_code_from_the_same_crate_as_an_associated_type() {
     let code = "\nfn mask(value: u32) -> u32 { value ^ 3 }\npub fn transform(value: u32) -> u32 { mask(value) ^ 8 }\n";
-    assert_associated_lifetime_workspace("associated-lifetime-code-workspace", code, "api::transform(*input)", b"26\n");
+    assert_associated_lifetime_workspace("associated-lifetime-code-workspace", code, "api::transform(*input)", b"26\n", "");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -839,11 +846,11 @@ fn ordinary_cargo_preserves_unsized_referents_of_associated_types() {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-fn assert_associated_lifetime_workspace(scope: &str, code: &str, body: &str, expected: &[u8]) {
+fn assert_associated_lifetime_workspace(scope: &str, code: &str, body: &str, expected: &[u8], clause: &str) {
     let f = Fixture::new(scope);
     f.source("Cargo.toml", "[workspace]\nmembers = [\"provider\", \"application\"]\nresolver = \"3\"\n");
     f.source("provider/Cargo.toml", "[package]\nname = \"typed-schema\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
-    let provider = ["#![no_std]\npub struct Token;\npub trait Access {\n    type Borrowed<'a> where Self: 'a;\n}\nimpl Access for Token {\n    type Borrowed<'r> = &'r u32;\n}\n", code].concat();
+    let provider = ["#![no_std]\npub struct Token;\npub trait Access {\n    type Borrowed<'a> where Self: 'a;\n}\nimpl Access for Token {\n    type Borrowed<'r> = &'r u32", clause, ";\n}\n", code].concat();
     f.source("provider/src/lib.rs", &provider);
     f.source("application/Cargo.toml", "[package]\nname = \"projection-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\napi = { package = \"typed-schema\", path = \"../provider\" }\n");
     let source = f.source("application/src/main.rs", &format!(

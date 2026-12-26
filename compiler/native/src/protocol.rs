@@ -2135,6 +2135,30 @@ mod tests {
         assert_eq!(read_request(&mut std::io::Cursor::new(other.as_bytes())).err(), Some(ReadError::OtherBuild));
     }
 
+    #[cfg(all(target_os="linux", target_arch="x86_64", target_env="gnu"))]
+    #[test]
+    fn wire_preserves_all_library_dependencies_and_rejects_alias_collisions() {
+        let mut req = compile_req(&["check", "/tmp/x/lib.rs", "-o", "/tmp/x/libconsumer-h.rmeta", "--lib"]);
+        let key = LibraryKey {
+            crate_name: "consumer".into(), metadata: "h".into(), extra_filename: "-h".into(),
+            source_path: req.file.clone(), working_directory: PathBuf::from("/tmp/x"),
+            cfg: Vec::new(), check_cfg: Vec::new(), search_paths: Vec::new(),
+            external: vec![ExternMetadata::parse("alpha=/tmp/x/liba-h.rmeta").unwrap(),
+                           ExternMetadata::parse("zebra=/tmp/x/libz-h.rmeta").unwrap()],
+            executable_dependencies: None, standalone: false, optimization: OptLevel::None,
+            single_codegen_unit: false, custom_test: false, sdk_receipt: library_contract::SDK_RECEIPT.into(),
+        };
+        req.session.krate.target_name = key.crate_name.clone();
+        req.session.target_triple = library_contract::TARGET.into();
+        req.session.library = Some(key);
+        let back = read_request(&mut std::io::Cursor::new(encode(&req))).unwrap();
+        assert_eq!(back.session, req.session);
+        let library = req.session.library.as_mut().unwrap();
+        library.external[1].alias = library.external[0].alias.clone();
+        assert!(!library.valid());
+        assert!(read_request(&mut std::io::Cursor::new(encode(&req))).is_err());
+    }
+
     /// Project dev config: `dev-exclude-features` turns the package
     /// default list into the effective selection in the session key, CLI
     /// flags win over the config, and `.lust.toml` at the workspace root

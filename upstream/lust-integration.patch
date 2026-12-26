@@ -18401,7 +18401,7 @@ index c4b23e007d746b984e392919dcf1bc9bc87a265e..47bb8992d04e52e8ba9774e3e865ddf1
              _ => return None,
          }
 diff --git a/src/protocol.rs b/src/protocol.rs
-index 504b467a9d240272c85f999b59f57a5d52b3cd4e..c7e1d5b6a4b5b6fcdc1d9473d4c40e796eb2e824 100644
+index 504b467a9d240272c85f999b59f57a5d52b3cd4e..208efed4b5cebc0c281b56a6e5653f02466361af 100644
 --- a/src/protocol.rs
 +++ b/src/protocol.rs
 @@ -6,7 +6,7 @@
@@ -18878,15 +18878,15 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..c7e1d5b6a4b5b6fcdc1d9473d4c40e79
 -        // A daemon from before the build field: stop it.
 -        let _ = std::fs::remove_file(sock);
 -        return None;
--    }
--    if nums.len() != 3 || words.len() != 4 || words[3] != build_id() {
--        return None;
 +    // A valid header contains only fixed labels, build identity, and three
 +    // machine-sized numbers. Bound it before allocating from an untrusted peer.
 +    reader.take(256).read_line(&mut head).map_err(|e| format!("daemon response header: {e}"))?;
 +    if !head.ends_with('\n') {
 +        return Err("daemon returned a truncated or oversized response header".into());
      }
+-    if nums.len() != 3 || words.len() != 4 || words[3] != build_id() {
+-        return None;
+-    }
 -    let mut out = vec![0; nums[1]];
 -    let mut err = vec![0; nums[2]];
 -    reader.read_exact(&mut out).ok()?;
@@ -19174,6 +19174,37 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..c7e1d5b6a4b5b6fcdc1d9473d4c40e79
      /// Two feature selections of one file are two session keys (the S6
      /// routing rule), and flag order or repetition does not make a third.
      #[test]
+@@ -1661,6 +2135,30 @@ mod tests {
+         assert_eq!(read_request(&mut std::io::Cursor::new(other.as_bytes())).err(), Some(ReadError::OtherBuild));
+     }
+ 
++    #[cfg(all(target_os="linux", target_arch="x86_64", target_env="gnu"))]
++    #[test]
++    fn wire_preserves_all_library_dependencies_and_rejects_alias_collisions() {
++        let mut req = compile_req(&["check", "/tmp/x/lib.rs", "-o", "/tmp/x/libconsumer-h.rmeta", "--lib"]);
++        let key = LibraryKey {
++            crate_name: "consumer".into(), metadata: "h".into(), extra_filename: "-h".into(),
++            source_path: req.file.clone(), working_directory: PathBuf::from("/tmp/x"),
++            cfg: Vec::new(), check_cfg: Vec::new(), search_paths: Vec::new(),
++            external: vec![ExternMetadata::parse("alpha=/tmp/x/liba-h.rmeta").unwrap(),
++                           ExternMetadata::parse("zebra=/tmp/x/libz-h.rmeta").unwrap()],
++            executable_dependencies: None, standalone: false, optimization: OptLevel::None,
++            single_codegen_unit: false, custom_test: false, sdk_receipt: library_contract::SDK_RECEIPT.into(),
++        };
++        req.session.krate.target_name = key.crate_name.clone();
++        req.session.target_triple = library_contract::TARGET.into();
++        req.session.library = Some(key);
++        let back = read_request(&mut std::io::Cursor::new(encode(&req))).unwrap();
++        assert_eq!(back.session, req.session);
++        let library = req.session.library.as_mut().unwrap();
++        library.external[1].alias = library.external[0].alias.clone();
++        assert!(!library.valid());
++        assert!(read_request(&mut std::io::Cursor::new(encode(&req))).is_err());
++    }
++
+     /// Project dev config: `dev-exclude-features` turns the package
+     /// default list into the effective selection in the session key, CLI
+     /// flags win over the config, and `.lust.toml` at the workspace root
 diff --git a/src/resolve/cargo.rs b/src/resolve/cargo.rs
 index 203135afe54ba9bb04d1295435f9424670379c71..ef842594db5d9f69da6392657b69b43b685ef58d 100644
 --- a/src/resolve/cargo.rs

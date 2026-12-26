@@ -238,6 +238,7 @@ fn mapped_family(family: &Family) -> metadata::ProjectionFamily {
         implementation: family.implementation.as_ref().map(|implementation| metadata::ProjectionImplementation {
             span: span(implementation.span), item: definition(&implementation.item),
             lifetime: implementation.lifetime.name.clone(), lifetime_span: span(implementation.lifetime.span),
+            receiver_outlives: implementation.receiver_outlives.map(span),
             referent: match implementation.referent {
                 ProjectionReferent::Integer(kind) => metadata::ProjectionReferent::Integer(integer(kind)),
                 ProjectionReferent::IntegerSlice(kind) => metadata::ProjectionReferent::IntegerSlice(integer(kind)),

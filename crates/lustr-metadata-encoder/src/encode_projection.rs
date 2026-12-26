@@ -253,7 +253,14 @@ pub(super) fn encode_family(
     cx.fact("explicit_clauses_of", ASSIGNMENT as usize, |cx| {
         cx.opaque.emit_u8(1);
         cx.def(IMPLEMENTATION);
-        cx.opaque.emit_usize(0);
+        if let Some(span) = implementation.receiver_outlives {
+            cx.opaque.emit_raw_bytes(&[1, 0, 0, 2]);
+            unit_type(cx, &family.receiver.name, seed);
+            early_region(cx, 0, &implementation.lifetime);
+            cx.span(span);
+        } else {
+            cx.opaque.emit_usize(0);
+        }
     });
     cx.fact("type_of", ASSIGNMENT as usize, |cx| {
         cx.opaque.emit_u8(12);

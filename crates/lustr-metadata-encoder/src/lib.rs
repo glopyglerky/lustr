@@ -87,6 +87,7 @@ pub struct ProjectionImplementation {
     pub item: NamedDefinition,
     pub lifetime: String,
     pub lifetime_span: Span,
+    pub receiver_outlives: Option<Span>,
     pub referent: ProjectionReferent,
 }
 
@@ -336,6 +337,10 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             || family.implementation.as_ref().is_some_and(|implementation| {
                 !named(&implementation.item) || implementation.item.name != family.item.name
                     || !lifetime(&implementation.lifetime, implementation.lifetime_span)
+                    || implementation.receiver_outlives.is_some_and(|span| {
+                        !lifetime(&implementation.lifetime, span)
+                            || span.lo < implementation.item.span.lo || span.hi > implementation.item.span.hi
+                    })
                     || input.source.get(implementation.span.lo as usize..implementation.span.hi as usize).is_none()
             })
         {
