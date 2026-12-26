@@ -4177,7 +4177,7 @@ fn cargo_preserves_bool_and_char_associated_referents() {
         let source = f.source("src/main.rs", &format!("use schema::{{Access, Token}};\nfn value(input: <Token as Access>::Borrowed<'_>) -> u32 {{ {body} }}\nfn main() {{ println!(\"{{}}\", value({argument})); }}\n"));
         f.source("schema/src/lib.rs", &provider(initial));
         let check_args = ["check", "--offline", "--message-format=json"];
-        let checked = f.succeeds("initial-check", f.native_cargo().args(check_args));
+        let checked = f.succeeds("initial-check", f.native_cargo().env_remove("CARGO_PROFILE_DEV_DEBUG").args(check_args));
         let metadata = checked.stdout.split(|&byte| byte == b'\n').find_map(|line| {
             let record = serde_json::from_slice::<serde_json::Value>(line).ok()?;
             if record["reason"] != "compiler-artifact" || record["target"]["name"] != "schema" { return None; }
@@ -4191,41 +4191,45 @@ fn cargo_preserves_bool_and_char_associated_referents() {
             .arg("-o").arg(f.root.join("original.rmeta")));
         assert!(reader("initial-reader").status.success());
         f.source("schema/src/lib.rs", &provider(changed));
-        let failed = f.invoke("changed-check", f.native_cargo().args(check_args));
+        let failed = f.invoke("changed-check", f.native_cargo().env_remove("CARGO_PROFILE_DEV_DEBUG").args(check_args));
         assert_eq!(failed.status.code(), Some(101));
         assert!(String::from_utf8_lossy(&failed.stdout).contains("L0110"));
         let failed = reader("changed-reader");
         assert_eq!(failed.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&failed.stderr).contains("E0308"));
         f.source("schema/src/lib.rs", &provider(initial));
-        f.succeeds("repair-check", f.native_cargo().args(check_args));
+        f.succeeds("repair-check", f.native_cargo().env_remove("CARGO_PROFILE_DEV_DEBUG").args(check_args));
         assert!(reader("repair-reader").status.success());
 
-        let linked = f.succeeds("initial-build", f.native_cargo().args(["build", "--offline", "--message-format=json"]));
-        let archive = linked.stdout.split(|&byte| byte == b'\n').find_map(|line| {
+        let linked = f.succeeds("initial-build", f.native_cargo().env_remove("CARGO_PROFILE_DEV_DEBUG").args(["build", "--offline", "--message-format=json"]));
+        let artifacts = linked.stdout.split(|&byte| byte == b'\n').find_map(|line| {
             let record = serde_json::from_slice::<serde_json::Value>(line).ok()?;
             if record["reason"] != "compiler-artifact" || record["target"]["name"] != "schema" { return None; }
-            record["filenames"].as_array()?.iter().filter_map(|path| path.as_str())
-                .find(|path| path.ends_with(".rlib")).map(PathBuf::from)
-        }).expect("native primitive provider archive");
+            Some(record["filenames"].as_array()?.iter().filter_map(|path| path.as_str()).map(PathBuf::from).collect::<Vec<_>>())
+        }).expect("native primitive provider artifacts");
         let independent = f.root.join("original-reader");
-        f.succeeds("reader-link", Command::new(&oracle).env_remove("LD_LIBRARY_PATH").current_dir(&f.root)
-            .args(["--edition=2024", "--crate-name=primitive_reader"])
-            .arg(&source).arg("--extern").arg(format!("schema={}", archive.display()))
-            .arg("-o").arg(&independent));
+        let mut link = Command::new(&oracle);
+        link.env_remove("LD_LIBRARY_PATH").current_dir(&f.root)
+            .args(["--edition=2024", "--crate-name=primitive_reader"]).arg(&source);
+        // This Cargo profile emits full metadata beside its stub archive.
+        for extension in ["rlib", "rmeta"] {
+            let artifact = artifacts.iter().find(|path| path.extension().is_some_and(|ext| ext == extension)).unwrap();
+            link.arg("--extern").arg(format!("schema={}", artifact.display()));
+        }
+        f.succeeds("reader-link", link.arg("-o").arg(&independent));
         assert_eq!(f.succeeds("reader-run", &mut Command::new(independent)).stdout, b"17\n");
         let run = ["run", "--offline", "--quiet"];
-        assert_eq!(f.succeeds("initial-run", f.native_cargo().args(run)).stdout, b"17\n");
+        assert_eq!(f.succeeds("initial-run", f.native_cargo().env_remove("CARGO_PROFILE_DEV_DEBUG").args(run)).stdout, b"17\n");
         let binary = f.root.join("target/debug/primitive-app");
         let valid = std::fs::read(&binary).unwrap();
         f.source("schema/src/lib.rs", &provider(changed));
-        let failed = f.invoke("changed-run", f.native_cargo().args(run));
+        let failed = f.invoke("changed-run", f.native_cargo().env_remove("CARGO_PROFILE_DEV_DEBUG").args(run));
         assert_eq!(failed.status.code(), Some(101));
         assert!(failed.stdout.is_empty());
         assert!(String::from_utf8_lossy(&failed.stderr).contains("L0110"));
         assert_eq!(std::fs::read(&binary).unwrap(), valid);
         f.source("schema/src/lib.rs", &provider(initial));
-        assert_eq!(f.succeeds("repair-run", f.native_cargo().args(run)).stdout, b"17\n");
+        assert_eq!(f.succeeds("repair-run", f.native_cargo().env_remove("CARGO_PROFILE_DEV_DEBUG").args(run)).stdout, b"17\n");
     }
 }
 
@@ -4279,4 +4283,32 @@ fn retained_debug_edits_restore_indirect_abi_edges() {
         assert_eq!(edit["pid"], events[0]["pid"]);
         assert_eq!(edit["checked"], 1);
     }
+}
+
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn host_discovery_uses_the_installed_native_facts_without_a_child() {
+    let f = Fixture::new("host-facts");
+    let expected = f.succeeds("native-facts", f.command("lust-core").arg("--lustr-print-cfg"));
+    assert!(!expected.stdout.is_empty());
+    // Relocate just the entry so a process launch cannot accidentally succeed.
+    let bin = f.root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let entry = bin.join("rustc");
+    std::fs::copy(f.package.join("bin/lustr"), &entry).unwrap();
+    let query = || {
+        let mut command = Command::new(&entry);
+        command.current_dir(&f.root).env_remove("LD_LIBRARY_PATH").env("LUSTR_DENY_RUST_DRIVER", "1");
+        command
+    };
+    let plain = f.succeeds("plain", query().args(["--print=cfg"]));
+    assert_eq!(plain.stdout, expected.stdout);
+    let combined = f.succeeds("combined", query().args(["-", "--target=x86_64-unknown-linux-gnu", "--crate-name=sample",
+        "--print=crate-name", "--print=cfg", "--print=split-debuginfo"]));
+    assert_eq!(combined.stdout, [b"sample\n".as_slice(), expected.stdout.as_slice(), b"off\n"].concat());
+    let custom = f.invoke("custom", query().args(["--print=crate-name", "--crate-name=sample", "--print=cfg", "--cfg=custom"]));
+    assert!(!custom.status.success() && custom.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&custom.stderr).contains("cannot query native target facts"));
 }

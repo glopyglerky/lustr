@@ -130,7 +130,9 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
     }
     // Resolve fallible inputs before output. The native compiler owns cfg;
     // the entry does not copy SDK target tables or execute an SDK compiler.
-    let cfg = if prints.contains(&"cfg") || !cfg_options.is_empty() {
+    let cfg = if cfg_options.is_empty() {
+        std::borrow::Cow::Borrowed(include_str!(concat!(env!("OUT_DIR"), "/native-host-cfg.txt")))
+    } else {
         let output = Command::new(bin.join("lust-core"))
             .arg("--lustr-print-cfg")
             .args(cfg_options)
@@ -139,9 +141,7 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
         if !output.status.success() {
             return Err(format!("native target query failed: {}", String::from_utf8_lossy(&output.stderr).trim_end()));
         }
-        Some(String::from_utf8(output.stdout).map_err(|_| "native target facts are not UTF-8")?)
-    } else {
-        None
+        std::borrow::Cow::Owned(String::from_utf8(output.stdout).map_err(|_| "native target facts are not UTF-8")?)
     };
     // Cargo adds the reported target library directory to the loader search
     // path for its programs and tests. It must include the Rust component's
@@ -160,10 +160,10 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
                         && bin.parent().is_some_and(|root|root.join("lib/lustr-metadata/sdk-receipt.json").is_file()) {
                         println!("lib{name}.rlib");
                     } else if matches!(*kind, "proc-macro" | "cdylib" | "dylib")
-                        && host_proc_macro_compiler(bin, host).is_some()
+                        && rust_driver.is_some()
                     {
                         println!("lib{name}.so");
-                    } else if *kind == "staticlib" && host_proc_macro_compiler(bin, host).is_some() {
+                    } else if *kind == "staticlib" && rust_driver.is_some() {
                         println!("lib{name}.a");
                     } else {
                         // Cargo's pinned target_info parser skips a type with
@@ -175,7 +175,7 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
             "sysroot" => println!("{sysroot}"),
             "split-debuginfo" => println!("off"),
             "crate-name" => println!("{name}"),
-            "cfg" => print!("{}", cfg.as_ref().unwrap()),
+            "cfg" => print!("{cfg}"),
             _ => unreachable!(),
         }
     }

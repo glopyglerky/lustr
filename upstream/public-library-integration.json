@@ -248,10 +248,10 @@
   "source_sha256": {
     "Cargo.toml": "5db3afa114fac3ef9341b242c2e1f1508fcd7e33179ba2ffb8fb15d94dad0a21",
     "Cargo.lock": "2d1fb4e177ab0573f2f652667355ac5501ce872e8c0f09033d92892c27ea3e17",
-    "build.rs": "209664ecbac600246cb18a83a91c46d474062ebb6d6b4236b1e42cb16544e39a",
+    "build.rs": "bcdb83632a8a82e2c78d5ea6e1e7300fa1cada827fecc4e0c9ed8477dabc66e0",
     "src/lib.rs": "c4c2bc559ad1c64214c555d1d9e28f8adfb68cb423e9af5759756193149f80fd",
     "src/main.rs": "0958fe147b7b8934a041190ee44e8347e52708390f919871c663066b9e3df78e",
-    "src/native_queries.rs": "7dc5ba746c086b853e3e27605c99d384129671d3db3287355e7a1628586388f2",
+    "src/native_queries.rs": "864c7702c6898d4b74d32ac0a0061d1dd63ead2644aefb5701850961f3be6709",
     "src/library_contract.rs": "cec506a83ba914b271255eae21c4199c39a3d42967e9965a9c9db6d70153f6ca",
     "src/library_request.rs": "346915478ce56b916f4e67459072e44bc32f102e84a9003c6f34e5ea2c34d145",
     "compiler/native/Cargo.toml": "c8f45847dd7c5527d3e57b5a801afc12c250d9f00ebe6450c0df43c174e50f9c",

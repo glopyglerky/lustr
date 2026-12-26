@@ -76,6 +76,17 @@ fn main() {
                 "native helper policy/build differs from its receipt"
             );
         }
+        // The host and default profile are fixed for this installed entry.
+        // Capture the verified native resolver's answer once. Custom cfg inputs
+        // still go through the resolver and lexer with the caller's arguments.
+        let facts = Command::new(lust.join("bin/lust-core")).arg("--lustr-print-cfg")
+            .output().expect("query the native host cfg");
+        assert!(facts.status.success() && facts.stderr.is_empty(), "native host cfg query failed");
+        let facts = String::from_utf8(facts.stdout).expect("native host cfg must be UTF-8");
+        assert!(facts.ends_with('\n') && facts.lines().any(|line| line.starts_with("target_arch=")),
+            "incomplete native host cfg response");
+        let out = std::env::var_os("OUT_DIR").expect("Cargo build output");
+        std::fs::write(Path::new(&out).join("native-host-cfg.txt"), facts).expect("save native host cfg");
         println!("cargo:rustc-env=LUST_BUILD_HASH={hash}");
         println!("cargo:rerun-if-changed={}", receipt.display());
         println!("cargo:rerun-if-changed={}", lust.join("bin/lust").display());
