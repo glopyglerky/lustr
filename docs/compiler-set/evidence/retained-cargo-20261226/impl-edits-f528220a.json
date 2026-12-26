@@ -1,0 +1,87 @@
+{
+  "schema": "lustr-impl-phase-diagnostic-v1",
+  "timing": "shared Linux x86-64, 512 direct helpers, alternating compiler order",
+  "worker_cpu": "sum of live worker thread schedstat execution time between client calls",
+  "launcher_cpu": "difference in RUSAGE_CHILDREN before and after the client, excluding the output check",
+  "units": "nanoseconds in samples, milliseconds in summaries",
+  "packages": {
+    "before": {
+      "source_commit": "1393a5782b0238b63e58d260493ee7e3590a0b27",
+      "binaries": {
+        "bin/lustr": "d2a41258296fb78a3a490cf9bef64b02c036acea62134d1bfabafa7c38ae6cb3",
+        "bin/lust-core": "53d576b4f5c7a303113358bfe484ef83e694dcd1e6ee262f3650c56c36ae28b5"
+      }
+    },
+    "after": {
+      "source_commit": "f528220a5eee48013f0a76c86d1da0459daeaee0",
+      "binaries": {
+        "bin/lustr": "83d04a3c63a1436a646de44c5f410b66afc61ecdcafac016b24407d5cc965d79",
+        "bin/lust-core": "05dd0adb488fe818ee5e26ea7ae5284dbdfe7f3f9899b08230845d67d6226cc8"
+      }
+    }
+  },
+  "edit_samples": 96,
+  "edits": {
+    "check": {
+      "before": {
+        "elapsed_ns": {
+          "median_ms": 6.272457,
+          "mean_ms": 6.758809885416667
+        },
+        "worker_ns": {
+          "median_ms": 4.8043775,
+          "mean_ms": 4.8309733125
+        },
+        "client_ns": {
+          "median_ms": 1.058,
+          "mean_ms": 1.10334375
+        }
+      },
+      "after": {
+        "elapsed_ns": {
+          "median_ms": 5.7576225,
+          "mean_ms": 6.338074791666667
+        },
+        "worker_ns": {
+          "median_ms": 4.226065,
+          "mean_ms": 4.258478364583333
+        },
+        "client_ns": {
+          "median_ms": 1.0285,
+          "mean_ms": 1.06490625
+        }
+      }
+    },
+    "build": {
+      "before": {
+        "elapsed_ns": {
+          "median_ms": 14.072244,
+          "mean_ms": 17.74459585416667
+        },
+        "worker_ns": {
+          "median_ms": 10.6190235,
+          "mean_ms": 10.573161229166667
+        },
+        "client_ns": {
+          "median_ms": 1.04,
+          "mean_ms": 1.03540625
+        }
+      },
+      "after": {
+        "elapsed_ns": {
+          "median_ms": 11.9640665,
+          "mean_ms": 14.905499875
+        },
+        "worker_ns": {
+          "median_ms": 9.869037,
+          "mean_ms": 9.7325589375
+        },
+        "client_ns": {
+          "median_ms": 1.008,
+          "mean_ms": 1.02709375
+        }
+      }
+    }
+  },
+  "samples_sha256": "bc7e3b92034abba7ff520f6b08954752a741f00af54dcb7a3741050a6744592c"
+}

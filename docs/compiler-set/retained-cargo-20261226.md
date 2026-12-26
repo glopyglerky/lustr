@@ -308,3 +308,44 @@ the separate constant pass's paths only when an impl constant needs them.
 Ordinals still follow source order. The sparse identity test covers no impls,
 one impl, repeated headers, and moving a block across 512 free functions.
 Changing the scheduling leaves the general solver and async integration open.
+
+## Retained edit results and no_std macro visibility
+
+The [optimized pool trace at f528220a](evidence/retained-cargo-20261226/pool-f528220a.json)
+has zero impl identity phases on both edits of each operation, down from four.
+The check edits requested no worker phases. Build edits still requested five.
+The optimized package passed the 36 Cargo requests and the independent
+multi-file binary replay. The debug package at `483dbd50` also passed 106
+ordinary tests and all 70 installed contracts.
+
+The [paired comparison](evidence/retained-cargo-20261226/impl-edits-f528220a.json)
+isolates this change between two optimized Lustr builds on Linux x86-64.
+The [780 samples](evidence/retained-cargo-20261226/impl-edits-f528220a.jsonl.gz)
+use the 512-helper direct runner's source and flags, alternating order between
+`1393a578` and `f528220a`. Each tool used its own worker and cache for each
+operation. The driver was forbidden and each successful build ran against the
+integer oracle. The 96 body edits per tool per operation gave these medians.
+
+| Direct edit | Earlier wall ms | New wall ms | Earlier worker CPU ms | New worker CPU ms |
+| --- | ---: | ---: | ---: | ---: |
+| Check | 6.272 | 5.758 | 4.804 | 4.226 |
+| Build | 14.072 | 11.964 | 10.619 | 9.869 |
+
+The host load varied considerably between experiments. Use each paired
+comparison on its own. Worker CPU time sums the live daemon threads from
+Linux scheduler records. It excludes the direct client and external children.
+This comparison gives no new ratio against upstream Lust or rustc.
+
+At `16b5a92f`, the resolver shares the crate root's active, unrenamed
+`extern crate alloc` and `extern crate std` bindings across no_std files.
+The existing root item parser evaluates the selected cfg. Both flags enter the
+expansion cache key and the saved environment used to re-expand edited files.
+Module shadowing still blocks the corresponding built-in path.
+
+The installed test `no_std_child_macro_tracks_the_crate_root_alloc_binding`
+failed on `483dbd50` with L0802. The development compiler at the new source
+and independent SDK agreed on eight states, including a changed child body,
+disabled and renamed externs, shadowing and repairs. The successful cases ran
+the test function. Native requests had the driver disabled. All 436 native
+tests passed. This covers a construct encountered in an OS project. The whole
+project still requires integration for its lint request and library semantics.
