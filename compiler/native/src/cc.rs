@@ -664,6 +664,7 @@ fn compile_pair(
     cflags: &[String],
     debug: bool,
     src: &Path,
+    c: &str,
     ll: &str,
     hc: &str,
     obj: &Path,
@@ -682,7 +683,9 @@ fn compile_pair(
     // the unit header instead of two. That file links as builtin bitcode too; the IR lists
     // the body's fns (the wrappers and trampolines other units call) in `llvm.used`, which
     // keeps them external.
-    let merged = std::fs::read_to_string(src).ok().and_then(|c| c.split_once(crate::cgen::ll::BODY_MARK).map(|(_, body)| body.to_string()));
+    let direct_ir = spec.rust_debug && spec.test_runtime.is_none() && spec.cargo_codegen.is_none()
+        && pgo.is_none() && rt_inl.is_none() && !nopre && c.is_empty() && hc.is_empty();
+    let merged = c.split_once(crate::cgen::ll::BODY_MARK).map(|(_, body)| body.to_string());
     let (ll, hc) = match &merged {
         Some(body) => {
             let mut used = String::new();
@@ -701,7 +704,9 @@ fn compile_pair(
         None => (ll.to_string(), hc.to_string()),
     };
     std::fs::write(&ll_path, &ll).map_err(|e| format!("cannot write {}: {e}\n", ll_path.display()))?;
-    std::fs::write(&hc_path, &hc).map_err(|e| format!("cannot write {}: {e}\n", hc_path.display()))?;
+    if !direct_ir {
+        std::fs::write(&hc_path, &hc).map_err(|e| format!("cannot write {}: {e}\n", hc_path.display()))?;
+    }
     let run = |cmd: &mut Command| -> Result<(), String> {
         match cmd.output() {
             Ok(o) if o.status.success() => Ok(()),
@@ -722,10 +727,12 @@ fn compile_pair(
             .arg("-o")
             .arg(to))
     };
-    if merged.is_none() {
-        to_bc(src, &bc)?;
+    if !direct_ir {
+        if merged.is_none() {
+            to_bc(src, &bc)?;
+        }
+        to_bc(&hc_path, &hbc)?;
     }
-    to_bc(&hc_path, &hbc)?;
     // A relative compiler path must not resolve against the work dir (PGO compiles there).
     let prog = if words[0].contains('/') { std::fs::canonicalize(&words[0]).unwrap_or_else(|_| PathBuf::from(&words[0])) } else { PathBuf::from(&words[0]) };
     let mut cmd = cc_command(prog);
@@ -738,6 +745,11 @@ fn compile_pair(
         _ => cmd.arg(&ll_path),
     };
     let abs = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    // The producer omitted both C inputs only for an independently
+    // callable IR group. Keep all normal flags, DWARF and unwind tables.
+    if direct_ir {
+        return run(cmd.args(&key_def).arg("-o").arg(obj));
+    }
     let mut linked: Vec<&Path> = Vec::new();
     if merged.is_none() {
         cmd.args(["-Xclang", "-mlink-bitcode-file", "-Xclang"]).arg(abs(&bc));
@@ -1123,7 +1135,12 @@ pub fn build_with(
     // the link finds them in the page cache: lld page-faults its inputs in with few reads in
     // flight, slow from a cold page cache (a CI job's freshly mounted disk). The link waits for
     // it. LUST_LINK_PREFETCH=0 turns it off.
-    let prefetch = cache.filter(|_| std::env::var_os("LUST_LINK_PREFETCH").is_none_or(|v| v != "0")).map(|c| {
+    // Small Cargo debug builds repeatedly link the same hot objects.
+    // Avoid a second worker team to read them all again on each edit.
+    let dev_edit = spec.rust_debug && spec.test_runtime.is_none() && spec.cargo_codegen.is_none()
+        && stream.is_none() && !pgo_on && rt.is_none();
+    let prefetch_on = std::env::var_os("LUST_LINK_PREFETCH").map_or(!dev_edit || units.len() > 64, |v| v != "0");
+    let prefetch = cache.filter(|_| prefetch_on).map(|c| {
         let paths: Vec<PathBuf> = keys.iter().flatten().map(|k| c.unit_object_path(k)).collect();
         std::thread::spawn(move || {
             let t = std::time::Instant::now();
@@ -1156,9 +1173,8 @@ pub fn build_with(
     } else {
         None
     };
-    std::thread::scope(|scope| {
-        for _ in 0..limit {
-            scope.spawn(|| loop {
+    let worker = || {
+            loop {
                 let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(&i) = order.get(k) else { return };
                 if Some(i) == rt {
@@ -1237,7 +1253,7 @@ pub fn build_with(
                             continue;
                         }
                     };
-                    match compile_pair(spec, &flags, debug, &src, ll, hc_of.get(units[i].name.as_str()).copied().unwrap_or(""), obj, pf.as_deref(), rt.map(|_| rt_inl.as_path()), nopre, keys[i].as_deref())
+                    match compile_pair(spec, &flags, debug, &src, c, ll, hc_of.get(units[i].name.as_str()).copied().unwrap_or(""), obj, pf.as_deref(), rt.map(|_| rt_inl.as_path()), nopre, keys[i].as_deref())
                         .and_then(|()| pgo_of(i).map_or(Ok(()), |m| m.after_compile(obj)))
                     {
                         Ok(()) => {
@@ -1278,9 +1294,18 @@ pub fn build_with(
                     }
                     Err(e) => fail(format!("cannot run {}: {e}\n", words.join(" "))),
                 }
-            });
-        }
-    });
+            }
+    };
+    if dev_edit {
+        // Reuse the same threads that just computed the object keys.
+        crate::pool::par_map(&idx[..limit.min(idx.len())], |_| worker());
+    } else {
+        std::thread::scope(|scope| {
+            for _ in 0..limit {
+                scope.spawn(&worker);
+            }
+        });
+    }
     // One size-cap eviction after the stores (it keeps this build's objects). It stats every
     // file in the cache dir (~6000 in a warm tsgo chain, more on a long-lived CI disk), so it
     // runs beside the link: the link reads only the work dir's links, and the eviction removes
@@ -1643,7 +1668,7 @@ mod tests {
         let ll = "declare i32 @h()\ndefine i32 @fl_aa() {\nentry:\n  %r = call i32 @h()\n  ret i32 %r\n}\n";
         let flags: Vec<String> = super::cflags(false).split_whitespace().map(str::to_string).collect();
         let calls = |hc: &str, callee: &str| {
-            super::compile_pair(&spec, &flags, false, &src, ll, hc, &obj, None, None, false, None).expect("compiles");
+            super::compile_pair(&spec, &flags, false, &src, "", ll, hc, &obj, None, None, false, None).expect("compiles");
             std::fs::read(&obj).unwrap().windows(callee.len()).any(|w| w == callee.as_bytes())
         };
         assert!(calls("int old_fn(void);\nint h(void) { return old_fn(); }\n", "old_fn"));

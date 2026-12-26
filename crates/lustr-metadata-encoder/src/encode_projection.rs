@@ -266,6 +266,8 @@ pub(super) fn encode_family(
         cx.opaque.emit_u8(12);
         early_region(cx, 0, &implementation.lifetime);
         match implementation.referent {
+            ProjectionReferent::Bool => cx.opaque.emit_u8(0),
+            ProjectionReferent::Char => cx.opaque.emit_u8(1),
             ProjectionReferent::Integer(kind) => cx.opaque.emit_raw_bytes(&kind.metadata_tags()),
             ProjectionReferent::Str => cx.opaque.emit_u8(7),
             ProjectionReferent::IntegerSlice(element) => {

@@ -5789,6 +5789,8 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
     // Release C's fn units, cut beside the statics unit, the glue shard cut and B1's
     // fingerprints (below); `rgroups` after the assembly.
     let rg_cell: std::sync::OnceLock<Vec<(String, Vec<usize>)>> = std::sync::OnceLock::new();
+    let dev_debug = rust_debug && cargo_codegen.is_none() && cargo_test.is_none()
+        && req.session.library.as_ref().is_some_and(|key| key.is_executable());
     let cut_fn_units = |names: &cgen::names::Names| {
         let mut file = vec![String::new(); caches.out.len()];
         let mut line = vec![0u32; caches.out.len()];
@@ -5799,8 +5801,6 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
                 *l = line_base_of(front, i);
             }
         }
-        let dev_debug = rust_debug && cargo_codegen.is_none() && cargo_test.is_none()
-            && req.session.library.as_ref().is_some_and(|key| key.is_executable());
         super::release_c::groups(&caches.out, names, &file, &line, dev_debug)
     };
     let gen_unit = |u: usize, overlay: bool| match u {
@@ -5815,7 +5815,13 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
         }
     };
     // Release C: whether fn bodies are LLVM IR (cgen/ll.rs), and B1's switches.
-    let llvm_on = rust_debug || cgen::names::with(rn, || cgen::ll::on(&program));
+    let release_llvm = cgen::names::with(rn, || cgen::ll::on(&program));
+    let llvm_on = rust_debug || release_llvm;
+    // Cargo debug bodies already have LLVM definitions. Resolve their C
+    // callers using the same references that retain release ABI adapters.
+    let direct_ir = dev_debug && req.emit_c.is_none() && !req.cc
+        && std::env::var_os("LUST_PGO_GEN").is_none() && std::env::var_os("LUST_PGO_USE").is_none()
+        && std::env::var_os("LUST_LL_RTINL").is_none();
     // B1 (`cgen::record`): each C fn unit records the pieces it is made of and what it
     // read, and the next build sets the record against its program
     // (`Caches::unit_records`). A session that keeps its caches (a daemon, a front
@@ -5999,7 +6005,20 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
                         if b1_record {
                             cgen::record::open();
                         }
-                        let (c, h) = cgen::fn_unit_parts(&program, &caches.out, slots, &inl[g - FIRST_FN_UNIT], &caches.glue, reg, Some(main_slot), c_refs, copy_hot);
+                        // Only the main group has a registration call (unit 3).
+                        // Never drop a helper needed by another body, a function
+                        // pointer, an inline copy, a test or a C entry point.
+                        let copies = &inl[g - FIRST_FN_UNIT];
+                        if direct_ir && !b1_record && copies.is_empty() && !slots.contains(&(main_slot as usize))
+                            && c_refs.is_some_and(|refs| slots.iter().all(|&s| {
+                                cgen::names::fn_tag_opt(s as u32).is_some_and(|id| refs.direct_ir(&caches.out[s], &id))
+                            }))
+                        {
+                            // The IR companion is still assembled, hashed and linked.
+                            return (String::new(), String::new());
+                        }
+                        let (c, h) = cgen::fn_unit_parts(&program, &caches.out, slots, copies, &caches.glue, reg, Some(main_slot),
+                            c_refs.filter(|_| release_llvm), copy_hot);
                         if b1_record {
                             let rec = cgen::record::close(&c);
                             b1_records.lock().unwrap_or_else(|e| e.into_inner()).push((g - FIRST_FN_UNIT, rec));
@@ -6293,7 +6312,7 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
                 b1_skipped.extend(shard_made.iter().map(|&(_, skipped)| skipped));
                 b1_ms[3] = t_clean.elapsed().as_secs_f64() * 1e3 - b1_ms[2];
                 asm_ms[2] = t_asm.elapsed().as_secs_f64() * 1e3;
-                let c_refs = cgen::names::with(rn, || cgen::ll::on(&program)).then(|| {
+                let c_refs = (release_llvm || direct_ir).then(|| {
                     // The C units, glue shards and statics parts are made this build; each fn's C was read when
                     // its FnOut was made (`FnOut::ll_c_refs`; a C body's `text` is read here).
                     let statics_now = statics_out.lock().unwrap_or_else(|e| e.into_inner());

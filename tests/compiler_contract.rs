@@ -4161,3 +4161,122 @@ fn cargo_retains_only_proven_local_impl_facts_across_client_edits() {
     assert!(native.iter().any(|e| e["crate"] == "reader"));
     assert!(native.iter().all(|e| e["event"] == "native"), "{native:?}");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_preserves_bool_and_char_associated_referents() {
+    for (scope, initial, changed, argument, body) in [
+        ("associated-bool", "bool", "char", "&true", "if *input { 17 } else { 19 }"),
+        ("associated-char", "char", "bool", "&'λ'", "if *input == 'λ' { 17 } else { 19 }"),
+    ] {
+        let f = Fixture::new(scope);
+        f.source("Cargo.toml", "[package]\nname = \"primitive-app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nschema = { path = \"schema\" }\n");
+        f.source("schema/Cargo.toml", "[package]\nname = \"schema\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        let provider = |pointee| format!("#![no_std]\npub struct Token;\npub trait Access {{ type Borrowed<'a> where Self: 'a; }}\nimpl Access for Token {{ type Borrowed<'r> = &'r {pointee} where Self: 'r; }}\n");
+        let source = f.source("src/main.rs", &format!("use schema::{{Access, Token}};\nfn value(input: <Token as Access>::Borrowed<'_>) -> u32 {{ {body} }}\nfn main() {{ println!(\"{{}}\", value({argument})); }}\n"));
+        f.source("schema/src/lib.rs", &provider(initial));
+        let check_args = ["check", "--offline", "--message-format=json"];
+        let checked = f.succeeds("initial-check", f.native_cargo().args(check_args));
+        let metadata = checked.stdout.split(|&byte| byte == b'\n').find_map(|line| {
+            let record = serde_json::from_slice::<serde_json::Value>(line).ok()?;
+            if record["reason"] != "compiler-artifact" || record["target"]["name"] != "schema" { return None; }
+            record["filenames"].as_array()?.iter().filter_map(|path| path.as_str())
+                .find(|path| path.ends_with(".rmeta")).map(PathBuf::from)
+        }).expect("native primitive provider metadata");
+        let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
+        let reader = |label| f.invoke(label, Command::new(&oracle).env_remove("LD_LIBRARY_PATH").current_dir(&f.root)
+            .args(["--edition=2024", "--crate-name=primitive_reader", "--emit=metadata"])
+            .arg(&source).arg("--extern").arg(format!("schema={}", metadata.display()))
+            .arg("-o").arg(f.root.join("original.rmeta")));
+        assert!(reader("initial-reader").status.success());
+        f.source("schema/src/lib.rs", &provider(changed));
+        let failed = f.invoke("changed-check", f.native_cargo().args(check_args));
+        assert_eq!(failed.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&failed.stdout).contains("L0110"));
+        let failed = reader("changed-reader");
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("E0308"));
+        f.source("schema/src/lib.rs", &provider(initial));
+        f.succeeds("repair-check", f.native_cargo().args(check_args));
+        assert!(reader("repair-reader").status.success());
+
+        let linked = f.succeeds("initial-build", f.native_cargo().args(["build", "--offline", "--message-format=json"]));
+        let archive = linked.stdout.split(|&byte| byte == b'\n').find_map(|line| {
+            let record = serde_json::from_slice::<serde_json::Value>(line).ok()?;
+            if record["reason"] != "compiler-artifact" || record["target"]["name"] != "schema" { return None; }
+            record["filenames"].as_array()?.iter().filter_map(|path| path.as_str())
+                .find(|path| path.ends_with(".rlib")).map(PathBuf::from)
+        }).expect("native primitive provider archive");
+        let independent = f.root.join("original-reader");
+        f.succeeds("reader-link", Command::new(&oracle).env_remove("LD_LIBRARY_PATH").current_dir(&f.root)
+            .args(["--edition=2024", "--crate-name=primitive_reader"])
+            .arg(&source).arg("--extern").arg(format!("schema={}", archive.display()))
+            .arg("-o").arg(&independent));
+        assert_eq!(f.succeeds("reader-run", &mut Command::new(independent)).stdout, b"17\n");
+        let run = ["run", "--offline", "--quiet"];
+        assert_eq!(f.succeeds("initial-run", f.native_cargo().args(run)).stdout, b"17\n");
+        let binary = f.root.join("target/debug/primitive-app");
+        let valid = std::fs::read(&binary).unwrap();
+        f.source("schema/src/lib.rs", &provider(changed));
+        let failed = f.invoke("changed-run", f.native_cargo().args(run));
+        assert_eq!(failed.status.code(), Some(101));
+        assert!(failed.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("L0110"));
+        assert_eq!(std::fs::read(&binary).unwrap(), valid);
+        f.source("schema/src/lib.rs", &provider(initial));
+        assert_eq!(f.succeeds("repair-run", f.native_cargo().args(run)).stdout, b"17\n");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, Clang and ELF tools"]
+fn retained_debug_edits_restore_indirect_abi_edges() {
+    let f = Fixture::new("indirect-edges");
+    f.source("Cargo.toml", "[package]\nname=\"indirect\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    let work = f.root.join("work.jsonl");
+    let binary = f.root.join("target/debug/indirect");
+    let mut base_count = 0;
+    for (stage, call, expected) in [
+        ("direct", "step74(x)", "1\n"),
+        ("pointer", "{ let target: fn(u64) -> u64 = step73; target(x) }", "2\n"),
+        ("restored", "step74(x)", "1\n"),
+    ] {
+        let mut src = (0..160).map(|i| format!("fn step{i}(x: u64) -> u64 {{ x ^ {i} }}\n")).collect::<String>();
+        src.push_str("fn main() {\n    let x = 1u64;\n");
+        for i in 0..160 {
+            let expr = if i == 74 { call.to_owned() } else { format!("step{i}(x)") };
+            src.push_str(&format!("    let x = {expr};\n"));
+        }
+        src.push_str("    println!(\"{}\", x);\n}\n");
+        f.source("src/main.rs", &src);
+        let run = f.succeeds(stage, f.native_cargo().args(["run", "--offline", "--quiet"])
+            .env_remove("CARGO_PROFILE_DEV_DEBUG").env("LUSTR_WORK_PATH", &work).env("LUST_DAEMON_IDLE", "30"));
+        assert_eq!(run.stdout, expected.as_bytes());
+        let nm = f.succeeds(&format!("{stage}-symbols"), Command::new("nm").arg("--defined-only").arg(&binary));
+        let symbols = String::from_utf8_lossy(&nm.stdout);
+        let count = |prefix| symbols.lines().filter_map(|line| line.split_whitespace().last()?.strip_prefix(prefix))
+            .filter(|id| id.len() == 16 && id.bytes().all(|c| c.is_ascii_hexdigit())).count();
+        assert_eq!(count("fl_"), 161, "{stage} lost native definitions");
+        let wrappers = count("f_");
+        match stage {
+            "direct" => {
+                assert!((1..161).contains(&wrappers));
+                base_count = wrappers;
+            }
+            "pointer" => assert!(wrappers > base_count && count("tramp_") > base_count),
+            _ => assert_eq!(wrappers, base_count),
+        }
+        let dwarf = f.succeeds(&format!("{stage}-debug"), Command::new("readelf").arg("--debug-dump=info").arg(&binary));
+        let info = String::from_utf8_lossy(&dwarf.stdout);
+        assert!(info.contains("(Rust)") && info.contains("): step73"));
+    }
+    let events = std::fs::read_to_string(work).unwrap().lines()
+        .map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap()).collect::<Vec<_>>();
+    assert_eq!(events.len(), 3);
+    for edit in &events[1..] {
+        assert_eq!(edit["pid"], events[0]["pid"]);
+        assert_eq!(edit["checked"], 1);
+    }
+}

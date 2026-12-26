@@ -337,6 +337,8 @@ impl<'a> IndexedCrate<'a> {
             (ty.byte()? == 12).then_some(())?;
             ty.early_region(lifetime)?;
             let referent = ty.decode_abbreviated(|referent| match referent.byte()? {
+                0 => Some(ProjectionReferent::Bool),
+                1 => Some(ProjectionReferent::Char),
                 tag @ (2 | 3) => crate::IntegerType::from_metadata_tags(&[tag, referent.byte()?])
                     .map(ProjectionReferent::Integer),
                 7 => Some(ProjectionReferent::Str),

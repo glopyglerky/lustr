@@ -1532,6 +1532,8 @@ pub struct ImportedProjection {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectionReferent {
+    Bool,
+    Char,
     Integer(IntTy),
     IntegerSlice(IntTy),
     Str,
@@ -1540,6 +1542,8 @@ pub enum ProjectionReferent {
 impl ProjectionReferent {
     pub(crate) fn from_type(tys: &impl TyIntern, ty: Ty) -> Option<Self> {
         match tys.kind(ty) {
+            TyKind::Bool => Some(Self::Bool),
+            TyKind::Char => Some(Self::Char),
             TyKind::Int(kind) => Some(Self::Integer(kind)),
             TyKind::Str => Some(Self::Str),
             TyKind::Slice(element) => match tys.kind(element) {
@@ -1552,6 +1556,8 @@ impl ProjectionReferent {
 
     fn intern(self, tys: &mut impl TyIntern) -> Ty {
         match self {
+            Self::Bool => tys.intern(TyKind::Bool),
+            Self::Char => tys.intern(TyKind::Char),
             Self::Integer(kind) => tys.intern(TyKind::Int(kind)),
             Self::Str => tys.intern(TyKind::Str),
             Self::IntegerSlice(kind) => {

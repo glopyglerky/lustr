@@ -3392,6 +3392,16 @@ impl CRefs {
         self.tramps.extend(&other.tramps);
     }
 
+    /// A closed debug body whose only live definition is the LLVM function.
+    /// References are collected across the entire program, including glue,
+    /// statics, and retained bodies, before any unit makes this decision.
+    pub(crate) fn direct_ir(&self, f: &FnOut, id: &str) -> bool {
+        let Ok(n) = u64::from_str_radix(id, 16) else { return false };
+        !f.ll.is_empty() && f.rust_debug_source.is_some() && !f.test_termination
+            && f.ll_c.is_empty() && f.glue.is_empty()
+            && !self.wrappers.contains(&n) && !self.tramps.contains(&n)
+    }
+
     /// The C of LLVM fn `id`'s `code` this build needs: its wrapper when some text calls it
     /// or its trampoline is needed (the trampoline calls the wrapper), the trampoline when
     /// some text names it, the `fl_` prototype with the wrapper. Empty when neither.
@@ -3622,6 +3632,36 @@ mod tests {
         super::copy_text(&mut out, ll, "available_externally");
         let want = ll.replace("define nonnull align 8 dereferenceable(1328) ptr", "define available_externally nonnull align 8 ptr").replace(" dereferenceable_or_null(16)", "");
         assert_eq!(out, want);
+    }
+
+    #[test]
+    fn direct_ir_requires_a_debug_definition_without_c_edges() {
+        let id = "00000000000000ab";
+        let mut f = FnOut {
+            ll: "define".into(),
+            rust_debug_source: Some((1, 2)),
+            ..Default::default()
+        };
+        let mut refs = CRefs::default();
+        refs.scan(&format!("call i32 @fl_{id}()"));
+        assert!(refs.direct_ir(&f, id));
+        assert!(!refs.direct_ir(&f, "unknown"));
+        for edge in [format!("(void*)tramp_{id}"), format!("(void*)f_{id}")] {
+            let mut observed = refs.clone();
+            observed.scan(&edge);
+            assert!(!observed.direct_ir(&f, id));
+        }
+        f.test_termination = true;
+        assert!(!refs.direct_ir(&f, id));
+        f.test_termination = false;
+        f.ll_c.push_str("helper");
+        assert!(!refs.direct_ir(&f, id));
+        f.ll_c.clear();
+        f.rust_debug_source = None;
+        assert!(!refs.direct_ir(&f, id));
+        f.rust_debug_source = Some((2, 3));
+        f.ll.clear();
+        assert!(!refs.direct_ir(&f, id));
     }
 
     /// A unit keeps an LLVM fn's wrapper only when some text names it, and its trampoline only

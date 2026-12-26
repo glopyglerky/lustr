@@ -170,6 +170,8 @@ impl Import {
                 family: definition(item.family),
                 item: definition(item.item),
                 referent: item.referent.map(|referent| match referent {
+                    lustr_metadata_encoder::ProjectionReferent::Bool => ProjectionReferent::Bool,
+                    lustr_metadata_encoder::ProjectionReferent::Char => ProjectionReferent::Char,
                     lustr_metadata_encoder::ProjectionReferent::Integer(kind) => ProjectionReferent::Integer(native_integer_type(kind)),
                     lustr_metadata_encoder::ProjectionReferent::IntegerSlice(kind) => ProjectionReferent::IntegerSlice(native_integer_type(kind)),
                     lustr_metadata_encoder::ProjectionReferent::Str => ProjectionReferent::Str,

@@ -94,6 +94,8 @@ pub struct ProjectionImplementation {
 /// Pointees reconstructed from the checked associated assignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectionReferent {
+    Bool,
+    Char,
     Integer(IntegerType),
     IntegerSlice(IntegerType),
     Str,
