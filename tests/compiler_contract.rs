@@ -213,6 +213,11 @@ impl Fixture {
             .env("LUSTR_TRACE_PATH", self.root.join("trace.jsonl"));
         c
     }
+    fn native_cargo(&self) -> Command {
+        let mut command = self.command("cargo");
+        command.env("LUSTR_DENY_RUST_DRIVER", "1");
+        command
+    }
     fn invoke(&self, label: &str, c: &mut Command) -> Output {
         let out = c.output().unwrap();
         std::fs::write(self.root.join(format!("{label}.stdout")), &out.stdout).unwrap();
@@ -556,15 +561,15 @@ fn transport_peer_validates_library_values_and_counted_vectors() {
         assert_eq!(reader.position() as usize, frame.len(), "every actual metadata/lint choice must consume its complete frame");
     }
     let mut dependency_library = library.clone();
-    dependency_library.external = Some(transport_protocol::ExternMetadata {
+    dependency_library.external = vec![transport_protocol::ExternMetadata {
         alias: "wire_dep".into(), artifact: PathBuf::from("/native-transport/deps-one/libwire_dep.rmeta"),
-    });
+    }];
     req.session.library = Some(dependency_library.clone());
     let frame = transport_protocol::encode(&req);
     let mut reader = Cursor::new(&frame);
     read_public_transport_request(&mut reader, identity, &req.file, &req.out, true, Some((&dependency_library, req.library_options))).unwrap();
     assert_eq!(reader.position() as usize, frame.len());
-    dependency_library.external.as_mut().unwrap().artifact.set_file_name("another.rmeta");
+    dependency_library.external[0].artifact.set_file_name("another.rmeta");
     assert!(read_public_transport_request(&mut Cursor::new(&frame), identity, &req.file, &req.out, true, Some((&dependency_library, req.library_options))).is_err());
 
     let mut executable = library;
@@ -857,7 +862,7 @@ fn assert_associated_lifetime_workspace(scope: &str, code: &str, body: &str, exp
         "use api::{{Access, Token}};\nfn value(input: <Token as Access>::Borrowed<'_>) -> u32 {{ {body} }}\nfn main() {{ println!(\"{{}}\", value(&17)); }}\n"
     ));
     let request = ["check", "--offline", "-p", "projection-app", "--message-format=json"];
-    let check = |label| f.succeeds(label, f.command("cargo").args(request));
+    let check = |label| f.succeeds(label, f.native_cargo().args(request));
     let first = check("check");
     let metadata = first.stdout.split(|&byte| byte == b'\n').find_map(|line| {
         let record = serde_json::from_slice::<serde_json::Value>(line).ok()?;
@@ -875,7 +880,7 @@ fn assert_associated_lifetime_workspace(scope: &str, code: &str, body: &str, exp
     assert!(original("original-reader").status.success());
     let changed_provider = provider.replace("&'r u32", "&'r u64");
     f.source("provider/src/lib.rs", &changed_provider);
-    let changed = f.invoke("changed-assignment", f.command("cargo").args(request));
+    let changed = f.invoke("changed-assignment", f.native_cargo().args(request));
     assert_eq!(changed.status.code(), Some(101));
     assert!(changed.stdout.split(|&byte| byte == b'\n')
         .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
@@ -887,7 +892,7 @@ fn assert_associated_lifetime_workspace(scope: &str, code: &str, body: &str, exp
     check("repair");
     assert!(original("original-reader-repair").status.success());
 
-    let build = f.succeeds("build", f.command("cargo").args([
+    let build = f.succeeds("build", f.native_cargo().args([
         "build", "--offline", "-p", "projection-app", "--message-format=json",
     ]));
     let artifacts = build.stdout.split(|&byte| byte == b'\n').find_map(|line| {
@@ -913,17 +918,17 @@ fn assert_associated_lifetime_workspace(scope: &str, code: &str, body: &str, exp
     assert_eq!(ran.stdout, expected);
 
     let run = ["run", "--offline", "--quiet", "-p", "projection-app"];
-    assert_eq!(f.succeeds("run", f.command("cargo").args(run)).stdout, ran.stdout);
+    assert_eq!(f.succeeds("run", f.native_cargo().args(run)).stdout, ran.stdout);
     let binary = f.root.join("target/debug/projection-app");
     let valid = std::fs::read(&binary).unwrap();
     f.source("provider/src/lib.rs", &changed_provider);
-    let rejected = f.invoke("changed-assignment-link", f.command("cargo").args(run));
+    let rejected = f.invoke("changed-assignment-link", f.native_cargo().args(run));
     assert_eq!(rejected.status.code(), Some(101));
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("L0110"));
     assert!(rejected.stdout.is_empty());
     assert_eq!(std::fs::read(&binary).unwrap(), valid);
     f.source("provider/src/lib.rs", &provider);
-    assert_eq!(f.succeeds("repaired-link", f.command("cargo").args(run)).stdout, ran.stdout);
+    assert_eq!(f.succeeds("repaired-link", f.native_cargo().args(run)).stdout, ran.stdout);
 }
 
 
@@ -3753,7 +3758,7 @@ fn cargo_std_library_retains_a_native_no_std_dependency() {
     f.source("provider/src/lib.rs", provider);
     f.source("relay/src/lib.rs", "pub fn evaluate(value: u64) -> u64 { provider::mask(value) }\n");
     f.source("app/src/main.rs", "fn main() { println!(\"{}\", relay::evaluate(57)); }\n");
-    f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
+    f.succeeds("lockfile", f.native_cargo().args(["generate-lockfile", "--offline"]));
     let original = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     let mut previous = None;
     for (step, source, expected) in [
@@ -3761,7 +3766,7 @@ fn cargo_std_library_retains_a_native_no_std_dependency() {
         ("provider-body-edit", provider.replace("19", "18"), b"43\n".as_slice()),
     ] {
         f.source("provider/src/lib.rs", &source);
-        let check = f.succeeds(&format!("{step}-check"), f.command("cargo").args([
+        let check = f.succeeds(&format!("{step}-check"), f.native_cargo().args([
             "check", "--workspace", "--frozen", "--message-format=json",
         ]));
         let metadata = check.stdout.split(|&byte| byte == b'\n').find_map(|line| {
@@ -3780,9 +3785,9 @@ fn cargo_std_library_retains_a_native_no_std_dependency() {
         let hash = <[u8; 16]>::try_from(&bytes[24..40]).unwrap();
         if let Some(prior) = previous { assert_ne!(hash, prior); }
         previous = Some(hash);
-        let run = f.succeeds(&format!("{step}-run"), f.command("cargo").args(["run", "-p", "app", "--frozen"]));
+        let run = f.succeeds(&format!("{step}-run"), f.native_cargo().args(["run", "-p", "app", "--frozen"]));
         assert_eq!(run.stdout, expected);
-        let oracle = f.succeeds(&format!("{step}-original-run"), f.command("cargo")
+        let oracle = f.succeeds(&format!("{step}-original-run"), f.native_cargo()
             .args(["run", "-p", "app", "--frozen"]).env("RUSTC", &original)
             .env("CARGO_TARGET_DIR", f.root.join("original-target")));
         assert_eq!(oracle.stdout, expected);
@@ -4021,7 +4026,7 @@ fn cargo_library_retains_multiple_renamed_dependencies() {
     f.source("left/src/lib.rs", source);
     f.source("right/src/lib.rs", &source.replace("19", "7"));
     f.source("consumer/src/lib.rs", "#![no_std]\npub fn evaluate(value: u64) -> u64 { zebra::mask(value) ^ alpha::mask(value) }\n");
-    f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
+    f.succeeds("lockfile", f.native_cargo().args(["generate-lockfile", "--offline"]));
     let original = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     for (stage, changed, expected) in [
         ("initial", source.to_owned(), b"20\n".as_slice()),
@@ -4030,29 +4035,43 @@ fn cargo_library_retains_multiple_renamed_dependencies() {
     ] {
         if stage == "repair" {
             f.source("left/src/lib.rs", "#![no_std]\npub fn mask(value: u64) -> u64 { true }\n");
-            let invalid = f.invoke("invalid-provider", f.command("cargo").args([
+            let invalid = f.invoke("invalid-provider", f.native_cargo().args([
                 "check", "-p", "consumer", "--frozen",
             ]));
             assert!(!invalid.status.success());
             assert!(String::from_utf8_lossy(&invalid.stderr).contains("bool"));
         }
         f.source("left/src/lib.rs", &changed);
-        let output = f.succeeds(stage, f.command("cargo").args([
+        let output = f.succeeds(stage, f.native_cargo().args([
             "build", "-p", "consumer", "--frozen", "--message-format=json",
-        ]).env("CARGO_PROFILE_DEV_DEBUG", "0"));
-        let artifact = output.stdout.split(|&b| b == b'\n').find_map(|line| {
-            let record: serde_json::Value = serde_json::from_slice(line).ok()?;
-            if record["reason"] != "compiler-artifact" || record["target"]["name"] != "consumer" { return None; }
-            record["filenames"].as_array()?.iter().filter_map(|p| p.as_str())
-                .find(|p| p.ends_with(".rlib")).map(PathBuf::from)
-        }).expect("native consumer library archive");
+        ]));
+        let mut search = std::collections::BTreeSet::new();
+        let mut externs = Vec::new();
+        for line in output.stdout.split(|&b| b == b'\n') {
+            let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+            if record["reason"] != "compiler-artifact" { continue; }
+            for file in record["filenames"].as_array().unwrap().iter().filter_map(|p| p.as_str()) {
+                let path = PathBuf::from(file);
+                search.insert(path.parent().unwrap().to_owned());
+                if record["target"]["name"] == "consumer" {
+                    externs.push(path);
+                }
+            }
+        }
         let reader = f.source("reader.rs", "fn main() { println!(\"{}\", consumer::evaluate(57)); }\n");
         let binary = f.root.join(format!("reader-{stage}"));
-        f.succeeds(&format!("{stage}-reader-build"), Command::new(&original)
-            .env_remove("LD_LIBRARY_PATH").arg("--edition=2024").arg(reader)
-            .arg("--extern").arg(format!("consumer={}", artifact.display()))
-            .arg("-L").arg(format!("dependency={}", artifact.parent().unwrap().display()))
-            .arg("-o").arg(&binary));
+        let mut link = Command::new(&original);
+        link.env_remove("LD_LIBRARY_PATH").arg("--edition=2024").arg(reader);
+        // Cargo can use a different output directory for each unit. A stub
+        // archive and its full sidecar metadata form one Rust dependency.
+        for extension in ["rlib", "rmeta"] {
+            let artifact = externs.iter().find(|p| p.extension().is_some_and(|ext| ext == extension)).unwrap();
+            link.arg("--extern").arg(format!("consumer={}", artifact.display()));
+        }
+        for directory in search {
+            link.arg("-L").arg(format!("dependency={}", directory.display()));
+        }
+        f.succeeds(&format!("{stage}-reader-build"), link.arg("-o").arg(&binary));
         assert_eq!(f.succeeds(&format!("{stage}-run"), &mut Command::new(binary)).stdout, expected);
     }
     let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();

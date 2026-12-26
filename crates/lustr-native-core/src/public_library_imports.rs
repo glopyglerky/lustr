@@ -4,28 +4,20 @@ use crate::{check::collect::Program, def, diag::Diag, driver::imports::{CargoDef
 use super::{ImportFailure, Installed, imports::Import};
 pub(super) struct LibraryImports {
     pub(super) crates: Vec<Import>,
-    pub(super) sdk: lustr_metadata_encoder::Sdk,
-    pub(super) standard_sdk: Option<lustr_metadata_encoder::Sdk>,
+
 }
 impl LibraryImports {
     pub(super) fn open(inputs: &[ExternMetadata], installed: &Installed, search: &[PathBuf]) -> Result<Self, ImportFailure> {
-        let mut sdk = (*installed.sdk).clone();
-        let mut standard = installed.standard.as_deref().cloned();
+        let mut identities = std::collections::BTreeSet::new();
         let mut crates = Vec::new();
         for (i, input) in inputs.iter().enumerate() {
             let item = Import::read_for_library_at(input, installed, search, def::CrateId(i as u32 + 1), &installed.sdk, installed.standard.as_deref())?;
-            if crates.iter().any(|prior: &Import| prior.facts.stable == item.facts.stable) {
+            if !identities.insert(item.facts.stable) {
                 return Err("duplicate direct library crate identity".into());
             }
-            // Decode each leaf against the SDK it was built against, then
-            // join its real identity into the consumer's cumulative context.
-            let leaf = lustr_metadata_encoder::read_scalar_crate(&item.metadata, &installed.sdk)
-                .ok_or("library dependency is not a represented scalar leaf")?;
-            sdk = sdk.with_scalar_leaf(&leaf).ok_or("library dependency identity conflicts with the SDK")?;
-            standard = standard.and_then(|context| context.with_scalar_leaf(&leaf));
             crates.push(item);
         }
-        let group = Self { crates, sdk, standard_sdk: standard };
+        let group = Self { crates };
         if !group.unchanged(inputs) { return Err("library inputs changed while loading".into()); }
         Ok(group)
     }
@@ -34,7 +26,6 @@ impl LibraryImports {
             item.facts.alias == input.alias && item.unchanged(&input.artifact))
     }
     pub(super) fn has_direct_integer_abi(&self) -> bool { self.crates.iter().all(Import::has_direct_integer_abi) }
-    pub(super) fn owns(&self, id: def::DiskDefId) -> bool { self.crates.iter().any(|item| item.owns(id)) }
 }
 impl Definitions for LibraryImports {
     fn cargo_crate_name(&self) -> Option<&str> { (self.crates.len() == 1).then(|| self.crates[0].facts.crate_name.as_str()) }

@@ -53,8 +53,7 @@ pub(super) struct Import {
     artifact_identity: String,
     pub(super) metadata: Arc<[u8]>,
     pub(super) embedded_archive: Option<Arc<[u8]>>,
-    pub(super) sdk: Sdk,
-    pub(super) standard_sdk: Option<Sdk>,
+    pub(super) scalar: Option<lustr_metadata_encoder::ScalarImport>,
     interface_inputs: Vec<(PathBuf, Stamp)>,
 }
 
@@ -135,8 +134,7 @@ impl Import {
                 artifact_identity: path.to_str().ok_or("extern metadata path is not Unicode")?.into(),
                 metadata: bytes,
                 embedded_archive: None,
-                sdk: sdk.clone(),
-                standard_sdk: None,
+                scalar: None,
                 interface_inputs: interface.inputs,
             });
         };
@@ -145,11 +143,9 @@ impl Import {
         if path.file_name().is_none_or(|name| name != expected.as_str()) || stamp(path)? != before {
             return Err("extern metadata filename or generation changed".into());
         }
-        let context = if executable { sdk.clone() } else {
-            sdk.with_scalar_leaf(&leaf).ok_or("extern metadata crate identity conflicts with the SDK")?
-        };
-        let standard_sdk = if executable { None } else {
-            standard.and_then(|context| context.with_scalar_leaf(&leaf))
+        let scalar = if executable { None } else {
+            Some(lustr_metadata_encoder::ScalarImport::from_leaf(&leaf)
+                .ok_or("library dependency is not a represented scalar leaf")?)
         };
         let functions = leaf
             .functions
@@ -198,8 +194,7 @@ impl Import {
                 artifact_identity: path.to_str().ok_or("extern metadata path is not Unicode")?.into(),
                 metadata: if from_archive { Arc::from(data) } else { bytes.clone() },
                 embedded_archive: from_archive.then_some(bytes),
-                sdk: context,
-                standard_sdk,
+                scalar,
                 interface_inputs: Vec::new(),
         })
     }
@@ -209,10 +204,6 @@ impl Import {
             && self.interface_inputs.iter().all(|(path, expected)| {
                 stamp(path).is_ok_and(|actual| actual == *expected)
             })
-    }
-
-    pub(super) fn owns(&self, id: def::DiskDefId) -> bool {
-        id.krate == self.facts.stable
     }
 
     pub(super) fn has_direct_integer_abi(&self) -> bool {

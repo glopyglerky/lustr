@@ -148,6 +148,11 @@ fn cargo(sdk: &Path, repo: &Path, manifest: &str, package: &str, work: &Path, na
         .arg("--config")
         .arg(format!("build.build-dir={:?}", work.join(format!("{name}-intermediates"))))
         .env("RUSTC", sdk.join("bin/rustc"));
+    // Cargo prepends the target libdir for build scripts. On rustc-dev
+    // installations that directory also contains a driver without its
+    // sibling LLVM. Nested rustc queries still need the pinned SDK libdir.
+    #[cfg(target_os = "linux")]
+    command.env("LD_LIBRARY_PATH", sdk.join("lib"));
     profile.configure(&mut command);
     command
 }

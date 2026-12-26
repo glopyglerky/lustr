@@ -323,20 +323,27 @@ impl Owner {
             let family = state.completed_family();
             let functions = state.completed_functions()
                 .ok_or("native library returned no completed declarations")?;
-            let used = self.imported.as_ref().filter(|imported| functions.iter().flat_map(|function| function.calls())
-                .any(|id| imported.owns(*id)));
-            import_used = used.is_some();
-            unused_aliases = Some(self.imported.iter().flat_map(|group| &group.crates)
-                .filter(|dependency| !functions.iter().flat_map(|function| function.calls()).any(|id| dependency.owns(*id)))
-                .map(|dependency| dependency.facts.alias.clone()).collect());
-            let metadata_context = if state.standard {
-                Some(match used {
-                    Some(imported) => imported.standard_sdk.as_ref().ok_or("the imported crate has no matching standard SDK context")?,
-                    None => self.installed.standard.as_deref().ok_or("standard metadata SDK receipt is not installed")?,
-                })
-            } else {
-                used.map(|imported| &imported.sdk)
-            };
+            // One pass over completed calls determines both dependency lints
+            // and the exact ordered set of crates in the emitted metadata.
+            let used: std::collections::BTreeSet<_> = functions.iter().flat_map(|f| f.calls())
+                .map(|id| id.krate).collect();
+            let base = if state.standard {
+                self.installed.standard.as_deref().ok_or("standard metadata SDK receipt is not installed")?
+            } else { &self.installed.sdk };
+            let mut context = None;
+            let mut unused = Vec::new();
+            for dependency in self.imported.iter().flat_map(|group| &group.crates) {
+                if used.contains(&dependency.facts.stable) {
+                    context.get_or_insert_with(|| base.clone()).add_scalar_import(
+                        dependency.scalar.as_ref().ok_or("library dependency has no checked scalar interface")?
+                    ).ok_or("library dependency identity conflicts with the SDK")?;
+                } else {
+                    unused.push(dependency.facts.alias.clone());
+                }
+            }
+            import_used = context.is_some();
+            unused_aliases = Some(unused);
+            let metadata_context = context.as_ref().or(state.standard.then_some(base));
             let (linked, checked_metadata) = if check {
                 (None, Some(self.artifacts.check_metadata(
                     state.generation, &state.source, functions, family, metadata_context,

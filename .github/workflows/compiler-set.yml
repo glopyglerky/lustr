@@ -140,6 +140,13 @@ jobs:
           python3 tools/test-retired-acquisition.py -v
       - name: Install the declared SDK and a target without std
         run: rustup toolchain install nightly-2026-11-09 --profile minimal --target x86_64-unknown-none
+      - name: Resolve every compiler and metadata lockfile before compilation
+        run: |
+          set -euo pipefail
+          for root in . compiler/native crates/lustr-native-core crates/lustr-metadata-encoder crates/lustr-metadata-sdk crates/lustr-native-metadata-qualification; do
+            cargo fetch --locked --manifest-path "$root/Cargo.toml"
+            cargo metadata --frozen --manifest-path "$root/Cargo.toml" --format-version 1 > /dev/null
+          done
       - name: Verify original encoding and hashing controls
         run: |
           set -o pipefail
@@ -422,13 +429,20 @@ jobs:
           set -euo pipefail
           export RUSTC="$(rustup which rustc)"
           export LUSTR_CORE_ROOT="$(rustc --print sysroot)"
+          export LD_LIBRARY_PATH="$LUSTR_CORE_ROOT/lib"
           export LUSTR_TEST_ORACLE="$RUSTC"
           native_work="$RUNNER_TEMP/lustr-native-built/work"
           cargo test --manifest-path Cargo.toml --features source-native-runtime --all-targets --locked --offline --jobs 2 --target-dir "$native_work/entry-target" --config "build.build-dir=\"$native_work/entry-intermediates\"" -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/lustr-native-built/logs/root-all-target-tests.log"
-          # The five installed-package controls are intentionally ignored by
+          # The installed-package controls are intentionally ignored by
           # ordinary unit runs. Execute them explicitly on this socket host.
           # Do not include the unit-test process used as a signal fixture.
           cargo test --manifest-path Cargo.toml --features source-native-runtime --test compiler_contract --locked --offline --jobs 2 --target-dir "$native_work/entry-target" --config "build.build-dir=\"$native_work/entry-intermediates\"" -- --ignored --test-threads=1 2>&1 | tee "$RUNNER_TEMP/lustr-native-built/logs/root-package-contract-tests.log"
+      - name: Check retained body edits with the Rust driver disabled
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          python3 tools/test-retained-cargo-work.py \
+            --package "$RUNNER_TEMP/lustr-native-built/toolchain" \
+            --output "$RUNNER_TEMP/lustr-native-built/logs/retained-cargo-work.jsonl"
       - name: Require exact native Cargo planning and warm process reuse
         if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
         run: |
@@ -483,6 +497,7 @@ jobs:
         run: |
           export RUSTC="$(rustup which rustc)"
           export LUSTR_CORE_ROOT="$(rustc --print sysroot)"
+          export LD_LIBRARY_PATH="$LUSTR_CORE_ROOT/lib"
           cargo build --example profile-native-preflight --features source-native-runtime --locked --offline --jobs 2 --target-dir "$RUNNER_TEMP/lustr-native-built/work/entry-target" --config "build.build-dir=\"$RUNNER_TEMP/lustr-native-built/work/entry-intermediates\""
       - name: Require native Cargo selection reuse and invalidation
         if: ${{ !cancelled() && steps.selector_build.outcome == 'success' }}

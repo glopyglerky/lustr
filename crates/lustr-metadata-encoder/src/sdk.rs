@@ -4,7 +4,7 @@ use crate::{NativeId, ScalarCrate};
 
 /// Facts supplied by the original-reader-qualified host SDK context. This is a
 /// data record, not a certificate derived from a user-provided success flag.
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct SdkDependency {
     pub name: String,
     pub hash: [u8; 16],
@@ -17,7 +17,7 @@ pub struct SdkDependency {
 /// Immutable SDK facts retained by the serializer. The host adapter establishes
 /// their artifact and original-reader provenance before calling `from_facts`.
 /// This core type performs no file IO, JSON decoding or subprocess invocation.
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Sdk {
     pub(crate) cfg_version: String,
     pub(crate) dependencies: Vec<SdkDependency>,
@@ -26,6 +26,28 @@ pub struct Sdk {
     pub(crate) direct_dependency: Vec<[u8; 16]>,
     pub(crate) standard: bool,
     pub(crate) core_size_traits: Option<[usize; 2]>,
+}
+
+/// Validated dependency facts retained independently of the artifact buffer.
+/// The complete input was decoded once against the provider's own SDK.
+pub struct ScalarImport {
+    dependency: SdkDependency,
+    functions: Vec<NativeId>,
+}
+
+impl ScalarImport {
+    pub fn from_leaf(leaf: &ScalarCrate<'_>) -> Option<Self> {
+        if !leaf.dependencies.is_empty() { return None; }
+        Some(Self {
+            dependency: SdkDependency {
+                name: leaf.name.into(), hash: leaf.svh, host_hash: None,
+                kind: 2, is_private: false, extra_filename: leaf.filename_suffix.into(),
+            },
+            functions: leaf.functions.iter().map(|function| NativeId {
+                krate: leaf.stable_id, path: function.path_hash,
+            }).collect(),
+        })
+    }
 }
 
 impl Sdk {
@@ -84,6 +106,12 @@ impl Sdk {
 
     /// Join an actual direct leaf dependency to the observed pinned Cargo library closure.
     pub fn with_scalar_leaf(&self, leaf: &ScalarCrate<'_>) -> Option<Self> {
+        let mut result = self.clone();
+        result.add_scalar_import(&ScalarImport::from_leaf(leaf)?)?;
+        Some(result)
+    }
+
+    pub fn add_scalar_import(&mut self, import: &ScalarImport) -> Option<()> {
         // The pinned compiler registers a no_std leaf after core for a
         // no_std consumer, and after the implicit std closure for a std root.
         let ordinal = match (self.standard, self.dependencies.len()) {
@@ -91,19 +119,13 @@ impl Sdk {
             (true, count) if count == 19 + self.direct_dependency.len() => count,
             _ => return None,
         };
-        if !leaf.dependencies.is_empty() || self.dependencies.iter().any(|dep| dep.name == leaf.name) {
+        if self.dependencies.iter().any(|dep| dep.name == import.dependency.name) {
             return None;
         }
-        let mut context = self.clone();
-        context.dependencies.insert(ordinal, SdkDependency {
-            name: leaf.name.into(), hash: leaf.svh, host_hash: None,
-            kind: 2, is_private: false, extra_filename: leaf.filename_suffix.into(),
-        });
-        context.dependency_functions.extend(leaf.functions.iter().map(|function| NativeId {
-            krate: leaf.stable_id, path: function.path_hash,
-        }));
-        context.direct_dependency.push(leaf.svh);
-        Some(context)
+        self.dependencies.insert(ordinal, import.dependency.clone());
+        self.dependency_functions.extend(import.functions.iter().copied());
+        self.direct_dependency.push(import.dependency.hash);
+        Some(())
     }
 }
 
