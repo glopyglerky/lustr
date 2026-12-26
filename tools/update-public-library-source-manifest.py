@@ -8,6 +8,7 @@ FILES=[
  "compiler/native/Cargo.toml","compiler/native/Cargo.lock","compiler/native/build.rs",
  "compiler/native/src/main.rs","compiler/native/src/protocol.rs","compiler/native/src/daemon.rs","compiler/native/src/diag.rs",
  "compiler/native/src/cgen.rs","compiler/native/src/cgen/ll.rs","compiler/native/src/cgen/ll_debug.rs",
+ "compiler/native/src/expand/builtin.rs","compiler/native/src/expand/mod.rs",
  "compiler/native/src/def.rs","compiler/native/src/check/collect.rs",
  "compiler/native/src/cc.rs","compiler/native/src/cc/pgo.rs","compiler/native/src/ir.rs",
  "compiler/native/src/lower.rs","compiler/native/src/driver/ir_cache.rs","compiler/native/src/tcc.rs",

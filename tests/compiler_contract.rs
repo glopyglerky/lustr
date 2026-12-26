@@ -821,6 +821,68 @@ mod tests {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn no_std_child_macro_tracks_the_crate_root_alloc_binding() {
+    let f = Fixture::new("no-std-child-alloc");
+    f.source("Cargo.toml", "[package]\nname = \"no-std-child\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    let root = r#"#![no_std]
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+mod child;
+#[test]
+fn allocation() {
+    assert_eq!(child::value(), 19);
+    std::println!("ran the child");
+}
+"#;
+    let child = "pub fn value() -> u32 { alloc::vec![19u32, 27u32][0] }\n";
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
+    let compare = |label: &str, valid: bool| {
+        for native in [false, true] {
+            let mut cmd = if native { f.native_cargo() } else { f.command("cargo") };
+            if !native {
+                cmd.env("RUSTC", &oracle).env("CARGO_TARGET_DIR", f.root.join("oracle-target"));
+            }
+            cmd.env("LUST_DAEMON_IDLE", "60");
+            let name = format!("{label}-{}", if native { "native" } else { "sdk" });
+            let out = f.invoke(&name, cmd.args(["test", "--offline", "--lib", "--", "--nocapture"]));
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(if valid { 0 } else { 101 }), "{name}: {stderr}");
+            if valid {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(stdout.contains("ran the child") && stdout.contains("1 passed; 0 failed"), "{name}: {stdout}");
+            } else {
+                assert!(stderr.contains("alloc") && stderr.contains("vec"), "{name}: {stderr}");
+            }
+            if native {
+                assert_eq!(f.engine(), if valid { "lust" } else { "lust-failed" }, "{name}");
+            }
+        }
+    };
+    f.source("src/lib.rs", root);
+    f.source("src/child.rs", child);
+    compare("plain", true);
+    f.source("src/child.rs", &child.replace("27u32", "28u32"));
+    compare("child-edit", true);
+    // The child file stays unchanged while the root binding changes.
+    for (label, binding, valid) in [
+        ("disabled", "#[cfg(any())] pub extern crate alloc;", false),
+        ("enabled", "#[cfg(test)] extern crate alloc;", true),
+        ("renamed", "extern crate alloc as renamed;", false),
+        ("repaired", "extern crate alloc;", true),
+    ] {
+        f.source("src/lib.rs", &root.replace("extern crate alloc;", binding));
+        compare(label, valid);
+    }
+    f.source("src/child.rs", &format!("mod alloc {{}}\n{child}"));
+    compare("shadowed", false);
+    f.source("src/child.rs", child);
+    compare("restored", true);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
 fn ordinary_cargo_checks_and_links_associated_lifetimes_across_native_crates() {
     assert_associated_lifetime_workspace("associated-lifetime-workspace", "", "*input", b"17\n", "");
 }

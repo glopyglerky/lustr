@@ -15608,7 +15608,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
              (Some(Tok::Dot), _) if !punct(next) => false,
              (Some(Tok::Dollar), Some(t)) if ident_like(t) && !next_nt => false,
 diff --git a/src/expand/builtin.rs b/src/expand/builtin.rs
-index 397c31b7e94269e9ad303414dabe115fbb3cd42c..238fdb5a5c7f512454dd5a67d8137dfc8ae8f197 100644
+index 397c31b7e94269e9ad303414dabe115fbb3cd42c..9092d493a78f8a455ab7e05957d126c7d3e3e179 100644
 --- a/src/expand/builtin.rs
 +++ b/src/expand/builtin.rs
 @@ -86,6 +86,13 @@ pub fn is_prelude_macro(name: &str) -> bool {
@@ -15625,16 +15625,18 @@ index 397c31b7e94269e9ad303414dabe115fbb3cd42c..238fdb5a5c7f512454dd5a67d8137dfc
  /// Macros this file expands at token level.
  pub fn is_token_builtin(name: &str) -> bool {
      matches!(
-@@ -187,6 +194,8 @@ pub struct CfgEnv {
+@@ -187,6 +194,10 @@ pub struct CfgEnv {
      /// The panic strategy is unwind (`-C panic=unwind`): `cfg(panic)`
      /// in the host facts below.
      pub panic_unwind: bool,
 +    pub core_prelude: bool,
 +    pub explicit_std: bool,
++    /// The no_std root supplied an active, unrenamed extern crate alloc.
++    pub explicit_alloc: bool,
  }
  
  impl CfgEnv {
-@@ -361,6 +370,10 @@ fn literal_string(st: &Expander, trees: &[Tt]) -> Option<(String, Span)> {
+@@ -361,6 +372,10 @@ fn literal_string(st: &Expander, trees: &[Tt]) -> Option<(String, Span)> {
  /// absolute `rel` (the `concat!(env!("OUT_DIR"), ...)` form) replaces
  /// the base, as `Path::join` does. Returns the resolved path and bytes.
  fn read_include(st: &mut Expander, rel: &str, span: Span) -> Result<(std::path::PathBuf, Vec<u8>), Diag> {
@@ -15645,7 +15647,7 @@ index 397c31b7e94269e9ad303414dabe115fbb3cd42c..238fdb5a5c7f512454dd5a67d8137dfc
      let base = st.cur_real.parent().map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());
      let path = base.join(rel);
      match std::fs::read(&path) {
-@@ -377,36 +390,16 @@ fn read_include(st: &mut Expander, rel: &str, span: Span) -> Result<(std::path::
+@@ -377,36 +392,16 @@ fn read_include(st: &mut Expander, rel: &str, span: Span) -> Result<(std::path::
      }
  }
  
@@ -15690,7 +15692,7 @@ index 397c31b7e94269e9ad303414dabe115fbb3cd42c..238fdb5a5c7f512454dd5a67d8137dfc
  }
  
  /// The value of `name` in this process's env (ARCH 6.4): what `env!` reads when the request
-@@ -503,7 +496,7 @@ pub fn stringify_trees(st: &Expander, trees: &[Tt]) -> String {
+@@ -503,7 +498,7 @@ pub fn stringify_trees(st: &Expander, trees: &[Tt]) -> String {
                      prev.kind,
                      Kind::Close(_)
                          | Kind::Tok(
@@ -15699,7 +15701,7 @@ index 397c31b7e94269e9ad303414dabe115fbb3cd42c..238fdb5a5c7f512454dd5a67d8137dfc
                                  | Tok::Reserved(_)
                                  | Tok::SelfUpper
                                  | Tok::SelfLower
-@@ -814,10 +807,12 @@ fn include_macro(st: &mut Expander, name: &str, call: &Call, depth: u32) -> Resu
+@@ -814,10 +809,12 @@ fn include_macro(st: &mut Expander, name: &str, call: &Call, depth: u32) -> Resu
              }
              let old_file = std::mem::replace(&mut st.cur_file, path.to_string_lossy().to_string());
              let old_real = std::mem::replace(&mut st.cur_real, path.clone());
@@ -15712,7 +15714,7 @@ index 397c31b7e94269e9ad303414dabe115fbb3cd42c..238fdb5a5c7f512454dd5a67d8137dfc
              st.cur_src = old_src;
              expanded
          }
-@@ -981,10 +976,10 @@ fn thread_local_macro(st: &mut Expander, call: &Call, depth: u32) -> Result<Vec<
+@@ -981,10 +978,10 @@ fn thread_local_macro(st: &mut Expander, call: &Call, depth: u32) -> Result<Vec<
          }
          i += 1;
          let name_tok = match trees.get(i).map(|t| unwrap_frag(std::slice::from_ref(t))) {
@@ -15725,7 +15727,7 @@ index 397c31b7e94269e9ad303414dabe115fbb3cd42c..238fdb5a5c7f512454dd5a67d8137dfc
          i += 1;
          if tok_at(trees, i).map(|t| t.tok) != Some(Tok::Colon) {
              return Err(shape("statics need a type"));
-@@ -1033,7 +1028,7 @@ fn thread_local_macro(st: &mut Expander, call: &Call, depth: u32) -> Result<Vec<
+@@ -1033,7 +1030,7 @@ fn thread_local_macro(st: &mut Expander, call: &Call, depth: u32) -> Result<Vec<
          }
          let marker = if const_block.is_some() { crate::parser::TLS_CONST_ATTR } else { crate::parser::TLS_ATTR };
          let init_name = format!("{}#init", st.ctx.interner.get(name));
@@ -16074,7 +16076,7 @@ index eca21eee99e20a7497754158516c42a8ed50ef06..1bcfa9836f71eff0998f871c3165447e
                      Some(Tok::Plus) => {
                          out.pop();
 diff --git a/src/expand/mod.rs b/src/expand/mod.rs
-index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17afa81f4aa 100644
+index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a5106a3b4702 100644
 --- a/src/expand/mod.rs
 +++ b/src/expand/mod.rs
 @@ -226,7 +226,8 @@ pub fn hash_token(h: &mut impl Hasher, tok: &Token, strings: &[String]) {
@@ -16212,7 +16214,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
              src,
 -            cfg: builtin::CfgEnv { test, debug_assertions: true, facts: Vec::new(), panic_unwind: false },
 +            source_file: None,
-+            cfg: builtin::CfgEnv { test, debug_assertions: true, facts: Vec::new(), panic_unwind: false, core_prelude: false, explicit_std: false },
++            cfg: builtin::CfgEnv { test, debug_assertions: true, facts: Vec::new(), panic_unwind: false, core_prelude: false, explicit_std: false, explicit_alloc: false },
              module_path: Vec::new(),
              crate_name: None,
              extern_crates: Vec::new(),
@@ -16296,6 +16298,17 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
      cur_src: String,
      /// The file id of the tokens being expanded (the first input token's),
      /// so `assert_msg` can tell a macro body in this file from one in
+@@ -1244,8 +1283,8 @@ pub struct Expander<'a> {
+     /// this file binds to something other than the crate
+     /// (`crate_name_facts`): paths through them refuse.
+     shadowed_crates: Vec<Sym>,
+-    /// This is the crate root and it has a plain `extern crate alloc;`,
+-    /// so `alloc::vec!` resolves (`crate_name_facts`).
++    /// The crate root brings `alloc` into the extern prelude. For no_std
++    /// this is the resolver's cfg-selected fact, also visible in child files.
+     alloc_extern: bool,
+     /// Hash of files and env vars read by builtins during this run
+     /// (it feeds cache keys, ARCH 6.5).
 @@ -1377,6 +1416,8 @@ impl<'a> Expander<'a> {
              module: ctx.module_path.clone(),
              cur_file: ctx.file_path.clone(),
@@ -16382,7 +16395,19 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
          return Ok((lexed, Vec::new()));
      }
      let (trees, _) = build_trees(&lexed.tokens);
-@@ -1815,6 +1863,9 @@ fn expand_macros(lexed: Lexed, ctx: &ExpandCtx, seeds: &[MacroSeed], extra: &[Ma
+@@ -1804,6 +1852,11 @@ fn expand_macros(lexed: Lexed, ctx: &ExpandCtx, seeds: &[MacroSeed], extra: &[Ma
+     st.root_file = lexed.tokens.first().map(|t| t.span.file);
+     st.own_file = Some(eof.span.file);
+     (st.shadowed_crates, st.alloc_extern) = crate_name_facts(&lexed.tokens, ctx, ctx.module_path.is_empty());
++    if ctx.cfg.core_prelude {
++        // The file-local shortcut cannot see the parent crate's declarations
++        // and cannot decide whether attributes disabled an extern declaration.
++        st.alloc_extern = ctx.cfg.explicit_alloc;
++    }
+     // Only the seeds this file can reach (`reach_seeds`): a seed adds its strings to the
+     // expander's table, so each one seeded would also be in the output.
+     let lists = [&SeedReach::new(seeds, ctx.interner), &SeedReach::new(extra, ctx.interner)];
+@@ -1815,6 +1868,9 @@ fn expand_macros(lexed: Lexed, ctx: &ExpandCtx, seeds: &[MacroSeed], extra: &[Ma
          st.seed_macro(&extra[i])?;
      }
      let tts: Vec<Tt> = trees.iter().map(tt_from_tree).collect();
@@ -16392,7 +16417,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
      // Only the crate root's `#![recursion_limit]` counts, as in rustc,
      // where a module's copy is an unused attribute.
      let limit = if ctx.module_path.is_empty() { scan_recursion_limit(&tts, &st.strings, ctx.interner)? } else { None };
-@@ -1950,7 +2001,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
+@@ -1950,7 +2006,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
      fn place_tok(tok: Tok) -> bool {
          matches!(
              tok,
@@ -16401,7 +16426,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
                  | Tok::SelfUpper
                  | Tok::SelfLower
                  | Tok::Crate
-@@ -1962,7 +2013,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
+@@ -1962,7 +2018,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
                  | Tok::Lt
                  | Tok::Gt
                  | Tok::Comma
@@ -16410,7 +16435,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
          )
      }
      // A call or index shape: place tokens, then one trailing group.
-@@ -1974,7 +2025,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
+@@ -1974,7 +2030,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
          return true;
      }
      trees.iter().all(|t| match t {
@@ -16419,7 +16444,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
          Tt::Delim(Delim::Bracket, _, _) => true,
          _ => false,
      })
-@@ -2037,7 +2088,7 @@ fn flatten_final(trees: &[Tt], out: &mut Vec<Token>) {
+@@ -2037,7 +2093,7 @@ fn flatten_final(trees: &[Tt], out: &mut Vec<Token>) {
  impl builtin::CfgRead for Expander<'_> {
      fn ident_text(&self, tok: Tok) -> Option<String> {
          match tok {
@@ -16428,7 +16453,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
              _ => seg_text(tok, self.ctx.interner),
          }
      }
-@@ -2050,6 +2101,85 @@ impl builtin::CfgRead for Expander<'_> {
+@@ -2050,6 +2106,85 @@ impl builtin::CfgRead for Expander<'_> {
  }
  
  impl<'a> Expander<'a> {
@@ -16514,7 +16539,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
      /// Finds macro definitions and module-level `use` items anywhere in
      /// the file before the main walk. Path forms (`crate::name!`) and
      /// imports apply to a whole module, not from a text point, so uses
-@@ -2121,7 +2251,7 @@ impl<'a> Expander<'a> {
+@@ -2121,7 +2256,7 @@ impl<'a> Expander<'a> {
                  exported = false;
                  cfg_off = false;
                  if tok_at(trees, i).map(|t| t.tok) == Some(Tok::Mod)
@@ -16523,7 +16548,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
                      && matches!(trees.get(i + 2), Some(Tt::Delim(Delim::Brace, _, _)))
                  {
                      let sym = tok_at(trees, i + 1).and_then(|t| seg_sym(t.tok, st.ctx.interner));
-@@ -2408,7 +2538,7 @@ impl<'a> Expander<'a> {
+@@ -2408,7 +2543,7 @@ impl<'a> Expander<'a> {
          let gdepth = globs.iter().map(|&(_, d, _)| d).max();
          let module_idx = self.module_imports.get(&(self.module.clone(), name)).copied();
          let exported_idx = if self.module.is_empty() { self.exported.get(&name).copied() } else { None };
@@ -16532,7 +16557,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
          let def_expn = |i: u32| self.def_expn.get(i as usize).copied().unwrap_or(0);
          // rustc reads textual scope first: a textual definition is the
          // answer whenever there is one, and a different macro a `use` or
-@@ -2531,7 +2661,7 @@ impl<'a> Expander<'a> {
+@@ -2531,7 +2666,7 @@ impl<'a> Expander<'a> {
                      // input is in the prescan's root table before its
                      // expansion runs: the call found X itself, and X may
                      // not shadow the std macro from outside its expansion.
@@ -16541,7 +16566,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
                          return Err(Diag::new(
                              "L0507",
                              c.span,
-@@ -2645,15 +2775,21 @@ impl<'a> Expander<'a> {
+@@ -2645,15 +2780,21 @@ impl<'a> Expander<'a> {
      /// extern crate `println` (E0433).
      fn builtin_call_path(&self, segs: &[Seg], leading_colon: bool) -> bool {
          if segs.len() == 1 {
@@ -16565,7 +16590,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
      /// Resolves a macro call path to a definition index. This is the
      /// single macro lookup entry point: today it reads this single
      /// file's textual scope, imports, and path tables. S7's frozen
-@@ -3021,7 +3157,7 @@ pub fn macro_rules_at(trees: &[Tt], i: usize, interner: &Interner) -> Option<Def
+@@ -3021,7 +3162,7 @@ pub fn macro_rules_at(trees: &[Tt], i: usize, interner: &Interner) -> Option<Def
          return None;
      }
      let name_tok = tok_at(trees, i + 2)?;
@@ -16574,7 +16599,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
      match trees.get(i + 3) {
          Some(Tt::Delim(d, _, group_span)) => {
              let mut end = i + 4;
-@@ -3140,7 +3276,7 @@ fn starts_item(trees: &[Tt], interner: &Interner) -> bool {
+@@ -3140,7 +3281,7 @@ fn starts_item(trees: &[Tt], interner: &Interner) -> bool {
              }
              Some(Tok::Const) => {
                  // `const fn` is a qualified fn; `const NAME` is the item.
@@ -16583,7 +16608,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
                      return true;
                  }
                  i += 1;
-@@ -3475,7 +3611,7 @@ fn ends_operand(out: &[Tt]) -> bool {
+@@ -3475,7 +3616,7 @@ fn ends_operand(out: &[Tt]) -> bool {
          Some(Tt::Delim(d, _, _)) => *d != Delim::Brace,
          Some(Tt::Frag(k, _, _)) => matches!(k, FragKind::Expr | FragKind::Expr2021 | FragKind::Path | FragKind::Literal | FragKind::Ty),
          Some(Tt::Tok(t)) => match t.tok {
@@ -16592,7 +16617,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
              | Tok::Int(..)
              | Tok::Float(_)
              | Tok::Str(..)
-@@ -3520,7 +3656,7 @@ fn decl_params(out: &[Tt]) -> bool {
+@@ -3520,7 +3661,7 @@ fn decl_params(out: &[Tt]) -> bool {
          let Some(open) = open else { return false };
          e = open;
      }
@@ -16601,7 +16626,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
  }
  
  /// True when the top level of `trees[s..]` has `tok`.
-@@ -3611,10 +3747,10 @@ fn generics_open(out: &[Tt], interner: &Interner) -> bool {
+@@ -3611,10 +3752,10 @@ fn generics_open(out: &[Tt], interner: &Interner) -> bool {
      let n = out.len();
      match tok_at(out, n.wrapping_sub(1)).map(|t| t.tok) {
          Some(Tok::Impl | Tok::For) => true,
@@ -16614,7 +16639,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
              _ => false,
          },
          _ => false,
-@@ -3655,7 +3791,7 @@ fn block_like_start(trees: &[Tt], s: usize) -> bool {
+@@ -3655,7 +3796,7 @@ fn block_like_start(trees: &[Tt], s: usize) -> bool {
          Some(Tt::Tok(t)) => match t.tok {
              Tok::If | Tok::Match | Tok::Loop | Tok::While | Tok::For => true,
              Tok::Unsafe | Tok::Const => brace_at(s + 1),
@@ -16623,7 +16648,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
              _ => false,
          },
          _ => false,
-@@ -3675,7 +3811,7 @@ fn block_like_end(trees: &[Tt], s: usize) -> Option<usize> {
+@@ -3675,7 +3816,7 @@ fn block_like_end(trees: &[Tt], s: usize) -> Option<usize> {
      }
      match tok_at(trees, s)?.tok {
          Tok::Unsafe | Tok::Const | Tok::Loop => brace_at(s + 1).then_some(s + 2),
@@ -16632,7 +16657,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
          Tok::Match | Tok::While => Some(body_brace(trees, s + 1)? + 1),
          Tok::For => {
              // The pattern runs to the first top-level `in`.
-@@ -3717,7 +3853,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
+@@ -3717,7 +3858,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
                      j = (j + 1..trees.len()).find(|&k| trees[k].is_tok(Tok::Eq))? + 1;
                      operand = true;
                  }
@@ -16641,7 +16666,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
                      if operand && block_like_start(trees, j) =>
                  {
                      j = block_like_end(trees, j)?;
-@@ -3732,7 +3868,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
+@@ -3732,7 +3873,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
                      j = generics_end(trees, j + 1, trees.len())?;
                      operand = false;
                  }
@@ -16650,7 +16675,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
                  | Tok::Reserved(_)
                  | Tok::Int(..)
                  | Tok::Float(_)
-@@ -3740,7 +3876,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
+@@ -3740,7 +3881,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
                  | Tok::ByteStr(_)
                  | Tok::ByteChar(_)
                  | Tok::Char(..)
@@ -16659,7 +16684,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
                  | Tok::True
                  | Tok::False
                  | Tok::SelfLower
-@@ -3802,7 +3938,7 @@ fn expr_stmt_has_top_op(trees: &[Tt], s: usize, e: usize, mut operand: bool) ->
+@@ -3802,7 +3943,7 @@ fn expr_stmt_has_top_op(trees: &[Tt], s: usize, e: usize, mut operand: bool) ->
              Tt::Delim(..) | Tt::Frag(..) => operand = false,
              Tt::Tok(t) => match t.tok {
                  Tok::Return | Tok::Break | Tok::Pipe | Tok::OrOr | Tok::Move | Tok::Async | Tok::Static if operand => return false,
@@ -16668,7 +16693,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
                      if operand && block_like_start(trees, j) =>
                  {
                      let Some(end) = block_like_end(trees, j) else { return true };
-@@ -3954,7 +4090,7 @@ impl<'a> Expander<'a> {
+@@ -3954,7 +4095,7 @@ impl<'a> Expander<'a> {
              }
              // An inline module: its body is its own macro scope and path.
              if tok_at(&trees, i).map(|t| t.tok) == Some(Tok::Mod)
@@ -16677,7 +16702,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
                  && matches!(trees.get(i + 2), Some(Tt::Delim(Delim::Brace, _, _)))
              {
                  let (name_sym, name_ok) = match tok_at(&trees, i + 1) {
-@@ -4006,7 +4142,7 @@ impl<'a> Expander<'a> {
+@@ -4006,7 +4147,7 @@ impl<'a> Expander<'a> {
              // the worklist passes it written definitions only.
              if item_list
                  && tok_at(&trees, i).map(|t| t.tok) == Some(Tok::Mod)
@@ -16686,7 +16711,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
                  && tok_at(&trees, i + 2).map(|t| t.tok) == Some(Tok::Semi)
                  && let Some(span) = self.expanded_textual_span()
              {
-@@ -4642,6 +4778,9 @@ impl<'a> Expander<'a> {
+@@ -4642,6 +4783,9 @@ impl<'a> Expander<'a> {
      /// that name (`std::vec`, `core::panic`).
      fn std_builtin_macro(&self, segs: &[Seg]) -> Option<Sym> {
          let path: Vec<&str> = segs.iter().map(|s| s.text.as_str()).collect();
@@ -16696,7 +16721,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
          if crate::ty::lang::std_path_kind(&path) != Some(crate::ty::lang::StdPathKind::Macro) {
              return None;
          }
-@@ -4832,6 +4971,23 @@ impl<'a> Expander<'a> {
+@@ -4832,6 +4976,23 @@ impl<'a> Expander<'a> {
              let def = self.defs[idx as usize].clone();
              return self.transcribe_call(&def, call, depth);
          }
@@ -16720,7 +16745,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
          // A plain name bound by a std macro import rename expands
          // exactly as the canonical builtin name.
          let alias = if call.segs.len() == 1 && !call.leading_colon { self.builtin_alias_of(call.segs[0].sym) } else { None };
-@@ -4839,7 +4995,7 @@ impl<'a> Expander<'a> {
+@@ -4839,7 +5000,7 @@ impl<'a> Expander<'a> {
              Some(canon) => self.ctx.interner.get(canon).to_string(),
              None => call.name_text().to_string(),
          };
@@ -16729,7 +16754,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
              // A builtin counts depth as rustc's expansion of it does (see
              // `builtin::rustc_depth`): its arguments expand `args` levels
              // down, so a token builtin's own one-level-down expansions
-@@ -4866,9 +5022,9 @@ impl<'a> Expander<'a> {
+@@ -4866,9 +5027,9 @@ impl<'a> Expander<'a> {
                  // the parser owns only the plain builtin spellings.
                  if let Some(canon) = alias
                      && let Some(Tt::Tok(tok)) = out.first_mut()
@@ -16741,7 +16766,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
                  }
                  let written_lit = is_str_lit_arg(&call.inner);
                  let msg = if name == "assert" { builtin::assert_message(self, &call.inner, call.span)? } else { Vec::new() };
-@@ -5229,6 +5385,16 @@ fn collect_use_sites(trees: &[Tt], prefix: &[Seg], interner: &Interner) -> Vec<(
+@@ -5229,6 +5390,16 @@ fn collect_use_sites(trees: &[Tt], prefix: &[Seg], interner: &Interner) -> Vec<(
      out
  }
  
@@ -16758,7 +16783,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..0378ac5d1a1037daa5221f54c9e9d17a
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -5319,7 +5485,7 @@ mod tests {
+@@ -5319,7 +5490,7 @@ mod tests {
          let ctx = ExpandCtx::for_file(&interner, &known, std::path::Path::new("test.rs"), src, false);
          let out = expand_lexed(lexed, &ctx).expect("expansion");
          let tmps: Vec<CtxtId> =
@@ -21417,7 +21442,7 @@ index fc01334135114510c734e64d61334ecbfc3ce108..247c3b8dcf032bdc1f57382d0112f4a6
  pub mod stdpaths;
  pub mod worklist;
 diff --git a/src/resolve/worklist.rs b/src/resolve/worklist.rs
-index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8ea209c180 100644
+index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..af429fcdbc8d23332e90bbabc38647a9f34d9ea3 100644
 --- a/src/resolve/worklist.rs
 +++ b/src/resolve/worklist.rs
 @@ -32,7 +32,7 @@ use crate::driver::graph::Namespace;
@@ -21557,7 +21582,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
      }
 -    crate::expand::builtin::CfgEnv { test: env.flags.contains("test"), debug_assertions: env.flags.contains("debug_assertions"), facts, panic_unwind: false }
 +    crate::expand::builtin::CfgEnv { test: env.flags.contains("test"), debug_assertions: env.flags.contains("debug_assertions"),
-+        facts, panic_unwind: false, core_prelude: false, explicit_std: false }
++        facts, panic_unwind: false, core_prelude: false, explicit_std: false, explicit_alloc: false }
  }
  
  /// Evaluates every `#[cfg]`/`#[cfg_attr]` predicate and `cfg!` call in
@@ -21631,12 +21656,21 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
                  open.push((i, call));
              }
              Tok::RParen | Tok::RBracket | Tok::RBrace => {
-@@ -941,10 +950,12 @@ impl FileExpander {
+@@ -901,6 +910,7 @@ pub struct FileExpander {
+     /// `ResolveCache::resolves` of the resolve that built it.
+     resolve: u64,
+     menv: MacroEnv,
++    prelude: ExpansionPrelude,
+     magic: Sym,
+     env: CfgEnv,
+     cargo_env: Vec<(String, String)>,
+@@ -941,10 +951,12 @@ impl FileExpander {
              real_path: path.clone(),
              cargo_env: self.cargo_env.clone(),
              src: text,
+-            cfg: expand_cfg(&self.env),
 +            source_file: None,
-             cfg: expand_cfg(&self.env),
++            cfg: self.prelude.cfg(&self.env),
              module_path: module_path.clone(),
              crate_name: Some(self.crate_name.clone()),
              extern_crates: self.menv.extern_crates(interner),
@@ -21644,7 +21678,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              client,
          };
          let spliced = self.menv.splice(*di, lexed, self.magic);
-@@ -1300,7 +1311,7 @@ fn hash_tokens(tokens: &[crate::lexer::Token], strings: &[String]) -> u64 {
+@@ -1300,7 +1312,7 @@ fn hash_tokens(tokens: &[crate::lexer::Token], strings: &[String]) -> u64 {
      for t in tokens {
          std::mem::discriminant(&t.tok).hash(&mut h);
          match t.tok {
@@ -21653,28 +21687,44 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              Tok::Int(v, suffix, _) => {
                  h.write_u128(v);
                  std::mem::discriminant(&suffix).hash(&mut h);
-@@ -1325,10 +1336,12 @@ fn hash_tokens(tokens: &[crate::lexer::Token], strings: &[String]) -> u64 {
+@@ -1325,10 +1337,12 @@ fn hash_tokens(tokens: &[crate::lexer::Token], strings: &[String]) -> u64 {
  /// crate names, the crate's `$crate` magic, name, Cargo env, display
  /// root, and the client's shown root (`file!`). The cfg environment
  /// keys the whole `ResolveCache` already.
 -fn expansion_env_hash(menv: &MacroEnv, job: &CrateJob, input: &OneInput, client: &crate::expand::ClientView, interner: &Interner) -> u64 {
 +fn expansion_env_hash(menv: &MacroEnv, job: &CrateJob, input: &OneInput, client: &crate::expand::ClientView,
-+    interner: &Interner, core_prelude: bool, explicit_std: bool) -> u64 {
++    interner: &Interner, prelude: ExpansionPrelude) -> u64 {
      use std::hash::{Hash, Hasher};
      let mut h = crate::intern::FxHasher::default();
      "expansion-env-v2".hash(&mut h);
-+    if core_prelude { ("core prelude", explicit_std).hash(&mut h); }
++    if prelude.core { ("core prelude", prelude).hash(&mut h); }
      crate::expand::parser_name_facts(&menv.seeds, interner).hash(&mut h);
      let mut externs: Vec<&String> = menv.dep_owned.keys().collect();
      externs.sort_unstable();
-@@ -1341,6 +1354,65 @@ fn expansion_env_hash(menv: &MacroEnv, job: &CrateJob, input: &OneInput, client:
+@@ -1341,6 +1355,84 @@ fn expansion_env_hash(menv: &MacroEnv, job: &CrateJob, input: &OneInput, client:
      h.finish()
  }
  
-+/// Read explicit std visibility before expansion using the existing item
-+/// parser and the selected Cargo cfg. A nested or disabled declaration does
-+/// not put std into the crate's extern prelude.
-+fn explicit_root_std(lexed: &lexer::Lexed, env: &CfgEnv, interner: &Interner, known: &Known) -> bool {
++/// Crate-wide facts shared by fresh file expansion, cache keys and body edits.
++#[derive(Clone, Copy, Default, Hash)]
++struct ExpansionPrelude {
++    core: bool,
++    std: bool,
++    alloc: bool,
++}
++
++impl ExpansionPrelude {
++    fn cfg(self, env: &CfgEnv) -> crate::expand::builtin::CfgEnv {
++        crate::expand::builtin::CfgEnv {
++            core_prelude: self.core, explicit_std: self.std, explicit_alloc: self.alloc, ..expand_cfg(env)
++        }
++    }
++}
++
++/// Use the same parsed, cfg-selected root items for both explicit externs.
++/// A nested or renamed declaration cannot make the original path visible.
++fn core_prelude_externs(lexed: &lexer::Lexed, env: &CfgEnv, interner: &Interner, known: &Known) -> ExpansionPrelude {
++    let mut prelude = ExpansionPrelude { core: true, ..Default::default() };
 +    use crate::lexer::Tok;
 +    let tokens = &lexed.tokens;
 +    let opening = |end: usize, open: Tok, close: Tok| {
@@ -21714,26 +21764,29 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
 +                let Ok(parsed) = parser::parse_items(lexed, start..index + end + 1, interner, known) else { continue; };
 +                let [item] = parsed.items.as_slice() else { continue; };
 +                let ItemKind::ExternCrate(external) = &item.kind else { continue; };
-+                if interner.get(external.name) != "std" || interner.get(external.rename.unwrap_or(external.name)) != "std" {
++                let name = interner.get(external.name);
++                if !matches!(name, "std" | "alloc") || external.rename.unwrap_or(external.name) != external.name {
 +                    continue;
 +                }
 +                let mut attrs = item.attrs.clone();
 +                if cfg::expand_cfg_attr(env, &mut attrs, &parsed.strings, interner).is_ok()
 +                    && cfg::attrs_enabled(env, &attrs, &parsed.strings, interner).is_ok_and(|enabled| enabled)
 +                {
-+                    return true;
++                    prelude.std |= name == "std";
++                    prelude.alloc |= name == "alloc";
++                    if prelude.std && prelude.alloc { break; }
 +                }
 +            }
 +            _ => {}
 +        }
 +    }
-+    false
++    prelude
 +}
 +
  fn seed_hash(h: &mut crate::intern::FxHasher, s: &crate::expand::MacroSeed) {
      use std::hash::{Hash, Hasher};
      s.path.iter().for_each(|p| h.write_u64(p.0 as u64));
-@@ -1730,6 +1802,7 @@ fn add_platform_job(input: &CrateInput, tables: &mut ResolvedTables, jobs: &mut
+@@ -1730,6 +1822,7 @@ fn add_platform_job(input: &CrateInput, tables: &mut ResolvedTables, jobs: &mut
      env.allow_lust_dev = true;
      jobs.push(CrateJob {
          input: OneInput {
@@ -21741,7 +21794,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              root_path: root,
              root_text,
              env,
-@@ -1764,7 +1837,7 @@ fn add_std_splice_job(input: &CrateInput, lo: u32, jobs: &mut Vec<CrateJob>) ->
+@@ -1764,7 +1857,7 @@ fn add_std_splice_job(input: &CrateInput, lo: u32, jobs: &mut Vec<CrateJob>) ->
      text.push_str(&input.root_text[lo..]);
      let root = &jobs[0];
      jobs.push(CrateJob {
@@ -21750,7 +21803,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
          root_module: root.root_module,
          flat_prefix: root.flat_prefix.clone(),
          magic: root.magic,
-@@ -1784,6 +1857,66 @@ pub fn resolve_crate_with(
+@@ -1784,6 +1877,66 @@ pub fn resolve_crate_with(
      cache: &mut ResolveCache,
      with_platform: bool,
  ) -> Result<ResolvedCrate, ResolveError> {
@@ -21817,7 +21870,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
      cache.begin(input);
      let mut tables = ResolvedTables::new(interner.intern(&input.crate_name));
      tables.std_splice_lo = input.std_splice_lo;
-@@ -1797,6 +1930,7 @@ pub fn resolve_crate_with(
+@@ -1797,6 +1950,7 @@ pub fn resolve_crate_with(
      };
      let mut jobs: Vec<CrateJob> = vec![CrateJob {
          input: OneInput {
@@ -21825,7 +21878,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              root_path: input.root_path.clone(),
              root_text: user_text,
              env: input.env.clone(),
-@@ -1817,7 +1951,8 @@ pub fn resolve_crate_with(
+@@ -1817,7 +1971,8 @@ pub fn resolve_crate_with(
      // that cannot be read, a non-2024 source dependency): the selected
      // crate's root file at the span's default file id.
      let build_err = |d: Diag| -> ResolveError {
@@ -21835,7 +21888,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
          ResolveError { map, all_text, std_asks: StdPlan::default(), platform_asks: None, diags: vec![d] }
      };
      let mut by_key: FxMap<String, usize> = FxMap::default();
-@@ -1859,6 +1994,9 @@ pub fn resolve_crate_with(
+@@ -1859,6 +2014,9 @@ pub fn resolve_crate_with(
              }
          }
      }
@@ -21845,7 +21898,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
      // After the extern preludes: the splice job's root module has the
      // selected crate's prelude already.
      let std_job = input.std_splice_lo.map(|lo| add_std_splice_job(input, lo, &mut jobs));
-@@ -1886,6 +2024,7 @@ pub fn resolve_crate_with(
+@@ -1886,6 +2044,7 @@ pub fn resolve_crate_with(
          order.insert(at, sj);
      }
      let mut shared = SharedFiles::default();
@@ -21853,7 +21906,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
      // Every file an earlier resolve canonicalized, read again now in
      // parallel: discovery walks the module tree one file at a time and
      // finds these texts here (a CI checkout is not in the page cache, and
-@@ -1959,7 +2098,8 @@ pub fn resolve_crate_with(
+@@ -1959,7 +2118,8 @@ pub fn resolve_crate_with(
                  dep_exports.push((interner.get(jobs[d].magic).to_string(), sources.clone()));
              }
          }
@@ -21863,7 +21916,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              Ok(out) => {
                  if let Some(exact_layout) = &jobs[j].adapter {
                      tables.adapters.push(super::imports::AdapterCrate {
-@@ -2002,7 +2142,7 @@ pub fn resolve_crate_with(
+@@ -2002,7 +2162,7 @@ pub fn resolve_crate_with(
                  add_asks(j, e.std_asks);
                  all_seen.extend(seen_whole(e.seen, j, std_job, input));
                  cache.unpacked.clear();
@@ -21872,7 +21925,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
                  return Err(ResolveError { map, all_text, std_asks, platform_asks, diags: e.diags });
              }
          }
-@@ -2015,7 +2155,7 @@ pub fn resolve_crate_with(
+@@ -2015,7 +2175,7 @@ pub fn resolve_crate_with(
      // The source map builds beside the merged Ast (each 10-70 ms on tsgo).
      let old = cache.merged.as_ref().map(|m| &*m.0);
      let ((map, all_text), (ast, spans)) = std::thread::scope(|s| {
@@ -21881,7 +21934,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
          let ast = Ast::concat_parts(chunks, old);
          (map.join().unwrap_or_else(|p| std::panic::resume_unwind(p)), ast)
      });
-@@ -2091,6 +2231,7 @@ fn add_dep_job(
+@@ -2091,6 +2251,7 @@ fn add_dep_job(
      by_key.insert(key, idx);
      jobs.push(CrateJob {
          input: OneInput {
@@ -21889,7 +21942,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              root_path: root,
              root_text,
              env,
-@@ -2479,7 +2620,7 @@ struct UseSite {
+@@ -2479,7 +2640,7 @@ struct UseSite {
  fn use_seg_sym(tok: crate::lexer::Tok, interner: &Interner) -> Option<Sym> {
      use crate::lexer::Tok;
      Some(match tok {
@@ -21898,7 +21951,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
          Tok::SelfLower => interner.intern("self"),
          Tok::Super => interner.intern("super"),
          Tok::Crate => interner.intern("crate"),
-@@ -2562,7 +2703,7 @@ fn parse_use_trees(
+@@ -2562,7 +2723,7 @@ fn parse_use_trees(
              }
              Some(Tok::As) => {
                  match tok(i + 1) {
@@ -21907,7 +21960,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
                      Some(Tok::Underscore) => underscore = true,
                      _ => return,
                  }
-@@ -2663,7 +2804,7 @@ fn restricted_vis(inner: &[crate::lexer::TokenTree], module: &[Sym]) -> Option<V
+@@ -2663,7 +2824,7 @@ fn restricted_vis(inner: &[crate::lexer::TokenTree], module: &[Sym]) -> Option<V
              Tok::Super => {
                  out.pop();
              }
@@ -21916,7 +21969,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              _ => return Some(module.to_vec()),
          }
      }
-@@ -2687,7 +2828,7 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
+@@ -2687,7 +2848,7 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
                      TokenTree::Token(t) => t.span,
                      _ => unreachable!(),
                  };
@@ -21925,7 +21978,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
                  i += 2;
                  continue;
              }
-@@ -2740,10 +2881,10 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
+@@ -2740,10 +2901,10 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
  fn rename_macro_token(tokens: &mut [crate::lexer::Token], alias: Sym) {
      use crate::lexer::Tok;
      if let Some(t) = tokens.get_mut(2)
@@ -21938,7 +21991,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
      }
  }
  
-@@ -2900,7 +3041,7 @@ impl MacroEnv {
+@@ -2900,7 +3061,7 @@ impl MacroEnv {
                  collect(&disc.outline, orig, &mut owned);
              }
              if let Some(Some(exp)) = expanded.get(di)
@@ -21947,7 +22000,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              {
                  // Only `outline.macros` feeds this collect, and a
                  // macro definition needs a `macro_rules`
-@@ -3329,8 +3470,13 @@ impl MacroEnv {
+@@ -3329,8 +3490,13 @@ impl MacroEnv {
                      .collect();
                  names.sort_by(|a, b| interner.get(a.0).cmp(interner.get(b.0)));
                  for (name, src_idx) in names {
@@ -21963,7 +22016,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
                      let key = (site.module.clone(), name);
                      match found.iter_mut().find(|(k, _)| *k == key) {
                          Some((_, (_, s, a))) => *a |= amb || *s != src_idx,
-@@ -3488,6 +3634,8 @@ fn resolve_one(
+@@ -3488,6 +3654,8 @@ fn resolve_one(
      client: &crate::expand::ClientView,
      interner: &Interner,
      known: &Known,
@@ -21972,25 +22025,27 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
  ) -> Result<CrateOut, OneError> {
      let input = &job.input;
      let mut timings: Vec<(&'static str, f64)> = Vec::new();
-@@ -3520,6 +3668,17 @@ fn resolve_one(
+@@ -3520,6 +3688,19 @@ fn resolve_one(
      if !diags.is_empty() {
          return Err(OneError { diags, seen: seen_of(&discs), std_asks });
      }
-+    let core_prelude = (cargo_test || root_parser.is_some()) && discs[0].lexed.as_ref()
-+        .is_some_and(|lexed| parser::leading_no_std(lexed, interner).is_some());
-+    if core_prelude {
++    let prelude = if (cargo_test || root_parser.is_some())
++        && let Some(lexed) = discs[0].lexed.as_ref()
++        && parser::leading_no_std(lexed, interner).is_some()
++    {
 +        tables.core_prelude_roots.push(job.root_module);
-+    }
-+    let explicit_std = core_prelude && discs[0].lexed.as_ref()
-+        .is_some_and(|lexed| explicit_root_std(lexed, &input.env, interner, known));
++        core_prelude_externs(lexed, &input.env, interner, known)
++    } else {
++        ExpansionPrelude::default()
++    };
 +    let parse_test_root = |lexed: &lexer::Lexed, interner: &Interner, known: &Known| {
 +        crate::driver::library::parse_root(lexed, interner, known, false)
 +    };
-+    let root_parser = if cargo_test && core_prelude { Some(&parse_test_root as &RootParser<'_>) } else { root_parser };
++    let root_parser = if cargo_test && prelude.core { Some(&parse_test_root as &RootParser<'_>) } else { root_parser };
      lap!("resolve: discovery");
      // Unknown cfg names (L0520) are checked on the original tokens of
      // every file before expansion can strip the item that carries one, on
-@@ -3565,8 +3724,10 @@ fn resolve_one(
+@@ -3565,8 +3746,10 @@ fn resolve_one(
          // file of the crate). An expansion that read outside data (`env!`,
          // the `include!` family) comes back only while each of those reads
          // reads the same (`expand::deps_stale_in`).
@@ -21998,18 +22053,18 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
 -        let env_hash = if keep { expansion_env_hash(&menv, job, input, client, interner) } else { 0 };
 +        let keep = !cache.one_shot && input.procedural_macros.is_none();
 +        let env_hash = if keep {
-+            expansion_env_hash(&menv, job, input, client, interner, core_prelude, explicit_std)
++            expansion_env_hash(&menv, job, input, client, interner, prelude)
 +        } else { 0 };
          // Each macro source's hash and the seeds it names, and each file's reachable seeds
          // (`MacroEnv::reach`) and key, on the pool.
          let seed_index = keep.then(|| crate::expand::SeedReach::new(&menv.seeds, interner));
-@@ -3625,10 +3786,12 @@ fn resolve_one(
+@@ -3625,10 +3808,12 @@ fn resolve_one(
                  real_path: path.clone(),
                  cargo_env: input.cargo_env.clone(),
                  src: &text,
 -                cfg: expand_cfg(&input.env),
 +                source_file: Some(discs[di].file_id),
-+                cfg: crate::expand::builtin::CfgEnv { core_prelude, explicit_std, ..expand_cfg(&input.env) },
++                cfg: prelude.cfg(&input.env),
                  module_path: module_paths[di].clone(),
                  crate_name: Some(input.crate_name.clone()),
                  extern_crates: menv.extern_crates(interner),
@@ -22017,7 +22072,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
                  client,
              };
              let spliced = menv.splice(di, orig, job.magic);
-@@ -3691,7 +3854,7 @@ fn resolve_one(
+@@ -3691,7 +3876,7 @@ fn resolve_one(
          let macro_rules = interner.intern("macro_rules");
          let outlines = par_map(&indices, |&di| {
              let exp = expanded[di].as_ref()?;
@@ -22026,7 +22081,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
                  true => scan::outline(exp, interner),
                  false => scan::Outline::default(),
              })
-@@ -3734,7 +3897,7 @@ fn resolve_one(
+@@ -3734,7 +3919,7 @@ fn resolve_one(
          }
      }
      // The local crate's files for its `FileExpander` (stored at the end).
@@ -22035,7 +22090,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
      let seen_files: Vec<(FileId, (usize, Vec<Sym>, PathBuf))> = match keep_expander {
          true => discs.iter().enumerate().map(|(di, d)| (d.file_id, (di, tables.modules[d.module.0 as usize].path.clone(), d.path.clone()))).collect(),
          false => Vec::new(),
-@@ -3759,7 +3922,7 @@ fn resolve_one(
+@@ -3759,7 +3944,7 @@ fn resolve_one(
      // hashes (0 keys nothing).
      let mut order: Vec<usize> = (0..discs.len()).collect();
      order.sort_by_key(|&di| discs[di].file_id.0);
@@ -22044,7 +22099,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
      let exp_hashes = if keep {
          par_map(&order, |&di| match (exp_known.get(di).copied().flatten(), expanded[di].as_ref(), discs[di].lexed.as_ref()) {
              (Some(h), Some(_), _) => h,
-@@ -3792,7 +3955,9 @@ fn resolve_one(
+@@ -3792,7 +3977,9 @@ fn resolve_one(
          // its missing `;` ends at the cut), and the answer must be the
          // one-piece answer.
          let segments = if keep { vec![0..lexed.tokens.len()] } else { item_segments(&lexed.tokens, interner) };
@@ -22055,7 +22110,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              vec![parser::parse(&lexed, interner, known)?]
          } else {
              // Later segments start under the file's inner allows, as
-@@ -3894,7 +4059,7 @@ fn resolve_one(
+@@ -3894,7 +4081,7 @@ fn resolve_one(
          );
      }
      lap!("resolve: strip+register");
@@ -22064,7 +22119,15 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
          Ok(ds) => inner_diags.extend(ds),
          Err(e) => inner_diags.push(Diag::new("L0506", Span::default(), e, "This is a lust bug; report it.")),
      }
-@@ -4428,7 +4593,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
+@@ -4299,6 +4486,7 @@ fn resolve_one(
+         cache.file_expander = Some(std::sync::Arc::new(FileExpander {
+             resolve: cache.resolves,
+             menv,
++            prelude,
+             magic: job.magic,
+             env: input.env.clone(),
+             cargo_env: input.cargo_env.clone(),
+@@ -4428,7 +4616,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
                      j += 1;
                  }
                  if toks.get(j).map(|t| t.tok) == Some(Tok::LBracket) {
@@ -22073,7 +22136,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
                          && interner.get(s) == "macro_use"
                      {
                          pending = true;
-@@ -4455,7 +4620,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
+@@ -4455,7 +4643,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
              Tok::Extern if depth == 0 => {
                  if pending
                      && toks.get(i + 1).map(|t| t.tok) == Some(Tok::Crate)
@@ -22082,7 +22145,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
                  {
                      out.push((toks[i].span.lo, interner.get(name).to_string()));
                  }
-@@ -5284,11 +5449,20 @@ fn register_items(
+@@ -5284,11 +5472,20 @@ fn register_items(
                  {
                      tables.alloc_roots.push(module);
                  }
@@ -22103,7 +22166,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
                  if e.name == interner.intern("self") && e.rename.is_none() {
                      diags.push(Diag::new(
                          "L0001",
-@@ -6318,6 +6492,21 @@ impl Rewrite<'_> {
+@@ -6318,6 +6515,21 @@ impl Rewrite<'_> {
      /// path's own span for diagnostics; `ns` and `scopes` are the
      /// namespace and frames the checker will read the rewritten path in.
      fn apply(&mut self, segs: &mut Vec<PathSeg>, res: PathRes, span: Span, module: ModuleId, ns: Namespace, scopes: &[Frame]) {
@@ -22125,7 +22188,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
          match res {
              PathRes::Done(Target::Def(def)) => {
                  if let Some(info) = self.tables.def_info.get(&def) {
-@@ -8802,7 +8991,7 @@ mod tests {
+@@ -8802,7 +9014,7 @@ mod tests {
          let interner = Interner::default();
          let src = "fn a() { \"x\"; 1.5; }\nmacro_rules! m { () => { (\"y\", 2.5, 'c') } }\nfn b() { \"z\"; }";
          let lexed = lexer::lex(src, FileId(0), 0, &interner).unwrap();
@@ -22134,7 +22197,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
          let (lo, hi) = macro_tok_range(&lexed.tokens, at);
          let (toks, strings) = own_def_strings(&lexed.tokens[lo..hi], &lexed.strings);
          assert!(strings.len() < lexed.strings.len(), "{strings:?} vs {:?}", lexed.strings);
-@@ -8943,6 +9132,7 @@ mod tests {
+@@ -8943,6 +9155,7 @@ mod tests {
          let root = dir.join("main.rs");
          std::fs::write(&root, text).unwrap();
          let input = CrateInput {
@@ -22142,7 +22205,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              root_path: root,
              root_text: text.to_string(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9083,6 +9273,7 @@ mod tests {
+@@ -9083,6 +9296,7 @@ mod tests {
          let known = Known::new(&interner);
          let root = dir.join("main.rs");
          let input = CrateInput {
@@ -22150,7 +22213,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              root_path: root.clone(),
              root_text: std::fs::read_to_string(&root).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9116,6 +9307,7 @@ mod tests {
+@@ -9116,6 +9330,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = |dir: &std::path::Path| CrateInput {
@@ -22158,7 +22221,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9200,6 +9392,7 @@ mod tests {
+@@ -9200,6 +9415,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -22166,7 +22229,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9249,6 +9442,7 @@ mod tests {
+@@ -9249,6 +9465,7 @@ mod tests {
              let root = format!("mod m;\n#[path = \"x.rs\"]\nmod {name};\nfn main() {{ println!(\"{{}}\", {name}::v() + {name}::h!()); }}\n");
              std::fs::write(dir.join("main.rs"), &root).unwrap();
              let input = CrateInput {
@@ -22174,7 +22237,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
                  root_path: dir.join("main.rs"),
                  root_text: root,
                  env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9288,6 +9482,7 @@ mod tests {
+@@ -9288,6 +9505,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -22182,7 +22245,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9328,6 +9523,7 @@ mod tests {
+@@ -9328,6 +9546,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -22190,7 +22253,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..da7158dac24a1deb5558979cb387cd8e
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9382,6 +9578,8 @@ mod tests {
+@@ -9382,6 +9601,8 @@ mod tests {
              build_check_cfgs: Vec::new(),
              features: Vec::new(),
              deps: Vec::new(),

@@ -741,7 +741,7 @@ impl<'a> ExpandCtx<'a> {
             cargo_env: Vec::new(),
             src,
             source_file: None,
-            cfg: builtin::CfgEnv { test, debug_assertions: true, facts: Vec::new(), panic_unwind: false, core_prelude: false, explicit_std: false },
+            cfg: builtin::CfgEnv { test, debug_assertions: true, facts: Vec::new(), panic_unwind: false, core_prelude: false, explicit_std: false, explicit_alloc: false },
             module_path: Vec::new(),
             crate_name: None,
             extern_crates: Vec::new(),
@@ -1283,8 +1283,8 @@ pub struct Expander<'a> {
     /// this file binds to something other than the crate
     /// (`crate_name_facts`): paths through them refuse.
     shadowed_crates: Vec<Sym>,
-    /// This is the crate root and it has a plain `extern crate alloc;`,
-    /// so `alloc::vec!` resolves (`crate_name_facts`).
+    /// The crate root brings `alloc` into the extern prelude. For no_std
+    /// this is the resolver's cfg-selected fact, also visible in child files.
     alloc_extern: bool,
     /// Hash of files and env vars read by builtins during this run
     /// (it feeds cache keys, ARCH 6.5).
@@ -1852,6 +1852,11 @@ fn expand_macros(lexed: Lexed, ctx: &ExpandCtx, seeds: &[MacroSeed], extra: &[Ma
     st.root_file = lexed.tokens.first().map(|t| t.span.file);
     st.own_file = Some(eof.span.file);
     (st.shadowed_crates, st.alloc_extern) = crate_name_facts(&lexed.tokens, ctx, ctx.module_path.is_empty());
+    if ctx.cfg.core_prelude {
+        // The file-local shortcut cannot see the parent crate's declarations
+        // and cannot decide whether attributes disabled an extern declaration.
+        st.alloc_extern = ctx.cfg.explicit_alloc;
+    }
     // Only the seeds this file can reach (`reach_seeds`): a seed adds its strings to the
     // expander's table, so each one seeded would also be in the output.
     let lists = [&SeedReach::new(seeds, ctx.interner), &SeedReach::new(extra, ctx.interner)];

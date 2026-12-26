@@ -579,7 +579,7 @@ pub(crate) fn expand_cfg(env: &CfgEnv) -> crate::expand::builtin::CfgEnv {
         facts.push(("feature".to_string(), Some(f.clone())));
     }
     crate::expand::builtin::CfgEnv { test: env.flags.contains("test"), debug_assertions: env.flags.contains("debug_assertions"),
-        facts, panic_unwind: false, core_prelude: false, explicit_std: false }
+        facts, panic_unwind: false, core_prelude: false, explicit_std: false, explicit_alloc: false }
 }
 
 /// Evaluates every `#[cfg]`/`#[cfg_attr]` predicate and `cfg!` call in
@@ -910,6 +910,7 @@ pub struct FileExpander {
     /// `ResolveCache::resolves` of the resolve that built it.
     resolve: u64,
     menv: MacroEnv,
+    prelude: ExpansionPrelude,
     magic: Sym,
     env: CfgEnv,
     cargo_env: Vec<(String, String)>,
@@ -951,7 +952,7 @@ impl FileExpander {
             cargo_env: self.cargo_env.clone(),
             src: text,
             source_file: None,
-            cfg: expand_cfg(&self.env),
+            cfg: self.prelude.cfg(&self.env),
             module_path: module_path.clone(),
             crate_name: Some(self.crate_name.clone()),
             extern_crates: self.menv.extern_crates(interner),
@@ -1337,11 +1338,11 @@ fn hash_tokens(tokens: &[crate::lexer::Token], strings: &[String]) -> u64 {
 /// root, and the client's shown root (`file!`). The cfg environment
 /// keys the whole `ResolveCache` already.
 fn expansion_env_hash(menv: &MacroEnv, job: &CrateJob, input: &OneInput, client: &crate::expand::ClientView,
-    interner: &Interner, core_prelude: bool, explicit_std: bool) -> u64 {
+    interner: &Interner, prelude: ExpansionPrelude) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = crate::intern::FxHasher::default();
     "expansion-env-v2".hash(&mut h);
-    if core_prelude { ("core prelude", explicit_std).hash(&mut h); }
+    if prelude.core { ("core prelude", prelude).hash(&mut h); }
     crate::expand::parser_name_facts(&menv.seeds, interner).hash(&mut h);
     let mut externs: Vec<&String> = menv.dep_owned.keys().collect();
     externs.sort_unstable();
@@ -1354,10 +1355,26 @@ fn expansion_env_hash(menv: &MacroEnv, job: &CrateJob, input: &OneInput, client:
     h.finish()
 }
 
-/// Read explicit std visibility before expansion using the existing item
-/// parser and the selected Cargo cfg. A nested or disabled declaration does
-/// not put std into the crate's extern prelude.
-fn explicit_root_std(lexed: &lexer::Lexed, env: &CfgEnv, interner: &Interner, known: &Known) -> bool {
+/// Crate-wide facts shared by fresh file expansion, cache keys and body edits.
+#[derive(Clone, Copy, Default, Hash)]
+struct ExpansionPrelude {
+    core: bool,
+    std: bool,
+    alloc: bool,
+}
+
+impl ExpansionPrelude {
+    fn cfg(self, env: &CfgEnv) -> crate::expand::builtin::CfgEnv {
+        crate::expand::builtin::CfgEnv {
+            core_prelude: self.core, explicit_std: self.std, explicit_alloc: self.alloc, ..expand_cfg(env)
+        }
+    }
+}
+
+/// Use the same parsed, cfg-selected root items for both explicit externs.
+/// A nested or renamed declaration cannot make the original path visible.
+fn core_prelude_externs(lexed: &lexer::Lexed, env: &CfgEnv, interner: &Interner, known: &Known) -> ExpansionPrelude {
+    let mut prelude = ExpansionPrelude { core: true, ..Default::default() };
     use crate::lexer::Tok;
     let tokens = &lexed.tokens;
     let opening = |end: usize, open: Tok, close: Tok| {
@@ -1397,20 +1414,23 @@ fn explicit_root_std(lexed: &lexer::Lexed, env: &CfgEnv, interner: &Interner, kn
                 let Ok(parsed) = parser::parse_items(lexed, start..index + end + 1, interner, known) else { continue; };
                 let [item] = parsed.items.as_slice() else { continue; };
                 let ItemKind::ExternCrate(external) = &item.kind else { continue; };
-                if interner.get(external.name) != "std" || interner.get(external.rename.unwrap_or(external.name)) != "std" {
+                let name = interner.get(external.name);
+                if !matches!(name, "std" | "alloc") || external.rename.unwrap_or(external.name) != external.name {
                     continue;
                 }
                 let mut attrs = item.attrs.clone();
                 if cfg::expand_cfg_attr(env, &mut attrs, &parsed.strings, interner).is_ok()
                     && cfg::attrs_enabled(env, &attrs, &parsed.strings, interner).is_ok_and(|enabled| enabled)
                 {
-                    return true;
+                    prelude.std |= name == "std";
+                    prelude.alloc |= name == "alloc";
+                    if prelude.std && prelude.alloc { break; }
                 }
             }
             _ => {}
         }
     }
-    false
+    prelude
 }
 
 fn seed_hash(h: &mut crate::intern::FxHasher, s: &crate::expand::MacroSeed) {
@@ -3668,17 +3688,19 @@ fn resolve_one(
     if !diags.is_empty() {
         return Err(OneError { diags, seen: seen_of(&discs), std_asks });
     }
-    let core_prelude = (cargo_test || root_parser.is_some()) && discs[0].lexed.as_ref()
-        .is_some_and(|lexed| parser::leading_no_std(lexed, interner).is_some());
-    if core_prelude {
+    let prelude = if (cargo_test || root_parser.is_some())
+        && let Some(lexed) = discs[0].lexed.as_ref()
+        && parser::leading_no_std(lexed, interner).is_some()
+    {
         tables.core_prelude_roots.push(job.root_module);
-    }
-    let explicit_std = core_prelude && discs[0].lexed.as_ref()
-        .is_some_and(|lexed| explicit_root_std(lexed, &input.env, interner, known));
+        core_prelude_externs(lexed, &input.env, interner, known)
+    } else {
+        ExpansionPrelude::default()
+    };
     let parse_test_root = |lexed: &lexer::Lexed, interner: &Interner, known: &Known| {
         crate::driver::library::parse_root(lexed, interner, known, false)
     };
-    let root_parser = if cargo_test && core_prelude { Some(&parse_test_root as &RootParser<'_>) } else { root_parser };
+    let root_parser = if cargo_test && prelude.core { Some(&parse_test_root as &RootParser<'_>) } else { root_parser };
     lap!("resolve: discovery");
     // Unknown cfg names (L0520) are checked on the original tokens of
     // every file before expansion can strip the item that carries one, on
@@ -3726,7 +3748,7 @@ fn resolve_one(
         // reads the same (`expand::deps_stale_in`).
         let keep = !cache.one_shot && input.procedural_macros.is_none();
         let env_hash = if keep {
-            expansion_env_hash(&menv, job, input, client, interner, core_prelude, explicit_std)
+            expansion_env_hash(&menv, job, input, client, interner, prelude)
         } else { 0 };
         // Each macro source's hash and the seeds it names, and each file's reachable seeds
         // (`MacroEnv::reach`) and key, on the pool.
@@ -3787,7 +3809,7 @@ fn resolve_one(
                 cargo_env: input.cargo_env.clone(),
                 src: &text,
                 source_file: Some(discs[di].file_id),
-                cfg: crate::expand::builtin::CfgEnv { core_prelude, explicit_std, ..expand_cfg(&input.env) },
+                cfg: prelude.cfg(&input.env),
                 module_path: module_paths[di].clone(),
                 crate_name: Some(input.crate_name.clone()),
                 extern_crates: menv.extern_crates(interner),
@@ -4464,6 +4486,7 @@ fn resolve_one(
         cache.file_expander = Some(std::sync::Arc::new(FileExpander {
             resolve: cache.resolves,
             menv,
+            prelude,
             magic: job.magic,
             env: input.env.clone(),
             cargo_env: input.cargo_env.clone(),

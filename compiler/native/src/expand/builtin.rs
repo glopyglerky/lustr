@@ -196,6 +196,8 @@ pub struct CfgEnv {
     pub panic_unwind: bool,
     pub core_prelude: bool,
     pub explicit_std: bool,
+    /// The no_std root supplied an active, unrenamed extern crate alloc.
+    pub explicit_alloc: bool,
 }
 
 impl CfgEnv {
