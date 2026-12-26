@@ -10,14 +10,58 @@ compose in the same unchanged program. The full Rust source remains in
 [blueFe](https://github.com/glopyglerky/blueFe). Lustr imports justified slices
 and their required dependencies, with pinned provenance and licenses.
 
-Supported work must stay close to stock Lust speed. Complementary work must stay
-close to matching stock rustc speed. The two comparisons are assessed separately.
-The first qualified release requires full correct Rust compilation under the
-exclusive ownership contract and a measured overall speedup over stock rustc.
-Matching stock Lust remains the optimization goal; it must not hold back an
-otherwise qualified faster replacement. Every slower case remains visible.
-The [exclusive coverage contract](docs/compiler-set/exclusive-coverage-contract.md)
-is the canonical direction.
+**Full Rust without the Rust driver is still in development.** Set
+`LUSTR_DENY_RUST_DRIVER=1` and use a fresh Cargo target directory to check which
+compilations run independently. An async program that awaits a future and
+polls it still reaches the driver boundary and fails in this mode.
+
+## Numbers
+
+### Warm edits compared with Lust and native Rust
+
+On a generated Rust 2024 program with 512 called functions, Lustr took **6.41 ms
+to check** a one-literal edit and **14.12 ms to build** it at the median.
+The table shows direct compiler time in milliseconds as **median / p95**.
+Speedup is the reference compiler's total elapsed time divided by Lustr's
+total for the same requests. Above 1× means Lustr was faster.
+
+| Warm request | Lustr ms | Lust ms | Native `rustc` ms | vs Lust | vs `rustc` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Check after edit | 6.41 / 11.35 | 7.14 / 14.39 | 48.22 / 67.02 | 1.15× | 6.97× |
+| Build after edit | 14.12 / 33.40 | 14.46 / 32.04 | 145.01 / 228.15 | 1.02× | 9.04× |
+| Check unchanged | 5.63 / 11.61 | 6.64 / 13.85 | 39.80 / 59.25 | 1.14× | 6.21× |
+| Build unchanged | 10.24 / 27.00 | 11.46 / 30.44 | 120.50 / 181.01 | 1.17× | 9.90× |
+
+For edits, the paired 95% intervals against Lust were 1.05–1.24× for check
+and 0.93–1.12× for build. **Build speed was too close to call against Lust.**
+Against `rustc` the intervals were 6.51–7.41× and 8.34–9.79× respectively.
+
+Measured 26 December 2026 on a shared Linux x86-64 Intel Core Ultra 5 235T
+with [Lustr `030596a0`](https://github.com/glopyglerky/lustr/commit/030596a080fef57f95c084b048ff81a142b43cc5),
+[Lust `240e08d9`](https://github.com/t3dotgg/lust-lang/tree/240e08d91d4aed0299639f6f11fd522912b248f9)
+and incremental `rustc 1.102.0-nightly` (`5b7b37aef`). Each row has 144
+requests per compiler. Each compiler had its own warm cache. All six execution
+orders ran 24 times. The [benchmark](docs/compiler-set/evidence/retained-cargo-20261226/direct.py)
+blocked Lustr's Rust driver, enabled overflow checks, debug assertions and
+unwinding, and verified each executable's output outside the timer.
+
+### Warm Cargo edits
+
+Cargo's default development profile includes debug information and artifact
+work. Here are median command times for 24 edits per tool on the same
+generated workload. Lust has no equivalent measurement in this run.
+
+| Command | Lustr | Cargo with native `rustc` | vs `rustc` by total time |
+| --- | ---: | ---: | ---: |
+| `cargo check` | 22.45 ms | 79.36 ms | 3.08× |
+| `cargo build` | 145.14 ms | 179.06 ms | 1.21× |
+
+These results cover one integer workload. A separate multi-file Cargo
+application still built more slowly with Lustr. Cold builds, dependencies,
+full-language performance and overall speedup remain open.
+See the [results and raw data](docs/compiler-set/retained-cargo-20261226.md),
+[package and statistics](docs/compiler-set/evidence/retained-cargo-20261226/optimized-030596a0.json)
+and [qualification criteria](docs/compiler-set/exclusive-coverage-contract.md).
 
 ## Current status
 
