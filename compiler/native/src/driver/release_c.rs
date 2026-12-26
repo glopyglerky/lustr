@@ -97,8 +97,8 @@ pub fn elf_target(triple: &str) -> bool {
     !["apple", "darwin", "windows", "wasm", "uefi"].iter().any(|os| t.contains(os))
 }
 
-pub fn groups(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &[u32]) -> Vec<(String, Vec<usize>)> {
-    group_fns(out, names, file, line, unit_bytes(), unit_cap())
+pub fn groups(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &[u32], dev_debug: bool) -> Vec<(String, Vec<usize>)> {
+    group_fns(out, names, file, line, unit_bytes(), unit_cap(dev_debug))
 }
 
 /// `groups` for a unit target and cap (`unit_bytes`, `unit_cap`) of `target` and `cap` bytes.
@@ -158,8 +158,16 @@ pub fn statics_bytes() -> usize {
 /// The cuts at odds bytes / target leave a long tail of large units (tsgo: units of 1.3-1.9 MB of
 /// C at 3-4 s under load, the slowest compile of many small merges); 256 KB beat 512 and 128 KB
 /// on its replay.
-pub fn unit_cap() -> usize {
-    std::env::var("LUST_RELEASE_UNIT_CAP_KB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(256) * 1024
+/// Unoptimized Cargo executables with Rust debuginfo benefit from a
+/// smaller upper bound on the LLVM work repeated for one body edit.
+/// Keep the existing content-defined cuts and respect explicit caps.
+fn unit_cap(dev_debug: bool) -> usize {
+    let specified = std::env::var("LUST_RELEASE_UNIT_CAP_KB").ok().and_then(|v| v.parse().ok());
+    cap_bytes(dev_debug, specified)
+}
+
+fn cap_bytes(dev_debug: bool, specified: Option<usize>) -> usize {
+    specified.unwrap_or(if dev_debug { 32 } else { 256 }).saturating_mul(1024)
 }
 
 /// A unit `g` over `cap` bytes of fn code, cut after each fn whose cut test meets `odds` (the
@@ -224,6 +232,19 @@ mod tests {
     /// a 128 KB target, without a cap (`a_unit_over_the_cap_splits_where_its_fns_say` has one).
     fn unit_ids(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &[u32]) -> Vec<Vec<String>> {
         group_fns(out, names, file, line, 128 * 1024, 0).into_iter().map(|(_, g)| g.into_iter().map(|s| names.fns[s].clone().unwrap()).collect()).collect()
+    }
+
+    #[test]
+    fn debug_unit_cap_keeps_explicit_overrides_and_small_edits_local() {
+        assert_eq!(cap_bytes(false, None), 256 * 1024);
+        assert_eq!(cap_bytes(true, Some(0)), 0);
+        assert_eq!(cap_bytes(true, Some(64)), 64 * 1024);
+        let (out, names, file, lines) = program(2048, 2048);
+        let groups = group_fns(&out, &names, &file, &lines, 128 * 1024, cap_bytes(true, None));
+        let mut slots: Vec<_> = groups.iter().flat_map(|(_, slots)| slots.iter().copied()).collect();
+        slots.sort_unstable();
+        assert_eq!(slots, (0..out.len()).collect::<Vec<_>>());
+        assert!(groups.iter().all(|(_, slots)| slots.len() <= 16));
     }
 
     /// A fn's unit follows from its own identity, size and source order: inserting a fn

@@ -11058,7 +11058,7 @@ index da28835400f894866adb85f436e2cbdf109797d7..c2a8d6a10a776fba1df984670ff8b994
          assert_eq!((back.stdout.as_str(), back.stderr.as_str(), back.code), (r.stdout.as_str(), r.stderr.as_str(), 1));
          assert!(decode_response(b"short").is_none());
 diff --git a/src/driver/compile.rs b/src/driver/compile.rs
-index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a225ab8cd1 100644
+index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..61af6099787d72748360d22602dfbc2130d7f2c5 100644
 --- a/src/driver/compile.rs
 +++ b/src/driver/compile.rs
 @@ -30,7 +30,7 @@ use crate::check::collect::{self, LocalDefId};
@@ -12783,8 +12783,14 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
      let dir = caches.obj_dir.clone();
      let base_obj = |u: usize| dir.join(format!("u{u}.o"));
      let overlay_obj = |u: usize| dir.join(format!("o{u}.o"));
-@@ -4842,9 +5802,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
-         super::release_c::groups(&caches.out, names, &file, &line)
+@@ -4839,12 +5799,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+                 *l = line_base_of(front, i);
+             }
+         }
+-        super::release_c::groups(&caches.out, names, &file, &line)
++        let dev_debug = rust_debug && cargo_codegen.is_none() && cargo_test.is_none()
++            && req.session.library.as_ref().is_some_and(|key| key.is_executable());
++        super::release_c::groups(&caches.out, names, &file, &line, dev_debug)
      };
      let gen_unit = |u: usize, overlay: bool| match u {
 -        0 => cgen::main_unit(main_slot, &registered, cgen::unwind_init(&program, |f| front.fn_slot[f.0 as usize])),
@@ -12795,7 +12801,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
          3 => cgen::table_unit(caches.table_cap, &fn_units),
          LOC_UNIT => cgen::loc_unit(&files, &slot_lines),
          g => {
-@@ -4853,7 +5813,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4853,7 +5815,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      };
      // Release C: whether fn bodies are LLVM IR (cgen/ll.rs), and B1's switches.
@@ -12804,7 +12810,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
      // B1 (`cgen::record`): each C fn unit records the pieces it is made of and what it
      // read, and the next build sets the record against its program
      // (`Caches::unit_records`). A session that keeps its caches (a daemon, a front
-@@ -5007,7 +5967,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5007,7 +5969,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              let assemble = |u: usize, inl: &[Vec<usize>], c_refs: Option<&cgen::ll::CRefs>, copy_hot: Option<&cgen::CopyHot>| {
                  let t = Instant::now();
                  let (c, helpers) = cgen::in_layout_phase(asm_tag, || cgen::names::with(rn, || match u {
@@ -12813,7 +12819,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
                      1 => match super::release_c::statics_bytes() {
                          0 => (adapt(cgen::names::statics_unit(&program, &caches.glue), &Default::default()), String::new()),
                          target => {
-@@ -5023,7 +5983,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5023,7 +5985,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                              (adapt(index, &Default::default()), String::new())
                          }
                      },
@@ -12822,7 +12828,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
                      3 => {
                          let rg = rg_cell.get().expect("the fn units are cut before unit 3");
                          (super::release_c::table_unit(&rg.iter().filter(|(_, s)| s.contains(&(main_slot as usize))).map(|(r, _)| r.clone()).collect::<Vec<_>>()), String::new())
-@@ -5291,7 +6251,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5291,7 +6253,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                          if k < n_early {
                              Ok(assemble(first[k], &[], None, None))
                          } else {
@@ -12833,7 +12839,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
                          }
                      })
                      .into_iter()
-@@ -5617,7 +6579,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5617,7 +6581,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      };
      let rgroups = rg_cell.into_inner();
      // The LLVM backend (cgen/ll.rs) wrote `.ll` companions: only cc.rs builds them.
@@ -12842,7 +12848,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
      // The units the link takes after 1..4: release C has its own fn units, glue shards and
      // statics parts.
      let link_fn_units: Vec<usize> = match &rgroups {
-@@ -5656,7 +6618,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5656,7 +6620,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              return Response { code: 0, ..Default::default() };
          }
      }
@@ -12851,7 +12857,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
          return Response {
              stderr: "error: LUST_RELEASE_BACKEND=llvm builds through the release driver (`lust build --release --target <triple>`) or with --emit-c\n".into(),
              code: 2,
-@@ -5671,7 +6633,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5671,7 +6635,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // frozen, so a clean unit's C is the same as last time and its object
      // comes from the cache. Overlays do not exist here: every build emits
      // the base form of each unit.
@@ -12860,7 +12866,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
          // The release driver returns before the visits line at the end: its log line is here
          // (front-check's path coverage).
          front.last_visits.clear();
-@@ -5688,7 +6650,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5688,7 +6652,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
              }
          }
@@ -12872,7 +12878,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
              // Release C (`LUST_RELEASE_C=1`) already holds the content-addressed units.
              let mut all: Vec<(String, String)> = if rgroups.is_some() {
                  // An LLVM companion keeps its `.ll` name (cc.rs pairs it with its C unit). The
-@@ -5749,8 +6714,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5749,8 +6716,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          {
              let _ = writeln!(resp.stderr, "b1: {l}");
          }
@@ -12886,7 +12892,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
              // A build that leaks at exit leaks the unit texts too (they moved out of `units`).
              if leak_at_exit {
                  std::mem::forget(all);
-@@ -5807,6 +6776,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5807,6 +6778,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // this check keeps that a pin, not a hope.
      if let Some(run_args) = &req.run_args
          && !caches.persistent
@@ -12894,7 +12900,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
          && fresh_base
          && groups.len() == 1
          && !req.debug
-@@ -5837,7 +6807,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5837,7 +6809,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      }
      // Disk unit objects key on each unit's full C text (see cache.rs):
@@ -12903,7 +12909,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
      // compiler, so a hit can never serve an object whose C differs. The
      // C is already built here for every unit in `todo`, so the key costs
      // one hash per unit.
-@@ -5847,7 +6817,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5847,7 +6819,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
      let keys: Vec<Option<String>> = match &disk_cache {
@@ -12912,7 +12918,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
          None => vec![None; units.len()],
      };
      // The units move into the miss list, and their C is freed before the
-@@ -5866,7 +6836,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5866,7 +6838,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              miss_keys.push(key);
          }
      }
@@ -12921,7 +12927,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
          caches.objects = None;
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
-@@ -5883,10 +6853,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5883,10 +6855,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      caches.objects = Some(req.debug);
      t.lap("tcc compile");
      let all_base: Vec<PathBuf> = [1, 2, 3, LOC_UNIT].into_iter().chain(link_fn_units.iter().copied()).map(base_obj).collect();
@@ -12942,7 +12948,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
      } else {
          // The base library lives in a persistent dir under a content name
          // (see `resolve_base_dir`): the executable loads it by absolute
-@@ -5901,18 +6879,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5901,18 +6881,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
          let base = if rebuild_base {
              caches.base_gen += 1;
@@ -12983,7 +12989,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
                      install_base(&tmp, &base_dir.join(&soname))?;
                      if !caches.base_files.contains(&soname) {
                          caches.base_files.push_back(soname);
-@@ -5922,24 +6913,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5922,24 +6915,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              if built.is_err() {
                  let _ = std::fs::remove_file(&tmp);
              }
@@ -13015,7 +13021,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
              built
          } else {
              Ok(())
-@@ -5958,8 +6950,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5958,8 +6952,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // a small grace count while no known output file still references them. A binary the user
      // kept keeps its base; one that was overwritten or deleted does not. A running program
      // keeps its mapped copy after unlink.
@@ -13026,7 +13032,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
          if let Some(base_dir) = caches.base_dir.clone() {
              record_base_user(&base_dir, &soname, &req.out);
          }
-@@ -6034,7 +7026,7 @@ mod tests {
+@@ -6034,7 +7028,7 @@ mod tests {
      /// is installed, and a workspace file relative to the workspace root.
      #[test]
      fn location_paths_do_not_hold_the_install_path() {
@@ -13035,7 +13041,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
          let at = |lust: &str, p: &str| location_path(&format!("{lust}{p}"), &Path::new(lust).join("library"), Some(Path::new("/ws")), &client);
          for lust in ["/opt/lust", "/home/u/tools/lust-0.2"] {
              assert_eq!(at(lust, "/library/deps/bumpalo/src/lib.rs"), "library/deps/bumpalo/src/lib.rs");
-@@ -6058,6 +7050,66 @@ mod tests {
+@@ -6058,6 +7052,66 @@ mod tests {
          panic!("{}: still busy", bin.display())
      }
  
@@ -13102,7 +13108,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..532e6fd7c171e373c2b6d86c3423a1a2
      /// The base sweep never deletes a live owner's base (it may be a live
      /// session's current base, found by fuzz seed 7 multi when a guard
      /// session's first-build sweep deleted the warm session's base), but
-@@ -6417,10 +7469,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
+@@ -6417,10 +7471,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
              max_errors: 20,
              run_args: None,
              harness: false, cc: false,
@@ -14597,6 +14603,60 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
      /// A body edit of a blanket impl method whose body coerces a type
      /// parameter to `dyn` checks the template again on the kept program
      /// as collect does (before mono, so no concrete vtable is asked for).
+diff --git a/src/driver/release_c.rs b/src/driver/release_c.rs
+index dd5aadb30e566c3134039d422b0fa0a434e9fa2e..37c5ef904b7704947a20b4dac28a9a38ffa6267f 100644
+--- a/src/driver/release_c.rs
++++ b/src/driver/release_c.rs
+@@ -97,8 +97,8 @@ pub fn elf_target(triple: &str) -> bool {
+     !["apple", "darwin", "windows", "wasm", "uefi"].iter().any(|os| t.contains(os))
+ }
+ 
+-pub fn groups(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &[u32]) -> Vec<(String, Vec<usize>)> {
+-    group_fns(out, names, file, line, unit_bytes(), unit_cap())
++pub fn groups(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &[u32], dev_debug: bool) -> Vec<(String, Vec<usize>)> {
++    group_fns(out, names, file, line, unit_bytes(), unit_cap(dev_debug))
+ }
+ 
+ /// `groups` for a unit target and cap (`unit_bytes`, `unit_cap`) of `target` and `cap` bytes.
+@@ -158,8 +158,16 @@ pub fn statics_bytes() -> usize {
+ /// The cuts at odds bytes / target leave a long tail of large units (tsgo: units of 1.3-1.9 MB of
+ /// C at 3-4 s under load, the slowest compile of many small merges); 256 KB beat 512 and 128 KB
+ /// on its replay.
+-pub fn unit_cap() -> usize {
+-    std::env::var("LUST_RELEASE_UNIT_CAP_KB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(256) * 1024
++/// Unoptimized Cargo executables with Rust debuginfo benefit from a
++/// smaller upper bound on the LLVM work repeated for one body edit.
++/// Keep the existing content-defined cuts and respect explicit caps.
++fn unit_cap(dev_debug: bool) -> usize {
++    let specified = std::env::var("LUST_RELEASE_UNIT_CAP_KB").ok().and_then(|v| v.parse().ok());
++    cap_bytes(dev_debug, specified)
++}
++
++fn cap_bytes(dev_debug: bool, specified: Option<usize>) -> usize {
++    specified.unwrap_or(if dev_debug { 32 } else { 256 }).saturating_mul(1024)
+ }
+ 
+ /// A unit `g` over `cap` bytes of fn code, cut after each fn whose cut test meets `odds` (the
+@@ -226,6 +234,19 @@ mod tests {
+         group_fns(out, names, file, line, 128 * 1024, 0).into_iter().map(|(_, g)| g.into_iter().map(|s| names.fns[s].clone().unwrap()).collect()).collect()
+     }
+ 
++    #[test]
++    fn debug_unit_cap_keeps_explicit_overrides_and_small_edits_local() {
++        assert_eq!(cap_bytes(false, None), 256 * 1024);
++        assert_eq!(cap_bytes(true, Some(0)), 0);
++        assert_eq!(cap_bytes(true, Some(64)), 64 * 1024);
++        let (out, names, file, lines) = program(2048, 2048);
++        let groups = group_fns(&out, &names, &file, &lines, 128 * 1024, cap_bytes(true, None));
++        let mut slots: Vec<_> = groups.iter().flat_map(|(_, slots)| slots.iter().copied()).collect();
++        slots.sort_unstable();
++        assert_eq!(slots, (0..out.len()).collect::<Vec<_>>());
++        assert!(groups.iter().all(|(_, slots)| slots.len() <= 16));
++    }
++
+     /// A fn's unit follows from its own identity, size and source order: inserting a fn
+     /// (here 12x the others' size) in the middle of a file changes only the unit it joins,
+     /// and every other unit keeps its fns (and so its registration name).
 diff --git a/src/driver/session.rs b/src/driver/session.rs
 index 8eabf97640455036f5f7c895cd034b98f4c5b9d3..02bbca06f2f6264ebef6067a3f01e4c0397c04ab 100644
 --- a/src/driver/session.rs

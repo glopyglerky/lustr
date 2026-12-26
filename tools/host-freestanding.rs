@@ -623,7 +623,8 @@ impl CodegenBackend for Backend {
                 global_asm_object: None, dwarf_object: None, bytecode: None, assembly: None, llvm_ir: None,
             });
         }
-        crate::observe_work("link", "cargo-unit", 0);
+        let event = if sess.opts.output_types.contains_key(&OutputType::Exe) { "link" } else { "metadata" };
+        crate::observe_work(event, "cargo-unit", 0);
         self.original.link(sess, modules, info, metadata, outputs);
         if let Some(pending) = pending {
             let _ = self.pending_link.set(pending);
