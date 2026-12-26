@@ -7,8 +7,10 @@ out=root/("subset-"+sys.argv[1])
 out.mkdir()
 executables={"lust":pristine/"bin/lust","lustr":root/"pkg/toolchain/bin/lustr","rust":sdk/"bin/rustc"}
 orders=list(itertools.permutations(executables))
-if int(sys.argv[2])!=60: raise ValueError('use ten complete permutation cycles')
-# Ten paired blocks, each containing all six compiler orders. Each operation has
+rounds=int(sys.argv[2])
+if rounds < 60 or rounds%len(orders): raise ValueError('use at least ten complete permutation cycles')
+cycles=rounds//len(orders)
+# Paired blocks, each containing all six compiler orders. Each operation has
 # independent cache, compiler session and artifacts. Resample complete blocks.
 import random, statistics
 def digest(path):
@@ -24,20 +26,20 @@ def summary():
     for op,phase in itertools.product(("check","build"),("body","noop")):
         rng=random.Random(20261226)
         rows=[r for r in samples if r["operation"]==op and r["phase"]==phase]
-        assert len(rows)==180
+        assert len(rows)==rounds*len(executables)
         by_name={name:[r["elapsed_ns"]/1e6 for r in rows if r["engine"]==name] for name in executables}
-        for i in range(60):
+        for i in range(rounds):
             triple=[r for r in rows if r["pair"]==i]
             assert {r["engine"] for r in triple}==set(executables) and len({(r["value"],r["source_sha256"]) for r in triple})==1
-        stats={name:dict(median=statistics.median(vals),mean=statistics.mean(vals),p95=sorted(vals)[56],maximum=max(vals)) for name,vals in by_name.items()}
-        blocks={name:[sum(vals[i:i+6]) for i in range(0,60,6)] for name,vals in by_name.items()}
-        draws=[[rng.randrange(10) for _ in range(10)] for _ in range(20000)]
+        stats={name:dict(median=statistics.median(vals),mean=statistics.mean(vals),p95=sorted(vals)[(95*rounds-1)//100],maximum=max(vals)) for name,vals in by_name.items()}
+        blocks={name:[sum(vals[i:i+6]) for i in range(0,rounds,6)] for name,vals in by_name.items()}
+        draws=[[rng.randrange(cycles) for _ in range(cycles)] for _ in range(20000)]
         def limits(values):
             ordered=sorted(values)
             return [ordered[499],ordered[19499]]
         for ref in ("lust","rust"):
             totals=[(sum(blocks[ref][i] for i in draw), sum(blocks["lustr"][i] for i in draw)) for draw in draws]
-            stats[ref].update(reference_over_lustr=sum(blocks[ref])/sum(blocks["lustr"]),ratio95=limits([x/y for x,y in totals]),added_ms95=limits([(y-x)/60 for x,y in totals]))
+            stats[ref].update(reference_over_lustr=sum(blocks[ref])/sum(blocks["lustr"]),ratio95=limits([x/y for x,y in totals]),added_ms95=limits([(y-x)/rounds for x,y in totals]))
         estimates[op+"-"+phase]=stats
     (out/"summary.json").write_text(json.dumps(estimates,indent=2,sort_keys=True)+chr(10))
 def src(n):
@@ -78,7 +80,7 @@ for op in ('check','build'):
     dirs={name:out/op/name for name in executables}
     for path in dirs.values(): path.mkdir(parents=True)
     for name in orders[0]: invoke(name,op,'first',-1,1317)
-    for i in range(int(sys.argv[2])):
+    for i in range(rounds):
         for name in orders[i%6]:invoke(name,op,'noop',i,1317+i)
         for name in orders[i%6]:invoke(name,op,'body',i,1318+i)
     for step,n in [('invalid','true'),('repair',1407)]:

@@ -258,3 +258,53 @@ and all 69 installed tests. Those totals include compatibility paths. Both the
 installed package and the later scratch compiler passed the same private binary
 replay against the SDK, including invalid edits and executable preservation.
 The four library cases and general Rust coverage remain separate gates.
+
+## Optimized measurements at 1393a578 and implementation identity work at f528220a
+
+The clean optimized compiler at `1393a578` passed all 36 native Cargo operations.
+The cold 2,048-helper build finished in 2.041 seconds on this run, inside the
+original 120 second limit. It also passed the unchanged multi-file command
+replay and its debug verifier. The strict async build still asked for the full
+driver. The development package at `defe65bc` passed 106 ordinary and 70
+installed tests. All four changed project libraries still entered the driver.
+
+The [optimized results](evidence/retained-cargo-20261226/optimized-1393a578.json)
+include hashes of the uncompressed [Cargo records](evidence/retained-cargo-20261226/commands-1393a578.jsonl.gz)
+and [direct commands](evidence/retained-cargo-20261226/direct-1393a578.jsonl.gz).
+Run [compare-debug.py](evidence/retained-cargo-20261226/compare-debug.py) from
+an empty short directory with arguments `512 18`. Set `BEFORE` and `AFTER`
+to the optimized toolchain roots at `fdb254f1` and `1393a578` and `SDK` to the
+pinned SDK. The direct runner above accepts a multiple of six edits, at least 60.
+Its original 60-edit summary reproduced byte for byte after generalization.
+
+| Cargo body edit | Prior Lustr ms | Lustr ms | SDK ms |
+| --- | ---: | ---: | ---: |
+| Check | 45.19 | 52.03 | 229.40 |
+| Build | 558.52 | 419.36 | 636.52 |
+
+These are medians of 18 edits per tool per operation on a shared Linux host.
+The faster build coincided with a slower median check than the previous Lustr.
+Lustr won 11 of 18 paired builds against the SDK. Separate direct commands
+used 60 edits per operation with the artifact settings described above.
+
+| Direct body edit | Lust ms | Lustr ms | rustc ms | Lust / Lustr 95% | rustc / Lustr 95% |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Check | 14.00 | 18.07 | 90.23 | 0.492–1.538 | 3.037–6.455 |
+| Build | 28.78 | 28.86 | 343.34 | 0.829–1.195 | 8.259–12.100 |
+
+Both lower Lust bounds miss the 0.9091 requirement. This single workload
+does not establish release performance or overall Rust coverage.
+
+The [pool trace](evidence/retained-cargo-20261226/pool-1393a578.json)
+counts entries into `pool::run` in the optimized retained server. Each
+element is the number of extra workers requested for a phase. It does not
+measure how many workers actually ran. Each body edit of the 512-function
+chain requested four phases in `def::impl_ids` despite the absence of any
+impl blocks. Each phase asked for thirteen workers on this host.
+
+At `f528220a` the checker schedules identity computation over actual impls,
+indexes the resulting paths by the original item positions, and computes
+the separate constant pass's paths only when an impl constant needs them.
+Ordinals still follow source order. The sparse identity test covers no impls,
+one impl, repeated headers, and moving a block across 512 free functions.
+Changing the scheduling leaves the general solver and async integration open.
