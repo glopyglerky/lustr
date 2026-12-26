@@ -349,3 +349,66 @@ disabled and renamed externs, shadowing and repairs. The successful cases ran
 the test function. Native requests had the driver disabled. All 436 native
 tests passed. This covers a construct encountered in an OS project. The whole
 project still requires integration for its lint request and library semantics.
+
+## Helper bitcode reuse and repeat measurements at 030596a0
+
+An edit in a multi-file Cargo debug binary changed one line of LLVM IR.
+The C translation unit containing the helper definitions and ABI adapters
+remained byte-identical. Compiling it again produced the same bitcode.
+
+The ordinary Cargo debug backend now caches that intermediate result
+independently of the Rust IR. It keys the fully assembled C, compiler identity,
+target, flags, path and source date epoch. It uses the existing cache and
+eviction policy. Other build modes keep their prior compilation path. The
+final object key and the digest of the bitcode linked into the IR still depend
+on the actual inputs. Before compiling new bitcode, the worker unlinks any
+previous cache hard link. The native regression changes IR, C, input path,
+and flags. It also checks a cache-disabled edit, malformed C and repair.
+
+On three observed warm body edits, the compiler went from one C-to-bitcode
+invocation per edit to zero. All three still compiled their LLVM IR, ran
+the link driver and linked the executable. The paired private binary replay
+improved its build median but remained slower than the pinned SDK. This
+is an open P9 gap. No project source or local path is included here.
+
+### Matched measurements
+
+Both optimized builds used the pinned SDK and pristine Lust at `240e08d9`.
+Run the direct diagnostic with 144 edits per operation and the Cargo
+diagnostic with `512 24`. The comparison orders rotate across all six
+permutations. The direct resampling uses 20,000 draws of 24 complete
+six-order blocks. Each compiler had separate caches and targets. Every
+successful build ran against the output oracle. The Lustr driver-denial
+control was enabled. These are medians on a shared Linux x86-64 host.
+Compare tools within a run. Host load differed across runs.
+
+| Direct edit | Lustr revision | Lustr ms | Lust ms | rustc ms | Lust / Lustr 95% | rustc / Lustr 95% |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Check | 16b5a92f | 5.149 | 5.249 | 38.218 | 0.981–1.057 | 6.886–7.462 |
+| Build | 16b5a92f | 10.971 | 10.956 | 115.408 | 0.982–1.127 | 9.946–11.219 |
+| Check | 030596a0 | 6.406 | 7.137 | 48.225 | 1.051–1.243 | 6.515–7.405 |
+| Build | 030596a0 | 14.117 | 14.464 | 145.005 | 0.932–1.121 | 8.345–9.793 |
+
+Both paired lower Lust bounds exceeded 0.9091 on the final 512-helper
+workload. Both lower Rust bounds exceeded one. The build interval still
+includes equal speed with Lust. These numerical results apply only to
+these operations, profiles and inputs. The full qualification campaign
+and the independent mixed compiler remain open.
+
+| Cargo edit | Lustr revision | Lustr ms | Earlier Lustr fdb254f1 ms | SDK ms |
+| --- | --- | ---: | ---: | ---: |
+| Check | 16b5a92f | 12.559 | 12.511 | 44.209 |
+| Build | 16b5a92f | 86.218 | 130.942 | 121.472 |
+| Check | 030596a0 | 22.449 | 23.817 | 79.361 |
+| Build | 030596a0 | 145.144 | 213.983 | 179.056 |
+
+* At `16b5a92f`, the [summary and package receipt](evidence/retained-cargo-20261226/optimized-16b5a92f.json)
+  bind the uncompressed [direct observations](evidence/retained-cargo-20261226/direct-16b5a92f.jsonl.gz)
+  and [Cargo observations](evidence/retained-cargo-20261226/commands-16b5a92f.jsonl.gz).
+* At `030596a0`, the [summary and package receipt](evidence/retained-cargo-20261226/optimized-030596a0.json)
+  bind the uncompressed [direct observations](evidence/retained-cargo-20261226/direct-030596a0.jsonl.gz)
+  and [Cargo observations](evidence/retained-cargo-20261226/commands-030596a0.jsonl.gz).
+
+The final native suite passed 437 tests. The public and installed suites
+passed 106 and 71 tests respectively. The paired async request still
+attempted to enter the complete Rust driver, which the strict test blocked.

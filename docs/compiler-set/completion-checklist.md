@@ -27,7 +27,7 @@ orders the work below without introducing another register.
 
 The [December 26 implementation record](retained-cargo-20261226.md) updates the
 historical baseline below. The integration branch starts at `3a8d2c63`.
-The current compiler candidate is `16b5a92f`. The local reference family and
+The current compiler candidate is `030596a0`. The local reference family and
 shared bool and char projections extend P1/P2. P3/P9 reuse dominating debug
 declarations, omit unreferenced C adapters on closed debug groups and avoid
 a discovery process for plain host cfg. The 2,048-call stress build passed
@@ -37,8 +37,12 @@ timing intervals against Lust missed the lower bound. P9 at `f528220a` removes
 empty impl identity phases from retained edits and preserves item ordinals.
 The paired trace confirmed the four empty phases disappeared. The updated
 P4 no_std test resolves qualified alloc macros in child files and checks
-retained visibility across root edits. Measure the latest optimized package
-separately and preserve the earlier results and one-function work checks.
+retained visibility across root edits.
+P9 reuses unchanged helper bitcode on Cargo debug edits. The two latest
+optimized 512-helper comparisons cleared the numerical 10% bounds against
+Lust and beat the pinned SDK. A real multi-file debug build still lost to
+the SDK on median elapsed time. Profile its remaining IR and link costs
+while retaining the stronger paired checks. Overall speed remains open.
 
 P0 repaired dependency resolution, archive validation and the stale
 transitive dependency hash. P1/P2/P7 have installed controls for checked associated
