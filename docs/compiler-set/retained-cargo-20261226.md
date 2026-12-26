@@ -250,3 +250,11 @@ The general solver adapter, async lowering and independent mixed project
 compilation remain open. The driver-denied blueFe async case at `eb6ee1e9`
 exited 101. The projection case passed. Earlier compatibility measurements
 remain separate from independent coverage.
+
+The native suite at `1393a578` passed all 435 tests. Six targeted contract
+tests passed on the development compiler, including the local reference family.
+The preceding installed development package at `898555b4` passed 106 public tests
+and all 69 installed tests. Those totals include compatibility paths. Both the
+installed package and the later scratch compiler passed the same private binary
+replay against the SDK, including invalid edits and executable preservation.
+The four library cases and general Rust coverage remain separate gates.

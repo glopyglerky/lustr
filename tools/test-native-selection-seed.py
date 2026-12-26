@@ -51,10 +51,13 @@ def main():
         for tool in ['cargo', 'lustr', 'rustc']:
             (package / 'bin' / tool).symlink_to(source / tool)
         for path in (source.parent / 'lib').iterdir():
-            if path.name == 'lustr-selection-tools.txt':
-                # Keep the exact receipt in the evidence root; the input
-                # package and actual library/tool symlinks stay unchanged.
-                shutil.copy2(path, package / 'lib' / path.name)
+            if path.name in ('lustr-selection-tools.txt', 'lustr-build.json'):
+                # The evidence collector must never follow a receipt symlink.
+                require(not path.is_symlink() and path.is_file(), 'source receipt is a regular file')
+                copied = package / 'lib' / path.name
+                shutil.copy2(path, copied)
+                require(not copied.is_symlink() and copied.read_bytes() == path.read_bytes(),
+                        f'projection owns a byte-identical {path.name}')
             elif path.name != 'lustr-selection-verified':
                 (package / 'lib' / path.name).symlink_to(path, target_is_directory=path.is_dir())
         return package
@@ -154,6 +157,10 @@ def main():
         require(not moved_receipt.is_symlink() and moved_receipt.is_file()
                 and moved_receipt.read_bytes() == original_receipt,
                 'relocation preserves an owned byte-identical regular tool receipt')
+        if (package / 'lib/lustr-build.json').is_file():
+            build = moved / 'lib/lustr-build.json'
+            require(not build.is_symlink() and build.read_bytes() == (source.parent / 'lib/lustr-build.json').read_bytes(),
+                    'relocated build receipt is a regular copy of the installed receipt')
         pair('relocated-seed', 'relocated', selected=moved, event='miss')
         relocated = list((root / 'caches/relocated/cargo-selection-v1').glob('tools-*.json'))
         require(len(relocated) == 1 and relocated[0].read_bytes() != original, 'relocation obtains a different live-identity certificate')

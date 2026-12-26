@@ -247,8 +247,8 @@ def main():
         warm("admitted-manifest-restored")
 
         # A separate package projection permits tool replacement without touching
-        # the caller's actual toolchain. Copy the receipt so its original bytes
-        # remain evidence inside this output; libraries stay identical symlinks.
+        # the caller's actual toolchain. Keep both receipt files in the
+        # evidence directory. Library binaries can stay symlinked.
         projection = root / "package"
         projection_bin = projection / "bin"
         projection_bin.mkdir(parents=True)
@@ -257,8 +257,12 @@ def main():
         source_receipt = package_bin.parent / "lib/lustr-selection-tools.txt"
         receipt_bytes = source_receipt.read_bytes()
         for original in (package_bin.parent / "lib").iterdir():
-            if original.name == "lustr-selection-tools.txt":
-                shutil.copy2(original, projection_lib / original.name)
+            if original.name in ("lustr-selection-tools.txt", "lustr-build.json"):
+                require(not original.is_symlink() and original.is_file(), "source receipt is a regular file")
+                copied = projection_lib / original.name
+                shutil.copy2(original, copied)
+                require(not copied.is_symlink() and copied.read_bytes() == original.read_bytes(),
+                        f"projection owns a byte-identical {original.name}")
             elif original.name != "lustr-selection-verified":
                 (projection_lib / original.name).symlink_to(original, target_is_directory=original.is_dir())
         projected_receipt = projection_lib / "lustr-selection-tools.txt"
