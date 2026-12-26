@@ -5274,10 +5274,10 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..a18a04784f8e89769a950bbaa9fe19c6
      // as release C's static copies are, so a training build counts each unit's copy in its
 diff --git a/src/cgen/ll_debug.rs b/src/cgen/ll_debug.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f24109d7745cf68188ccf798c9270d17aa4cf56d
+index 0000000000000000000000000000000000000000..df5a060658af1299c67232510b375a9833f49dee
 --- /dev/null
 +++ b/src/cgen/ll_debug.rs
-@@ -0,0 +1,715 @@
+@@ -0,0 +1,737 @@
 +// Rust source debug records for the LLVM emitter. The native checker and
 +// lowerer supply bindings and types; LLVM resolves instruction and frame
 +// locations to the addresses in the emitted object.
@@ -5449,6 +5449,28 @@ index 0000000000000000000000000000000000000000..f24109d7745cf68188ccf798c9270d17
 +                }
 +                let name = function.p.display_path(definition.name);
 +                let fields = variant_fields(function, &definition.variants[0]);
++                return self.aggregate(function, ty, name, &fields, debug_layout(function, ty)?);
++            }
++            // Tuple-backed iterators have the exact storage order recorded
++            // in IterKind::fields. Preserve the Rust adapter name while
++            // describing its native fields. Other iterators (VecIntoIter,
++            // hash cursors, drains) have dedicated runtime representations.
++            TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::Tuple(_))
++                && let Some((kind, args)) = crate::ty::iter::iter_parts(&function.body.tys, ty) => {
++                use crate::ty::iter::Field;
++                let name = ty_name(function.p, &function.body.tys, ty);
++                let mut fields = Vec::new();
++                for (index, field) in kind.fields().iter().enumerate() {
++                    // The lowered body is frozen. Use only the actual type
++                    // arguments and canonical scalar types available here.
++                    let field_ty = match *field {
++                        Field::Arg(i) => *args.get(i as usize).ok_or("missing native iterator type argument")?,
++                        Field::Usize => USIZE,
++                        Field::Bool => crate::ty::BOOL,
++                        _ => return Err(format!("Rust iterator debug field {index} of {name} is not represented")),
++                    };
++                    fields.push((format!("__{index}"), field_ty));
++                }
 +                return self.aggregate(function, ty, name, &fields, debug_layout(function, ty)?);
 +            }
 +            TyKind::Tuple(elements) => {

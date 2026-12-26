@@ -693,6 +693,36 @@ fn native_file_tests_preserve_single_execution() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, Clang and ELF tools"]
+fn native_debug_records_iterator_storage_after_cargo_edits() {
+    let f = Fixture::new("debug-iter");
+    f.source("Cargo.toml", "[package]\nname = \"debug-iter\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    let source = r#"
+fn main() {
+    let mut arguments = std::env::args_os().skip(1);
+    let mut values = (4u32..=8).skip(1).take(2);
+    if arguments.next().is_some() {
+        println!("{}", values.next().unwrap());
+    }
+}
+"#;
+    for (name, text, expected) in [
+        ("initial", source.to_string(), "5\n"),
+        ("changed", source.replace("4u32", "6u32"), "7\n"),
+    ] {
+        f.source("src/main.rs", &text);
+        let ran = f.succeeds(name, f.native_cargo().args(["run", "--offline", "--quiet", "--", "value"]).env_remove("CARGO_PROFILE_DEV_DEBUG"));
+        assert_eq!(ran.stdout, expected.as_bytes());
+        let dwarf = f.succeeds(&format!("{name}-info"), Command::new("readelf").arg("--debug-dump=info").arg(f.root.join("target/debug/debug-iter")));
+        let dwarf = String::from_utf8_lossy(&dwarf.stdout);
+        for required in ["(Rust)", "): arguments", "): values", "Skip<std::env::ArgsOs>", "RangeInclusive", "Take<", "): __0", "): __1", "): __2"] {
+            assert!(dwarf.contains(required), "missing iterator DWARF evidence {required}");
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, Clang and ELF tools"]
 fn ordinary_cargo_links_rust_debug_information() {
     let f = Fixture::new("rust-debug");
     f.source("Cargo.toml", "[package]\nname = \"debug-leaf\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
