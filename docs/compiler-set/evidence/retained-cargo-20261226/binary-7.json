@@ -1,0 +1,164 @@
+{
+  "caller": "cargo",
+  "configuration": "default dev profile, frozen lock, Linux x86-64",
+  "driver_forbidden": true,
+  "duplicate_file_warnings": 4,
+  "dwarf_errors": 0,
+  "observations": [
+    {
+      "fresh": [
+        false
+      ],
+      "native_bodies_checked": 3,
+      "operation": "check",
+      "stage": "first",
+      "status": 0
+    },
+    {
+      "fresh": [
+        false
+      ],
+      "native_bodies_checked": 859,
+      "operation": "build",
+      "output_matched": true,
+      "refused_existing": true,
+      "stage": "first",
+      "status": 0
+    },
+    {
+      "fresh": [
+        true
+      ],
+      "native_bodies_checked": 0,
+      "operation": "run",
+      "output_matched": true,
+      "refused_existing": true,
+      "stage": "first",
+      "status": 0
+    },
+    {
+      "fresh": [
+        true
+      ],
+      "native_bodies_checked": 0,
+      "operation": "check",
+      "stage": "noop",
+      "status": 0
+    },
+    {
+      "fresh": [
+        true
+      ],
+      "native_bodies_checked": 0,
+      "operation": "build",
+      "output_matched": true,
+      "refused_existing": true,
+      "stage": "noop",
+      "status": 0
+    },
+    {
+      "fresh": [
+        false
+      ],
+      "native_bodies_checked": 1,
+      "operation": "check",
+      "stage": "body",
+      "status": 0
+    },
+    {
+      "fresh": [
+        false
+      ],
+      "native_bodies_checked": 1,
+      "operation": "build",
+      "output_matched": true,
+      "refused_existing": true,
+      "stage": "body",
+      "status": 0
+    },
+    {
+      "fresh": [
+        true
+      ],
+      "native_bodies_checked": 0,
+      "operation": "run",
+      "output_matched": true,
+      "refused_existing": true,
+      "stage": "body",
+      "status": 0
+    },
+    {
+      "fresh": [
+        false
+      ],
+      "native_bodies_checked": 1,
+      "operation": "check",
+      "stage": "wider",
+      "status": 0
+    },
+    {
+      "fresh": [
+        false
+      ],
+      "native_bodies_checked": 1,
+      "operation": "build",
+      "output_matched": true,
+      "refused_existing": true,
+      "stage": "wider",
+      "status": 0
+    },
+    {
+      "fresh": [],
+      "native_bodies_checked": 0,
+      "operation": "check",
+      "prior_executable_preserved": true,
+      "stage": "invalid",
+      "status": 101
+    },
+    {
+      "fresh": [],
+      "native_bodies_checked": 0,
+      "operation": "build",
+      "prior_executable_preserved": true,
+      "stage": "invalid",
+      "status": 101
+    },
+    {
+      "fresh": [
+        false
+      ],
+      "native_bodies_checked": 1,
+      "operation": "check",
+      "stage": "repair",
+      "status": 0
+    },
+    {
+      "fresh": [
+        false
+      ],
+      "native_bodies_checked": 1,
+      "operation": "build",
+      "output_matched": true,
+      "refused_existing": true,
+      "stage": "repair",
+      "status": 0
+    },
+    {
+      "fresh": [
+        true
+      ],
+      "native_bodies_checked": 0,
+      "operation": "run",
+      "output_matched": true,
+      "refused_existing": true,
+      "stage": "repair",
+      "status": 0
+    }
+  ],
+  "paired_requests": 30,
+  "performance_qualified": false,
+  "retained_worker": true,
+  "source_commit": "6b98dbc3d91d0f8c1b1021e66baf88f3e763fa23",
+  "test_harness_cases": 0,
+  "workload": "archived development CLI with a separate source module"
+}

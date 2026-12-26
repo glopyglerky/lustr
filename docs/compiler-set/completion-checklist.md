@@ -26,12 +26,15 @@ orders the work below without introducing another register.
 ## Execution queue
 
 The [December 26 implementation record](retained-cargo-20261226.md) updates the
-historical baseline below. Integration owner, base `3a8d2c63`, compiler candidate
-`93d225b2`. P0 repaired dependency resolution, archive validation and the stale
+historical baseline below. The integration branch starts at `3a8d2c63`.
+The current compiler candidate is `6b98dbc3`. P0 repaired dependency resolution, archive validation and the stale
 transitive dependency hash. P1/P2/P7 have installed controls for checked associated
 lifetimes and renamed direct dependencies in the public library and metadata
 modules. P3/P9 bound unoptimized debug codegen groups and count actual work.
-These packages remain active. P6/P10 still require the independent mixed path.
+P3 also covers debug records for tuple-backed iterator adapters with direct
+argument and scalar fields. A real multi-file binary now checks, builds and
+runs through Cargo without the Rust driver. One function was rechecked per
+valid body edit. P6/P10 still require the independent mixed path.
 The next acceptance operation is the changed async caller in blueFe's paired
 check and build with driver entry forbidden. It requires genuine lowering and
 shared type and borrow facts. Keep the passing projection and dependency edits

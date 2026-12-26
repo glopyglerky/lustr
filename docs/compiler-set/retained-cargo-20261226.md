@@ -155,3 +155,45 @@ For a local repeat, copy the direct runner beside the same `pkg` symlink in
 a fresh short directory. Export `SDK` and `PRISTINE` as the pinned installation
 roots. Run `python3 direct.py warm 60 > direct.jsonl`. The runner also creates
 `subset-warm/summary.json`.
+
+## Installed debug follow-up at 6b98dbc3
+
+An unchanged command-line target from a private project checked successfully
+but failed to build with default debug information. The native emitter could
+not describe `std::iter::Skip<std::env::ArgsOs>`. For iterators with tuple
+storage, the emitter now reads the existing iterator field descriptors,
+type arguments, scalar types and concrete layout. DWARF describes the Rust
+adapter and its native field offsets. Iterators with their own runtime storage
+and fields needing additional type construction still require separate support.
+
+The [public regression](../../tests/compiler_contract.rs) runs an argument
+iterator and nested range adapters after an edit, with the driver forbidden.
+It checks runtime results and inspects the linked DWARF. The
+[private target replay summary](evidence/retained-cargo-20261226/binary-7.json)
+records an additional real binary, separate from the four library targets.
+The installed compiler and SDK received identical source and default Cargo
+development options. The command's workspace has no tracked lockfile. The
+replay generated one offline in a disposable source archive, preserved its
+contents, and used frozen check, build and run requests.
+
+Each valid body edit rechecked a single function in the same retained worker
+for check and build. No-op requests entered no compiler. Invalid input failed
+on both compilers and preserved the last valid executable. The repaired program
+and the two edited versions produced exactly the expected output, including
+the full file contents and refusal to replace a preexisting file. A separate
+test command built the harness. The target declares zero tests. The host DWARF
+verifier reported four duplicate filename warnings and no errors for Lustr.
+
+[blueFe paired this package](evidence/retained-cargo-20261226/pairing-7.json)
+with its protected source and the same SDK. Its cross-crate associated lifetime
+example passed independently. Its cold async build still attempted to enter
+the Rust driver and failed under denial. The [original library replays](evidence/retained-cargo-20261226/projects-7.json)
+still require that driver. The new successful binary does not change their
+outcomes. This version has no release-speed qualification.
+
+At this revision the 432 native tests, 106 regular public tests and all
+66 separately invoked installed-package tests passed. Two ignored signal
+fixtures in the regular suite were excluded. Several compatibility tests
+deliberately use a Rust driver. Independent coverage is reported separately.
+The blueFe source guard and its drift test passed, as did the 21 pairing,
+project replay and solver isolation controls. These are local Linux results.
