@@ -24,8 +24,8 @@
     }
   ],
   "adapted_sources_sha256": {
-    "Cargo.toml": "87f7c20309227c01fc37fb39c6432a9c34419982dcfd3ab0daa8ae62240c6dc2",
-    "Cargo.lock": "09697cd80e7e931f04618b99b8e4a801fbfc4644cec4056c5edf036254de80d2",
+    "Cargo.toml": "1c5b9665bd73bec48d9d0c18803e5a564349e0594954a19a87198e59b5685d6e",
+    "Cargo.lock": "c37aed91f8453763423c110bebefc450266e86d4523654d4c483746ae3a81e67",
     "build.rs": "cc4b2c326c5ade8942c432c5b8fcdad38f74ff7a960cb76a46ca6dc7fdc0b7f3",
     "src/main.rs": "0f5b0578fbbf3c19c685d715338fa0ad1bd266dad0550b82b57020a608ae9939",
     "src/retained.rs": "c91dadb872aa17df7a9e171427557c01144592def10c397abaa66912e107b527",
