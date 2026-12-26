@@ -4954,7 +4954,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..a8d1fe0349bbb4669798a73ccb57b901
          // locals 8.. hold &l2, &l5, &l6, &l7 for the four prints.
          let ref_i64 = body.tys.mk_ref(false, i64_ty);
 diff --git a/src/cgen/ll.rs b/src/cgen/ll.rs
-index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf2f52f621 100644
+index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f7c70d61cf5bd7e3df22d9fbedf9b153412b8cfb 100644
 --- a/src/cgen/ll.rs
 +++ b/src/cgen/ll.rs
 @@ -19,6 +19,7 @@
@@ -5349,7 +5349,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf
      fn ll_native_builtin(&mut self, ll: &mut Ll, b: Builtin, args: &[Operand], dest: &Place) -> bool {
          use Builtin as B;
          let p = self.p;
-@@ -2630,10 +2740,34 @@ impl FnGen<'_, '_> {
+@@ -2630,10 +2740,77 @@ impl FnGen<'_, '_> {
              return false;
          }
          let Some(dp) = self.ll_plan(ll, dest) else { return false };
@@ -5357,6 +5357,49 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf
          if needs_drop_c(p, &dp.ty) {
              return false;
          }
++        // The count argument is always u32, even for narrow integers.
++        // LLVM shifts require a count strictly below the value width. Mask
++        // before converting, including for the arithmetic right shift.
++        if matches!(b, B::WrappingNeg | B::WrappingShl | B::WrappingShr | B::RotateLeft | B::RotateRight) {
++            let (input, count) = match args {
++                [input] if b == B::WrappingNeg => (input, None),
++                [input, count] if b != B::WrappingNeg
++                    && self.ll_scalar_ok(ll, count).is_some_and(|(ty, _)| ty == CTy::Int(IntTy::U32)) => (input, Some(count)),
++                _ => return false,
++            };
++            let CTy::Int(int) = dp.ty else { return false };
++            if is128(int) || !self.ll_scalar_ok(ll, input).is_some_and(|(ty, _)| ty == dp.ty) {
++                return false;
++            }
++            let Pass::Scalar(ty, _) = pass_of(p, &dp.ty) else { return false };
++            let x = self.ll_scalar(ll, input);
++            ll.conts += 1;
++            let k = ll.conts;
++            if let Some(count) = count {
++                let n = self.ll_scalar(ll, count);
++                let _ = writeln!(ll.body, "  %bmask{k} = and i32 {n}, {}", int.bits() - 1);
++                let amount = if ty == "i32" {
++                    format!("%bmask{k}")
++                } else {
++                    let cast = if int.bits() > 32 { "zext" } else { "trunc" };
++                    let _ = writeln!(ll.body, "  %bcount{k} = {cast} i32 %bmask{k} to {ty}");
++                    format!("%bcount{k}")
++                };
++                if matches!(b, B::RotateLeft | B::RotateRight) {
++                    let op = if b == B::RotateLeft { "fshl" } else { "fshr" };
++                    ll.decls.insert(format!("declare {ty} @llvm.{op}.{ty}({ty}, {ty}, {ty})"));
++                    let _ = writeln!(ll.body, "  %bw{k} = call {ty} @llvm.{op}.{ty}({ty} {x}, {ty} {x}, {ty} {amount})");
++                } else {
++                    let op = if b == B::WrappingShl { "shl" } else if int.signed() { "ashr" } else { "lshr" };
++                    let _ = writeln!(ll.body, "  %bw{k} = {op} {ty} {x}, {amount}");
++                }
++            } else {
++                let _ = writeln!(ll.body, "  %bw{k} = sub {ty} 0, {x}");
++            }
++            let (addr, align) = self.ll_addr(ll, &dp);
++            let _ = writeln!(ll.body, "  store {ty} %bw{k}, ptr {addr}, align {align}");
++            return true;
++        }
 +        let wrapping_opcode = match b {
 +            B::WrappingAdd => Some("add"),
 +            B::WrappingSub => Some("sub"),
@@ -5385,7 +5428,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf
          let usize_dest = dp.ty == CTy::Int(IntTy::Usize);
          let bool_dest = dp.ty == CTy::Bool;
          // The value: `Word(i64 value)` or `Str(ptr, len)`.
-@@ -2939,7 +3073,7 @@ fn source_fn_attrs(p: &Program, f: LocalDefId) -> String {
+@@ -2939,7 +3116,7 @@ fn source_fn_attrs(p: &Program, f: LocalDefId) -> String {
                  if let crate::ast::AttrInput::List(_, trees) = &a.input {
                      for t in trees {
                          if let TokenTree::Token(t) = t
@@ -5394,7 +5437,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf
                          {
                              match p.name(n) {
                                  "always" => how = " alwaysinline",
-@@ -3066,11 +3200,16 @@ fn ll_proto(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3066,11 +3243,16 @@ fn ll_proto(p: &Program, f: LocalDefId, id: &str) -> String {
  
  /// The LLVM declaration of written fn `f`'s internal ABI entry `fl_<id>`: the types and
  /// extension attributes of its definition (`FnGen::ll_define`).
@@ -5413,7 +5456,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf
          Pass::Scalar(t, ext) => {
              if ext.is_empty() {
                  t.to_string()
-@@ -3087,7 +3226,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3087,7 +3269,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
          Pass::Skip => "void".into(),
      };
      for &t in &info.params {
@@ -5422,7 +5465,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf
              Pass::Skip => {}
              Pass::Scalar(t, ext) => params.push(if ext.is_empty() { t.to_string() } else { format!("{t} {ext}") }),
              Pass::Bits(n) => params.push(bits_types(n).0.into()),
-@@ -3098,7 +3237,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3098,7 +3280,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
      if crate::check::caller::is_track_caller(p, f) {
          params.push("ptr, i64".into());
      }
@@ -5431,7 +5474,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf
  }
  
  /// The line that ends an LLVM unit's plain C prelude (only its wrappers' types): what
-@@ -3253,6 +3392,16 @@ impl CRefs {
+@@ -3253,6 +3435,16 @@ impl CRefs {
          self.tramps.extend(&other.tramps);
      }
  
@@ -5448,7 +5491,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf
      /// The C of LLVM fn `id`'s `code` this build needs: its wrapper when some text calls it
      /// or its trampoline is needed (the trampoline calls the wrapper), the trampoline when
      /// some text names it, the `fl_` prototype with the wrapper. Empty when neither.
-@@ -3351,6 +3500,11 @@ impl Adapters {
+@@ -3351,6 +3543,11 @@ impl Adapters {
  /// The `.ll` text of one release fn unit: the declarations its fns name (each once) and
  /// their definitions, then an `available_externally` copy of each fn in `inl`
  /// (`ll_inline_set`). Empty when no fn of the unit has LLVM IR.
@@ -5460,7 +5503,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf
  pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> String {
      if slots.iter().all(|&s| fns[s].ll.is_empty()) {
          return String::new();
-@@ -3371,24 +3525,37 @@ pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> S
+@@ -3371,24 +3568,37 @@ pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> S
          .iter()
          .chain(inl)
          .filter_map(|&s| {
@@ -5506,7 +5549,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..924e812d6d7c61ca17b3c1ddd44cf0cf
      }
      // `LUST_LL_COPY=internal` (measurement): copies are the unit's own internal fns instead,
      // as release C's static copies are, so a training build counts each unit's copy in its
-@@ -3467,6 +3634,36 @@ mod tests {
+@@ -3467,6 +3677,36 @@ mod tests {
          assert_eq!(out, want);
      }
  

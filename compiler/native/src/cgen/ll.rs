@@ -2743,6 +2743,49 @@ impl FnGen<'_, '_> {
         if needs_drop_c(p, &dp.ty) {
             return false;
         }
+        // The count argument is always u32, even for narrow integers.
+        // LLVM shifts require a count strictly below the value width. Mask
+        // before converting, including for the arithmetic right shift.
+        if matches!(b, B::WrappingNeg | B::WrappingShl | B::WrappingShr | B::RotateLeft | B::RotateRight) {
+            let (input, count) = match args {
+                [input] if b == B::WrappingNeg => (input, None),
+                [input, count] if b != B::WrappingNeg
+                    && self.ll_scalar_ok(ll, count).is_some_and(|(ty, _)| ty == CTy::Int(IntTy::U32)) => (input, Some(count)),
+                _ => return false,
+            };
+            let CTy::Int(int) = dp.ty else { return false };
+            if is128(int) || !self.ll_scalar_ok(ll, input).is_some_and(|(ty, _)| ty == dp.ty) {
+                return false;
+            }
+            let Pass::Scalar(ty, _) = pass_of(p, &dp.ty) else { return false };
+            let x = self.ll_scalar(ll, input);
+            ll.conts += 1;
+            let k = ll.conts;
+            if let Some(count) = count {
+                let n = self.ll_scalar(ll, count);
+                let _ = writeln!(ll.body, "  %bmask{k} = and i32 {n}, {}", int.bits() - 1);
+                let amount = if ty == "i32" {
+                    format!("%bmask{k}")
+                } else {
+                    let cast = if int.bits() > 32 { "zext" } else { "trunc" };
+                    let _ = writeln!(ll.body, "  %bcount{k} = {cast} i32 %bmask{k} to {ty}");
+                    format!("%bcount{k}")
+                };
+                if matches!(b, B::RotateLeft | B::RotateRight) {
+                    let op = if b == B::RotateLeft { "fshl" } else { "fshr" };
+                    ll.decls.insert(format!("declare {ty} @llvm.{op}.{ty}({ty}, {ty}, {ty})"));
+                    let _ = writeln!(ll.body, "  %bw{k} = call {ty} @llvm.{op}.{ty}({ty} {x}, {ty} {x}, {ty} {amount})");
+                } else {
+                    let op = if b == B::WrappingShl { "shl" } else if int.signed() { "ashr" } else { "lshr" };
+                    let _ = writeln!(ll.body, "  %bw{k} = {op} {ty} {x}, {amount}");
+                }
+            } else {
+                let _ = writeln!(ll.body, "  %bw{k} = sub {ty} 0, {x}");
+            }
+            let (addr, align) = self.ll_addr(ll, &dp);
+            let _ = writeln!(ll.body, "  store {ty} %bw{k}, ptr {addr}, align {align}");
+            return true;
+        }
         let wrapping_opcode = match b {
             B::WrappingAdd => Some("add"),
             B::WrappingSub => Some("sub"),

@@ -821,6 +821,79 @@ mod tests {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn native_library_conditional_bodies_and_deny_unsafe_code() {
+    let f = Fixture::new("conditional-library");
+    f.source("Cargo.toml", r#"[package]
+name = "conditional"
+version = "0.1.0"
+edition = "2024"
+[lints.rust]
+unsafe_code = "deny"
+"#);
+    let provider = r#"#![no_std]
+fn transform(x: u32, limit: u32) -> u32 {
+    let low = x < limit;
+    if low && x != 0 {
+        let bits = x.wrapping_shl(33);
+        bits.rotate_right(1)
+    } else if !low || x == 1 {
+        x.wrapping_neg()
+    } else {
+        !x
+    }
+}
+pub fn choose(x: u32) -> u32 { transform(x, 10) }
+"#;
+    let main = r#"fn main() {
+    for x in [0u32, 1, 9, 10, 11, 4294967295] {
+        println!("{}", conditional::choose(x));
+    }
+}
+"#;
+    f.source("src/main.rs", main);
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
+    let invoke = |phase: &str, source: &str, op: &str, success: bool| {
+        f.source("src/lib.rs", source);
+        let mut sdk = f.command("cargo");
+        sdk.env("RUSTC", &oracle).env("CARGO_TARGET_DIR", f.root.join("sdk-target"));
+        let mut results = Vec::new();
+        for (name, mut cmd) in [("sdk", sdk), ("native", f.native_cargo())] {
+            let label = format!("{phase}-{name}");
+            let out = f.invoke(&label, cmd.env_remove("CARGO_PROFILE_DEV_DEBUG")
+                .env("LUST_DAEMON_IDLE", "60").args([op, "--offline", "--quiet"]));
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(if success { 0 } else { 101 }), "{label}: {stderr}");
+            assert!(!stderr.contains("Rust driver requested"), "{label}: {stderr}");
+            if !success {
+                assert!(stderr.contains("unsafe") || stderr.contains("mismatched types") || stderr.contains("L0105"), "{label}: {stderr}");
+            }
+            results.push(out.stdout);
+        }
+        assert_eq!(results[0], results[1], "{phase}");
+        results.pop().unwrap()
+    };
+    invoke("metadata", provider, "check", true);
+    let initial = invoke("link", provider, "run", true);
+    assert_eq!(initial, b"4294967295\n1\n9\n4294967286\n4294967285\n1\n");
+    let changed = provider.replace("rotate_right(1)", "rotate_left(1)");
+    let edited = invoke("edit", &changed, "run", true);
+    assert_ne!(edited, initial);
+    let binary = f.root.join("target/debug/conditional");
+    let saved = std::fs::read(&binary).unwrap();
+    for (case, invalid) in [
+        ("unsafe-block", provider.replace("!x", "unsafe { !x }")),
+        ("unsafe-attribute", provider.replace("pub fn choose", "#[unsafe(no_mangle)]\npub fn choose")),
+        ("wrong-type", provider.replace("!x", "true")),
+    ] {
+        invoke(case, &invalid, "run", false);
+        assert_eq!(std::fs::read(&binary).unwrap(), saved);
+    }
+    assert_eq!(invoke("repair", provider, "run", true), initial);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
 fn no_std_child_macro_tracks_the_crate_root_alloc_binding() {
     let f = Fixture::new("no-std-child-alloc");
     f.source("Cargo.toml", "[package]\nname = \"no-std-child\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
@@ -3725,6 +3798,15 @@ pub fn wide(value: u64) -> u64 {
     let _small = flip(255);
     value ^ 7
 }
+pub fn byte_at(x: i8, n: u32) -> i8 { x.wrapping_shr(n) }
+pub fn rotate(x: u16, n: u32) -> u16 { x.rotate_left(n) }
+pub fn shift(x: u32, n: u32) -> u32 { x.wrapping_shl(n) }
+pub fn high(x: u64, n: u32) -> u64 { x.rotate_right(n) }
+pub fn negative(x: i64) -> i64 { x.wrapping_neg() }
+pub fn logical(x: u64, n: u32) -> u64 { x.wrapping_shr(n) }
+pub fn choose(left: i16, right: i16) -> i16 {
+    if left >= right { left } else { right }
+}
 pub fn stack(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> u8 {
     a ^ b ^ c ^ d ^ e ^ f ^ g ^ h
 }
@@ -3733,6 +3815,7 @@ pub fn stack(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> u8 {
 use std::hint::black_box;
 
 fn main() {
+    assert_eq!(negative(i64::MIN), i64::MIN);
     for bits in 0..=u16::MAX {
         let bits = black_box(bits);
         assert_eq!(identity(bits as u8), bits as u8);
@@ -3740,6 +3823,15 @@ fn main() {
         assert_eq!(signed_word(bits as i16), (bits as i16) ^ -7);
         assert_eq!(unsigned_word(bits), bits ^ 7);
         assert_eq!(wide(u64::from(bits)), u64::from(bits) ^ 7);
+        let n = u32::from(bits).wrapping_mul(0x10001);
+        let big = u64::from(bits) << 48 | 1;
+        assert_eq!(byte_at(bits as i8, n), (bits as i8).wrapping_shr(n));
+        assert_eq!(rotate(bits, n), bits.rotate_left(n));
+        assert_eq!(shift(u32::from(bits), n), u32::from(bits).wrapping_shl(n));
+        assert_eq!(high(big, n), big.rotate_right(n));
+        assert_eq!(negative(big as i64), (big as i64).wrapping_neg());
+        assert_eq!(logical(big, n), big.wrapping_shr(n));
+        assert_eq!(choose(bits as i16, !bits as i16), (bits as i16).max(!bits as i16));
         let byte = bits as u8;
         assert_eq!(stack(2, 3, 4, 5, 6, 7, byte, 255), 2 ^ 3 ^ 4 ^ 5 ^ 6 ^ 7 ^ byte ^ 255);
     }
@@ -3748,7 +3840,7 @@ fn main() {
     let original = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     for lane in ["dev", "dev-abort", "release"] {
-        let mut command = f.command("cargo");
+        let mut command = f.native_cargo();
         command.args(["build", "--frozen", "--message-format=json"])
             .env("CARGO_TARGET_DIR", f.root.join(lane));
         match lane {

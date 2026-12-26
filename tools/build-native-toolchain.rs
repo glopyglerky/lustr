@@ -159,7 +159,7 @@ fn cargo(sdk: &Path, repo: &Path, manifest: &str, package: &str, work: &Path, na
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
     let repo = PathBuf::from(args.next().expect(
-        "REPOSITORY RUST_SDK TINYCC NEW_OUTPUT [--release|--debug] [--parallel-components] [--rustdoc-source PINNED_RUST_REPOSITORY] [--proc-macro-source PINNED_RUST_REPOSITORY]",
+        "REPOSITORY RUST_SDK TINYCC NEW_OUTPUT [--release|--debug] [--parallel-components] [--native-only] [--rustdoc-source PINNED_RUST_REPOSITORY] [--proc-macro-source PINNED_RUST_REPOSITORY]",
     )).canonicalize().unwrap();
     construction_inputs(&repo).unwrap_or_else(|error| panic!("{error}"));
     let sdk = args.next().unwrap();
@@ -188,7 +188,13 @@ fn main() {
     let mut rustdoc_source = None;
     let mut proc_macro_source = None;
     let mut parallel = false;
+    let mut native_only = false;
     while let Some(flag) = args.next() {
+        if flag == "--native-only" {
+            assert!(!native_only, "duplicate native-only selection");
+            native_only = true;
+            continue;
+        }
         if flag == "--parallel-components" {
             assert!(!parallel, "duplicate parallel component selection");
             parallel = true;
@@ -205,6 +211,8 @@ fn main() {
         *source = Some(PathBuf::from(args.next().expect("pinned Rust source repository"))
             .canonicalize().unwrap());
     }
+    assert!(!native_only || (proc_macro_source.is_none() && rustdoc_source.is_none()),
+        "native-only excludes Rust driver components, including Rustdoc and host macro expansion");
     assert!(output.is_absolute());
     assert!(!output.exists(), "output must be new; existing data is preserved");
     assert!(!output.parent().unwrap().canonicalize().unwrap().starts_with(&repo), "keep generated output outside source");
@@ -301,8 +309,11 @@ fn main() {
         library.args(["--lib", "--features", "exclusive-native"]).env("LUST_TCC_HOME", &tcc);
         checked("native-library-build", &mut library, &logs);
     };
+    // Keep the Rust driver out of both the build graph and the installation.
+    // The pinned metadata inputs and the native test runtime remain necessary.
+    let install_driver = !native_only && host == "x86_64-unknown-linux-gnu";
     let build_host = || {
-        if host != "x86_64-unknown-linux-gnu" { return; }
+        if !install_driver { return; }
         // Use a transitive ELF search path for the pinned driver’s LLVM,
         // including nested Cargo build-script queries with a different loader path.
         let mut flags = std::ffi::OsString::from("-Clink-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib\x1f-Lnative=");
@@ -367,7 +378,7 @@ fn main() {
     record(&package.join("lib/lustr-native.id"), format!("{identity}\n").as_bytes());
     selection_toolchain::write(&package, source, host);
     let mut runtime_identities = Vec::new();
-    if host == "x86_64-unknown-linux-gnu" {
+    if install_driver {
         let component = package.join("libexec/lustr-host-proc-macro");
         let bin = component.join("bin");
         fs::create_dir_all(&bin).unwrap();
@@ -395,6 +406,8 @@ fn main() {
         for path in [licenses, bin, component, package.join("libexec")] {
             fs::File::open(path).unwrap().sync_all().unwrap();
         }
+    }
+    if host == "x86_64-unknown-linux-gnu" {
         checked("metadata-sdk-package", Command::new("python3").arg(repo.join("tools/install-native-metadata-sdk.py"))
             .arg(&repo).arg(&sdk).arg(&package), &logs);
         for tool in ["llvm-ar","llvm-objcopy"] {
@@ -547,7 +560,7 @@ fn main() {
             fs::File::open(path).unwrap().sync_all().unwrap();
         }
     }
-    let mixed_route = if host == "x86_64-unknown-linux-gnu" {
+    let mixed_route = if install_driver {
         "native Lust and the pinned Rust driver for host macros, metadata queries and complementary compiler requests"
     } else {
         "exclusive native Lust; complementary compilation unavailable"
@@ -583,7 +596,7 @@ fn main() {
     let tree = ids.next().unwrap();
     let native_path = format!("lib/{}", host_runtime::NATIVE_LIBRARY);
     let mut files = vec!["bin/lustr", "bin/lust", "bin/lust-core", "bin/cargo", &native_path];
-    if host == "x86_64-unknown-linux-gnu" {
+    if install_driver {
         files.push("libexec/lustr-host-proc-macro/bin/lustr-rustc-host-proc-macro");
     }
     // Paths are fixed by the constructor. The remaining values are hex digests.
@@ -592,7 +605,7 @@ fn main() {
         format!(r#""{path}":"{sha}""#)
     }).collect::<Vec<_>>().join(",");
     let receipt = format!(
-        r#"{{"schema":"lustr-build-v1","source_commit":"{commit}","source_tree":"{tree}","rust_source":"{source}","sha256":{{{hashes}}}}}"#
+        r#"{{"schema":"lustr-build-v1","source_commit":"{commit}","source_tree":"{tree}","rust_source":"{source}","rust_driver":{install_driver},"sha256":{{{hashes}}}}}"#
     );
     record(&package.join("lib/lustr-build.json"), receipt.as_bytes());
     for p in [package.join("bin"), package.join("lib"), package, logs, output.clone()] {

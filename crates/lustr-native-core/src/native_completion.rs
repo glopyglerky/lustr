@@ -248,7 +248,7 @@ pub(crate) enum ExpressionResolution {
     Function(def::DiskDefId),
     ImportedFunction(def::DiskDefId),
     PrimitiveOperands,
-    PrimitiveWrapping,
+    IntegerMethod(usize),
     Other,
 }
 
@@ -396,30 +396,8 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, family: Option<&Fami
                 .ok_or(Error::Failed("parameter name is not bound to its original token"))?;
             parameters.push(Parameter { name: name.into(), span, ty: integer_type(p.tys.kind(checked_type))? });
         }
-        let block = syntax.block(body.body());
-        if !block.inner_attrs.is_empty() || !block.tail_attrs.is_empty() {
-            return Err(Error::Unintegrated("statement, block or lint-scope obligations"));
-        }
-        let tail = block.tail.ok_or(Error::Unintegrated("non-expression function body"))?;
         let mut reads = BodyReads::default();
-        for statement in &block.stmts {
-            let ast::Stmt::Let { pat, init: Some(init), els: None, attrs, .. } = statement else {
-                return Err(Error::Unintegrated("statement or lint-scope obligations"));
-            };
-            let ast::Pat::Binding { name, mutable: false, by_ref: false } = syntax.pat(*pat) else {
-                return Err(Error::Unintegrated("local pattern or mutation obligations"));
-            };
-            let name = p.interner.get(*name);
-            if !attrs.is_empty() || !snake_case(name) {
-                return Err(Error::Unintegrated("binding attribute or naming lint obligations"));
-            }
-            let local = body.binding(*pat).ok_or(Error::Unintegrated("non-primitive or unbound checked local"))?;
-            expression(p, body, *init, 0, false, &mut reads)?;
-            if reads.locals.insert(local, name.starts_with('_')).is_some() {
-                return Err(Error::Failed("two declarations name the same checked local"));
-            }
-        }
-        expression(p, body, tail, 0, false, &mut reads)?;
+        value_block(p, body, body.body(), 0, &mut reads)?;
         if reads.expressions.iter().copied().ne(function.exprs.0..function.exprs.1) {
             return Err(Error::Unintegrated("unrepresented native expressions in the accepted body"));
         }
@@ -624,12 +602,56 @@ struct BodyReads {
     calls: BTreeSet<def::DiskDefId>,
 }
 
+// A native block can introduce locals even when nested inside a branch.
+// Binding identities come from the checked body, including shadowed names.
+// Visit both branches so an edit cannot conceal a call or unused binding.
+fn value_block(
+    p: &check::collect::Program,
+    body: &AcceptedBody,
+    id: ast::BlockId,
+    depth: usize,
+    reads: &mut BodyReads,
+) -> Result<(), Error> {
+    let syntax = &p.ast;
+    let block = syntax.block(id);
+    if !block.inner_attrs.is_empty() || !block.tail_attrs.is_empty() {
+        return Err(Error::Unintegrated("statement, block or lint-scope obligations"));
+    }
+    let tail = block.tail.ok_or(Error::Unintegrated("non-expression function body"))?;
+    for statement in &block.stmts {
+        let ast::Stmt::Let { pat, init: Some(init), els: None, attrs, .. } = statement else {
+            return Err(Error::Unintegrated("statement or lint-scope obligations"));
+        };
+        let ast::Pat::Binding { name, mutable: false, by_ref: false } = syntax.pat(*pat) else {
+            return Err(Error::Unintegrated("local pattern or mutation obligations"));
+        };
+        let name = p.interner.get(*name);
+        if !attrs.is_empty() || !snake_case(name) {
+            return Err(Error::Unintegrated("binding attribute or naming lint obligations"));
+        }
+        let local = body.binding(*pat).ok_or(Error::Unintegrated("non-primitive or unbound checked local"))?;
+        expression(p, body, *init, depth, Position::Value, reads)?;
+        if reads.locals.insert(local, name.starts_with('_')).is_some() {
+            return Err(Error::Failed("two declarations name the same checked local"));
+        }
+    }
+    expression(p, body, tail, depth, Position::Value, reads)?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Value,
+    Operand,
+    Else,
+}
+
 fn expression(
     p: &check::collect::Program,
     body: &AcceptedBody,
     id: ast::ExprId,
     depth: usize,
-    bitwise_operand: bool,
+    position: Position,
     reads: &mut BodyReads,
 ) -> Result<(), Error> {
     use ExpressionResolution as Resolution;
@@ -637,9 +659,9 @@ fn expression(
         return Err(Error::Unintegrated("metadata expression nesting bound"));
     }
     // rustc's UnusedParens checks statement values and call arguments.
-    // Bitwise operands are outside that check, and the native AST already
+    // Binary operands are outside that check, and the native AST already
     // preserves the grouping that determines their evaluation order.
-    if p.ast.is_parenthesized(id) && !bitwise_operand {
+    if p.ast.is_parenthesized(id) && position != Position::Operand {
         return Err(Error::Unintegrated("parentheses lint diagnostics"));
     }
     if !reads.expressions.insert(id.0) {
@@ -648,10 +670,22 @@ fn expression(
     let actual = body.expression(id).ok_or(Error::Failed("accepted expression has no native checked result"))?;
     match p.ast.exprs.get(id.0 as usize).ok_or(Error::Failed("accepted expression is absent"))? {
         ast::Expr::Int(value, _) if *value <= u64::MAX as u128 => {}
+        ast::Expr::Bool(_) => {}
+        ast::Expr::If { cond, then, els: Some(otherwise) } => {
+            expression(p, body, *cond, depth + 1, Position::Value, reads)?;
+            value_block(p, body, *then, depth + 1, reads)?;
+            expression(p, body, *otherwise, depth + 1, Position::Else, reads)?;
+        }
+        ast::Expr::Block(block) if position == Position::Else => {
+            value_block(p, body, *block, depth + 1, reads)?;
+        }
+        ast::Expr::Unary { op: ast::UnOp::Not, expr } if actual == Resolution::PrimitiveOperands => {
+            expression(p, body, *expr, depth + 1, Position::Operand, reads)?;
+        }
         ast::Expr::Unary { op: ast::UnOp::Neg, expr }
             if matches!(p.ast.exprs.get(expr.0 as usize), Some(ast::Expr::Int(_, _))) =>
         {
-            expression(p, body, *expr, depth + 1, false, reads)?;
+            expression(p, body, *expr, depth + 1, Position::Value, reads)?;
         }
         ast::Expr::Path(path) if path.len() == 1 && !path[0].has_args() => match actual {
             Resolution::Parameter(parameter) => {
@@ -662,17 +696,25 @@ fn expression(
             }
             _ => return Err(Error::Unintegrated("unrepresented value resolution")),
         },
-        ast::Expr::Binary { op: ast::BinOp::BitAnd | ast::BinOp::BitOr | ast::BinOp::BitXor, lhs, rhs }
-            if actual == Resolution::PrimitiveOperands =>
+        // Short-circuit operators require bool operands and have no
+        // dispatch resolution. All other operators need a primitive binding.
+        ast::Expr::Binary { op, lhs, rhs }
+            if match op {
+                ast::BinOp::And | ast::BinOp::Or => actual == Resolution::None,
+                ast::BinOp::BitAnd | ast::BinOp::BitOr | ast::BinOp::BitXor => actual == Resolution::PrimitiveOperands,
+                _ => op.is_cmp() && actual == Resolution::PrimitiveOperands,
+            } =>
         {
-            expression(p, body, *lhs, depth + 1, true, reads)?;
-            expression(p, body, *rhs, depth + 1, true, reads)?;
+            expression(p, body, *lhs, depth + 1, Position::Operand, reads)?;
+            expression(p, body, *rhs, depth + 1, Position::Operand, reads)?;
         }
         ast::Expr::MethodCall { recv, generic_args, args, .. }
-            if actual == Resolution::PrimitiveWrapping && generic_args.is_empty() && args.len() == 1 =>
+            if actual == Resolution::IntegerMethod(args.len()) && generic_args.is_empty() =>
         {
-            expression(p, body, *recv, depth + 1, false, reads)?;
-            expression(p, body, args[0], depth + 1, false, reads)?;
+            expression(p, body, *recv, depth + 1, Position::Value, reads)?;
+            for argument in args {
+                expression(p, body, *argument, depth + 1, Position::Value, reads)?;
+            }
         }
         ast::Expr::Call { callee, args } => {
             if !reads.expressions.insert(callee.0) {
@@ -692,7 +734,7 @@ fn expression(
             };
             reads.calls.insert(function);
             for argument in args {
-                expression(p, body, *argument, depth + 1, false, reads)?;
+                expression(p, body, *argument, depth + 1, Position::Value, reads)?;
             }
         }
         _ => return Err(Error::Unintegrated("body operation or applicable lint completion")),

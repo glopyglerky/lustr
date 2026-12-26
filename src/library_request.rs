@@ -107,6 +107,14 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         } else if arg == "--force-warn" || arg.starts_with("--force-warn=") {
             if options.force_warn_unused_crate_dependencies || value("--force-warn")? != "unused_crate_dependencies" { return None; }
             options.force_warn_unused_crate_dependencies = true;
+        } else if arg == "--deny" || arg.starts_with("--deny=") || arg.starts_with("-D") {
+            // As for [lints.rust] in resolve/cargo.rs, the native parser
+            // rejects unsafe blocks, declarations and unsafe attributes.
+            // Leave the original request intact for all other lint policies.
+            let lint = if arg == "-D" { i += 1; args.get(i)?.to_str()? }
+                else if let Some(lint) = arg.strip_prefix("-D") { lint }
+                else { value("--deny")? };
+            if !matches!(lint, "unsafe_code" | "unsafe-code") { return None; }
         } else if arg == "-Adead_code_pub_in_binary" {
             // Cargo gives library test executables the pinned Rust lint's
             // default Allow level. No dead-code lint is enabled by this request.
@@ -351,6 +359,17 @@ mod tests {
         request.args.windows(2)
             .find(|pair| pair[0] == "--lustr-library-debug-options")
             .map_or(*b"000", |pair| pair[1].as_bytes().try_into().unwrap())
+    }
+
+    #[test]
+    fn only_accept_deny_lints_enforced_by_the_native_parser() {
+        let emit = "dep-info,metadata";
+        for flags in [&["--deny=unsafe_code"][..], &["--deny", "unsafe-code"], &["-Dunsafe_code"], &["-D", "unsafe-code"]] {
+            assert!(request(emit, flags).is_some(), "{flags:?}");
+        }
+        for flags in [&["--deny=warnings"][..], &["-Ddead_code"], &["--deny"], &["--deny=unsafe_code", "-Dunused"], &["--forbid=unsafe_code"]] {
+            assert!(request(emit, flags).is_none(), "{flags:?}");
+        }
     }
 
     #[test]

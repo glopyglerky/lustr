@@ -279,8 +279,15 @@ pub(crate) fn parse_root(l: &lexer::Lexed, i: &intern::Interner, k: &intern::Kno
     Ok(ast)
 }
 
-fn wrapping_arithmetic(builtin: check::Builtin) -> bool {
-    matches!(builtin, check::Builtin::WrappingAdd | check::Builtin::WrappingSub | check::Builtin::WrappingMul)
+// An exact builtin resolution, never a method's spelling. These operations
+// cannot panic on any input and need no additional runtime symbol.
+fn total_integer_method(builtin: check::Builtin) -> Option<usize> {
+    use check::Builtin::*;
+    match builtin {
+        WrappingNeg => Some(0),
+        WrappingAdd | WrappingSub | WrappingMul | WrappingShl | WrappingShr | RotateLeft | RotateRight => Some(1),
+        _ => None,
+    }
 }
 
 pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked: &check::Checked<'_>) -> AcceptedBody {
@@ -290,14 +297,25 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
         check::Res::Fn(function) if (function.0 as usize)<p.fns.len() => Resolution::Function(p.disk_id(*function)),
         check::Res::NativeFn(definition) => p.native_fn(*definition)
             .map_or(Resolution::Other, |(_, _, linkage)| Resolution::ImportedFunction(linkage.id)),
-        check::Res::Bin { ld:0,rd:0 } => Resolution::PrimitiveOperands,
+        check::Res::Bin { ld:0,rd:0 } => {
+            let scalar = |expr| match checked.tys.kind(checked.ty(expr)) {
+                crate::ty::TyKind::Bool => true,
+                crate::ty::TyKind::Int(int) => int.bits() <= 64,
+                _ => false,
+            };
+            match p.ast.exprs.get(checked.expr_base as usize + offset) {
+                Some(ast::Expr::Binary { lhs, rhs, .. }) if scalar(*lhs) && scalar(*rhs) => Resolution::PrimitiveOperands,
+                Some(ast::Expr::Unary { expr, .. }) if scalar(*expr) => Resolution::PrimitiveOperands,
+                _ => Resolution::Other,
+            }
+        }
         check::Res::BuiltinMethod { b, derefs: 0, autoref: check::Autoref::None }
-            if wrapping_arithmetic(*b) =>
+            if let Some(arity) = total_integer_method(*b) =>
         {
             match p.ast.exprs.get(checked.expr_base as usize + offset) {
                 Some(ast::Expr::MethodCall { recv, .. })
                     if matches!(checked.tys.kind(checked.ty(*recv)), crate::ty::TyKind::Int(ty) if ty.bits() <= 64)
-                    => Resolution::PrimitiveWrapping,
+                    => Resolution::IntegerMethod(arity),
                 _ => Resolution::Other,
             }
         }
@@ -305,7 +323,8 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
     }).collect();
     let bindings = checked.pat_res.iter().zip(&checked.pat_ty).map(|(resolution, ty)| match resolution {
         check::PatRes::Binding { local, mode: check::BindMode::Move }
-            if matches!(checked.tys.kind(*ty), crate::ty::TyKind::Int(_)) => Some(*local),
+            if matches!(checked.tys.kind(*ty), crate::ty::TyKind::Int(int) if int.bits() <= 64)
+                || matches!(checked.tys.kind(*ty), crate::ty::TyKind::Bool) => Some(*local),
         _ => None,
     }).collect();
     AcceptedBody { local:id,definition:p.disk_id(id),body:p.fn_def(id).body.unwrap(),expr_base:checked.expr_base,
@@ -324,7 +343,7 @@ pub(super) fn lowered(p: &check::collect::Program, facts: &mut AcceptedBody, bod
                 }
                 // These operations lower to integer expressions in the native
                 // emitter. They add no source-function edge to the archive.
-                ir::CallTarget::Builtin(builtin) if wrapping_arithmetic(builtin) => {}
+                ir::CallTarget::Builtin(builtin) if total_integer_method(builtin).is_some() => {}
                 _ => calls = None,
             }
         }

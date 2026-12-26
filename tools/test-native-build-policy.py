@@ -103,9 +103,9 @@ def construction_controls(root, rustc, work):
                    if not key.startswith("CARGO_") and key not in ("RUSTFLAGS", "RUSTC_BOOTSTRAP", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")}
     environment.update(CARGO_HOME=str(cargo_home), LUSTR_BUILD_POLICY_MARKER=str(marker), RUST_BACKTRACE="0")
 
-    def run(label, additions=None, expected=None, phase=None):
+    def run(label, additions=None, expected=None, phase=None, flags=()):
         output = work / ("constructor-output-" + label)
-        result = subprocess.run([str(helper), str(fixture), str(sdk), str(tcc), str(output)],
+        result = subprocess.run([str(helper), str(fixture), str(sdk), str(tcc), str(output), *flags],
                                 cwd=root, env=dict(environment, **(additions or {})), capture_output=True, timeout=15)
         record = {"case": label, "status": result.returncode,
                   "stdout": result.stdout.decode(errors="replace"), "stderr": result.stderr.decode(errors="replace"),
@@ -121,6 +121,13 @@ def construction_controls(root, rustc, work):
         else:
             assert not output.exists(), record
         return record
+
+    for component in ("--rustdoc-source", "--proc-macro-source"):
+        run("driver-conflict-" + component[2:], expected="native-only excludes Rust driver components",
+            flags=("--native-only", component, str(fixture)))
+        assert not marker.exists()
+    run("duplicate-native-only", expected="duplicate native-only selection", flags=("--native-only", "--native-only"))
+    assert not marker.exists()
 
     for label, additions in (
         ("compiler-wrapper", {"RUSTC_WRAPPER": str(sdk / "bin/rustc")}),
