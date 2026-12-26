@@ -7,3 +7,151 @@ Base `3a8d2c63`. This is a development record. Previous qualification and perfor
 The native and metadata SDK manifests required incompatible exact versions of serde_json and sha2. The native root now uses the same object 0.41 typed ELF API, serde_json and sha2 as the shared artifact code. Both roots use the same pinned Unicode normalization as the declared Rust source. The macro components keep the versions in their checked-in locks and the donor’s dependency graph. The reviewed metadata dependency set removes generic-array and version_check. No new package names or compiler services are added.
 
 Verify with frozen Cargo metadata on all six manifests, the source and negative provenance controls, metadata encoder tests and qualification archive tests. These controls establish dependency consistency and source identity. They do not qualify compiler coverage or speed.
+
+## What now compiles independently
+
+The Linux x86-64 native path accepts multiple renamed scalar leaf dependencies.
+The resolver sees Cargo aliases. The serializer sees declared crate identities and
+only the set reached by completed call edges. The reader decodes each leaf once.
+Both metadata-only and linked artifacts compare the dependency context in addition
+to the native generation. A body-only provider edit can reuse the consumer's
+checked bodies and objects while requiring a new crate hash in its metadata.
+The previous check cache incorrectly kept the old hash in this case. The regression
+test reproduced a missing transitive provider before the fix.
+
+The supported associated-type family has a concrete nongeneric unit receiver
+and one lifetime. The checker now retains a repeated receiver outlives predicate
+on the assignment and proves it under the implementation header. The serializer
+records the implementation's own lifetime slot and the reader checks the clause
+against the receiver. Changing a borrowed integer from u32 to u64 must break
+the unchanged u32 consumer. The installed contract requires the independent
+SDK to read the metadata, reject the changed type, link the repaired archive and
+agree on executable output. General higher-ranked normalization and arbitrary
+where clauses remain open.
+
+## Work observations and controls
+
+* `LUSTR_DENY_RUST_DRIVER=1` refuses entry into the complete driver in the host
+  component, including the metadata helper. It never converts a compiler failure
+  into a successful request. An independent SDK reader runs outside the candidate.
+* `LUSTR_WORK_PATH` appends one JSON record per observed compiler operation.
+  Use a fresh, absolute path. Native records count the existing checked worklist
+  and separate re-emission worklist. These counts do not measure the number of
+  LLVM functions in downstream object groups. A rejection can precede native
+  work reporting. Consult entry and compiler diagnostics together.
+* Metadata requests take observation settings from the current caller, including
+  on a daemon reused by another client. The reader retains a bounded set of exact
+  artifact digests for which the pinned compiler reported local trait implementations.
+  The reader and its receipt are revalidated. Errors and graph-dependent decisions
+  are never cached. A hit only saves a metadata query. The consuming Rust driver
+  still owns the unrepresented request.
+* The optional constructor flag `--parallel-components` runs three independent
+  Cargo builds with two jobs each. Use a host with enough memory. Debug Cargo
+  executable builds use a 32 KiB estimated function group cap. A single large
+  function can exceed the cap. Explicit overrides, optimized configurations and
+  test builds keep their existing settings.
+
+## Reproduction
+
+Build from a clean committed checkout with the pinned SDK, TinyCC and the
+upstream Lust tree available to the candidate guard. Use new output paths.
+Set `TOOLS` to an existing scratch directory, `SDK` to the SDK root, `TCC` to the TinyCC installation, and `OUT` to a
+new directory outside the checkout. Prime all six lockfiles as in Compiler set.
+
+```sh
+"$SDK/bin/rustc" --edition=2024 tools/build-native-toolchain.rs -o "$TOOLS/build-lustr"
+"$TOOLS/build-lustr" "$PWD" "$SDK" "$TCC" "$OUT" --release --parallel-components
+python3 tools/test-retained-cargo-work.py --package "$OUT/toolchain" --output "$OUT/work.jsonl"
+```
+
+The blueFe pairing runner in `tools/bluefe-lustr-pairing.py` checks the
+source revision, tree, package digests and SDK. Use its local integration branch
+with this candidate. Its strict async workload remains a replacement gate.
+A compatibility pass with a driver entry fails it. Driver-free projection and
+isolated solver dependencies establish different facts. The pinned next solver
+still needs an interner and inference delegate over the live native program.
+
+## Local results on x86-64 Linux
+
+The [paired identities](evidence/retained-cargo-20261226/pairing.json) bind the
+clean development package at `93d225b2` to blueFe `c36beadf400d`. The archive
+and public entry guards passed. The native suite passed 432 tests at
+`fdb254f1`. The development package passed 65 installed contract tests,
+including a new test that replaces a dependency with a different implementation
+and then with a scalar-only dependency. Its public root test runs also passed.
+The [process trace summary](evidence/retained-cargo-20261226/planning.json)
+records the Cargo and tool-hashing processes actually launched by the planner.
+This test uses a query-only spy and an independently traced daemon.
+
+In the [four application replays before the cache change](evidence/retained-cargo-20261226/projects-3.json)
+and [after it](evidence/retained-cargo-20261226/projects-6.json), the same four
+pinned project archives each underwent clean, no-op, edit and revert checks with
+the SDK and Lustr. Each edited library rebuilt once. On three projects, both edit
+and revert saved a separate metadata-reader driver entry. The fourth already
+used a single driver. All four still invoked the full compiler for the crate.
+The public record omits project names, paths, private source edits and dependency
+identities. The coordinator retains those locally. The earlier work trace named
+the metadata-only backend callback `link`. The newer trace distinguishes
+`metadata` from a real link.
+
+The [optimized package](evidence/retained-cargo-20261226/paired-build.json)
+was built from `fdb254f1` before the metadata reuse change. Its [work counts](evidence/retained-cargo-20261226/work-5.json)
+cover one, 512 and 2,048 helpers with the driver disabled. A private edit,
+including a change in source width, rechecked a single function in each case.
+The [development package at 93d225b2](evidence/retained-cargo-20261226/work-6.json)
+passed the same 36 operations after metadata reuse landed. The complete build
+can still compile a larger object group and link a binary.
+
+The [204 Cargo observations](evidence/retained-cargo-20261226/paired-edits.jsonl)
+include cold, no-op, 12 same-width edits, wider edit, invalid edit and repair.
+The two compilers alternate order and have separate caches and targets.
+Each successful build ran and produced the expected integer. The plain 512-helper
+check medians were 32.0 ms for Lustr and 95.7 ms for the SDK. Build medians were
+257.8 and 194.7 ms. The async 512-helper cases were slower in both operations and
+used the Rust driver even though the linker retained the native helper symbols.
+This was a shared host with other work running. The timings are diagnostic.
+These Cargo timings have no matched pristine Lust arm or overall performance qualification.
+
+To repeat the diagnostic with the matching package, copy
+[the runner](evidence/retained-cargo-20261226/paired-edits.py) to an empty short
+directory, create `cargohome` there and symlink `pkg` to the constructor output.
+Export `SDK` and run the following from that directory.
+
+```sh
+python3 paired-edits.py local 12 plain/512/dev mixed/512/dev mixed/1/dev > paired-edits.jsonl
+```
+
+## Direct compiler comparison
+
+The [direct runner](evidence/retained-cargo-20261226/direct.py) measured the
+optimized package above against both pinned pristine Lust executables and the
+pinned Rust SDK on a shared Linux host. This bypasses Cargo and uses the
+direct command's artifact settings. Do not compare these absolute times with
+the Cargo default debug timings. Each program calls 512 integer helpers.
+Each compiler saw the same source bytes and changed one literal per edit.
+Check and build used separate worker directories. The Lustr host driver was
+forbidden. Every successful build executed and matched an independent integer
+calculation. All three tools rejected the type error and recovered.
+
+The [738 observations](evidence/retained-cargo-20261226/direct.jsonl.gz)
+include cold requests, no-ops, edits, rejection and repair. All six invocation
+orders ran ten times per operation. The [summary](evidence/retained-cargo-20261226/direct-summary.json)
+uses 20,000 bootstrap draws of ten paired six-order blocks with replacement.
+Ratios divide total reference time by total Lustr time. Times are milliseconds.
+The 95% intervals are conditional on this workload and host.
+
+| Body edit | Median Lust | Median Lustr | Median Rust | Lust / Lustr 95% | Rust / Lustr 95% |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Check | 11.54 | 14.55 | 80.36 | 0.811–1.448 | 3.745–6.301 |
+| Build | 14.71 | 13.76 | 138.98 | 0.938–1.260 | 7.977–10.156 |
+
+The [near-Lust policy](practical-performance.md) requires a lower bound of at
+least 0.9091 for both operations. The check interval crosses this threshold.
+Lustr beat the incremental Rust SDK on this limited input, with
+insufficient evidence for near-Lust performance across both operations.
+The complete compiler and other profiles remain unqualified.
+
+For a local repeat, copy the direct runner beside the same `pkg` symlink in
+a fresh short directory. Export `SDK` and `PRISTINE` as the pinned installation
+roots. Run `python3 direct.py warm 60 > direct.jsonl`. The runner also creates
+`subset-warm/summary.json`.

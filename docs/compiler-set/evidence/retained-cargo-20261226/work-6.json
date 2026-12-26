@@ -1,0 +1,86 @@
+{
+  "driver_forbidden": true,
+  "operations": [
+    {
+      "edit": 1,
+      "helpers": 1,
+      "invalid_status": 101,
+      "noop_entries": 0,
+      "operation": "check",
+      "prime": 2,
+      "repair": 0,
+      "retained_worker": true,
+      "wider_edit": 1
+    },
+    {
+      "edit": 1,
+      "helpers": 1,
+      "invalid_status": 101,
+      "noop_entries": 0,
+      "operation": "build",
+      "prime": 2,
+      "repair": 0,
+      "retained_worker": true,
+      "wider_edit": 1
+    },
+    {
+      "edit": 1,
+      "helpers": 512,
+      "invalid_status": 101,
+      "noop_entries": 0,
+      "operation": "check",
+      "prime": 513,
+      "repair": 0,
+      "retained_worker": true,
+      "wider_edit": 1
+    },
+    {
+      "edit": 1,
+      "helpers": 512,
+      "invalid_status": 101,
+      "noop_entries": 0,
+      "operation": "build",
+      "prime": 513,
+      "repair": 0,
+      "retained_worker": true,
+      "wider_edit": 1
+    },
+    {
+      "edit": 1,
+      "helpers": 2048,
+      "invalid_status": 101,
+      "noop_entries": 0,
+      "operation": "check",
+      "prime": 2049,
+      "repair": 0,
+      "retained_worker": true,
+      "wider_edit": 1
+    },
+    {
+      "edit": 1,
+      "helpers": 2048,
+      "invalid_status": 101,
+      "noop_entries": 0,
+      "operation": "build",
+      "prime": 2049,
+      "repair": 0,
+      "retained_worker": true,
+      "wider_edit": 1
+    }
+  ],
+  "package": {
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "90ef2cddde576381cc2e1f1ace445f3374a9589bbb7842339732e469ba6ad736",
+      "bin/lust-core": "030bedeaefd540cc685f8914eb13b282555fa434a632856f323be442ff70d0d1",
+      "bin/lustr": "11d0bc8dcdd5d216dc74ab74b419638463645dba4ac08411393979d3d614e1ab",
+      "lib/liblustr_native_core.so": "fe707a3dc689e1d84620ae46e084b4216ab72b72a351f6a341a33b3cd9b6c406",
+      "libexec/lustr-host-proc-macro/bin/lustr-rustc-host-proc-macro": "8b574d32e04a7fdca447bd93d4680d6def35bd88e8c54723c11e2aee369ff86e"
+    },
+    "source_commit": "93d225b2e4da68f8bd36c24e197cf217c12f2582",
+    "source_tree": "d1b84725f3c0acaa49b0d7302409006e83e874f4"
+  },
+  "performance_qualified": false
+}

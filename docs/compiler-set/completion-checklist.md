@@ -25,6 +25,18 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+The [December 26 implementation record](retained-cargo-20261226.md) updates the
+historical baseline below. Integration owner, base `3a8d2c63`, compiler candidate
+`93d225b2`. P0 repaired dependency resolution, archive validation and the stale
+transitive dependency hash. P1/P2/P7 have installed controls for checked associated
+lifetimes and renamed direct dependencies in the public library and metadata
+modules. P3/P9 bound unoptimized debug codegen groups and count actual work.
+These packages remain active. P6/P10 still require the independent mixed path.
+The next acceptance operation is the changed async caller in blueFe's paired
+check and build with driver entry forbidden. It requires genuine lowering and
+shared type and borrow facts. Keep the passing projection and dependency edits
+in the same gate and preserve diagnostics on invalid inputs.
+
 This queue makes sections 0–7 executable; it does not replace their completion
 conditions. Status means **READY**, **ACTIVE**, **WAITING**, **VERIFYING** or
 **DONE**. READY means useful implementation can start, not that every acceptance
