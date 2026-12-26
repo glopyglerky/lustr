@@ -5169,7 +5169,7 @@ fn collect_with_definitions_inner(
                     errs.push(not_yet("L0614", imp.span, "negative impls"));
                     continue;
                 }
-                let ids = impl_ids[item_idx].as_ref().expect("an impl item has impl ids");
+                let ids = &impl_ids[&item_idx];
                 let parent = ids.path.0;
                 for (k, def) in imp.fns.iter().enumerate() {
                     if let Some(b) = def.body {
@@ -6755,7 +6755,7 @@ pub(crate) fn top_fn_hashes(ast: &Ast, interner: &Interner, stable: crate::def::
                 if imp.is_negative {
                     continue;
                 }
-                let ids = impl_ids[item_idx].as_ref().expect("an impl item has impl ids");
+                let ids = &impl_ids[&item_idx];
                 for (k, def) in imp.fns.iter().enumerate() {
                     if let Some(b) = def.body {
                         out.insert(b, ids.methods[k].0);
@@ -7218,14 +7218,17 @@ fn register_assoc_consts(
     let ast_arc = p.ast.clone();
     let ast = &*ast_arc;
     // The impl paths the fn pass gave each impl (`def::impl_ids`).
-    let impl_ids = crate::def::impl_ids(p.stable_crate, ast, &p.interner);
+    // Most impls have no associated constants. Compute their shared paths
+    // only if a constant actually needs an impl parent.
+    let impl_ids = std::cell::OnceCell::new();
     let mut inherent_seen: Vec<(DefId, Sym)> = Vec::new();
     for (item_idx, item) in ast.items.iter().enumerate() {
         let ItemKind::Impl(imp) = &item.kind else { continue };
         if imp.is_negative || imp.consts.is_empty() {
             continue;
         }
-        let parent_hash = impl_ids[item_idx].as_ref().expect("an impl item has impl ids").path.0;
+        let ids = impl_ids.get_or_init(|| crate::def::impl_ids(p.stable_crate, ast, &p.interner));
+        let parent_hash = ids[&item_idx].path.0;
         let impl_def = DefId { krate: p.krate, hash: parent_hash };
         let owner = match ast.ty(imp.self_ty) {
             _ if imp.in_body => body_impl_owner(p, impl_def),

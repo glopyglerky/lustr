@@ -2004,7 +2004,7 @@ fn fn_keys(ast: &Ast, fn_loc: &[(usize, Option<usize>)], interner: &Interner, st
                 key(hash, path, true, d.name)
             }
             (ItemKind::Impl(imp), Some(k)) => {
-                let (hash, path) = impl_ids[item].as_ref().unwrap().methods[k].clone();
+                let (hash, path) = impl_ids[&item].methods[k].clone();
                 key(hash, path, false, imp.fns[k].name)
             }
             _ => unreachable!("fn_loc points at a function"),

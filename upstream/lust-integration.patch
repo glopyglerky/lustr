@@ -6886,7 +6886,7 @@ index b345e1ed639e2ee95c51087067b2cda839893c6b..6138dc1153b080c82941d059232dbc0d
          }
          let mut t = self.resolve(ct);
 diff --git a/src/check/collect.rs b/src/check/collect.rs
-index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..ef9778945df72cf6fad72a9ee81fc2afcbe8166c 100644
+index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..51af74a6f6856c1dbb2ed316e15f0f994559076f 100644
 --- a/src/check/collect.rs
 +++ b/src/check/collect.rs
 @@ -398,6 +398,9 @@ pub struct Program {
@@ -7040,6 +7040,15 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..ef9778945df72cf6fad72a9ee81fc2af
          match &item.kind {
              ItemKind::Fn(def) => {
                  let hash = crate::def::free_fn_hash(p.stable_crate, &[], interner.get(def.name));
+@@ -5086,7 +5169,7 @@ pub fn collect_reuse(
+                     errs.push(not_yet("L0614", imp.span, "negative impls"));
+                     continue;
+                 }
+-                let ids = impl_ids[item_idx].as_ref().expect("an impl item has impl ids");
++                let ids = &impl_ids[&item_idx];
+                 let parent = ids.path.0;
+                 for (k, def) in imp.fns.iter().enumerate() {
+                     if let Some(b) = def.body {
 @@ -5165,7 +5248,12 @@ pub fn collect_reuse(
                              p.regions.impl_regions.insert(impl_def, head);
                          }
@@ -7091,7 +7100,36 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..ef9778945df72cf6fad72a9ee81fc2af
  /// The parts of field type `fty` of Adt `id` that rustc's derive bounds
  /// on top of `T: Trait` per type param: every path type whose first
  /// segment names a type param, with more segments (`T::Item`, also inside
-@@ -8394,7 +8488,10 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
+@@ -6661,7 +6755,7 @@ pub(crate) fn top_fn_hashes(ast: &Ast, interner: &Interner, stable: crate::def::
+                 if imp.is_negative {
+                     continue;
+                 }
+-                let ids = impl_ids[item_idx].as_ref().expect("an impl item has impl ids");
++                let ids = &impl_ids[&item_idx];
+                 for (k, def) in imp.fns.iter().enumerate() {
+                     if let Some(b) = def.body {
+                         out.insert(b, ids.methods[k].0);
+@@ -7124,14 +7218,17 @@ fn register_assoc_consts(
+     let ast_arc = p.ast.clone();
+     let ast = &*ast_arc;
+     // The impl paths the fn pass gave each impl (`def::impl_ids`).
+-    let impl_ids = crate::def::impl_ids(p.stable_crate, ast, &p.interner);
++    // Most impls have no associated constants. Compute their shared paths
++    // only if a constant actually needs an impl parent.
++    let impl_ids = std::cell::OnceCell::new();
+     let mut inherent_seen: Vec<(DefId, Sym)> = Vec::new();
+     for (item_idx, item) in ast.items.iter().enumerate() {
+         let ItemKind::Impl(imp) = &item.kind else { continue };
+         if imp.is_negative || imp.consts.is_empty() {
+             continue;
+         }
+-        let parent_hash = impl_ids[item_idx].as_ref().expect("an impl item has impl ids").path.0;
++        let ids = impl_ids.get_or_init(|| crate::def::impl_ids(p.stable_crate, ast, &p.interner));
++        let parent_hash = ids[&item_idx].path.0;
+         let impl_def = DefId { krate: p.krate, hash: parent_hash };
+         let owner = match ast.ty(imp.self_ty) {
+             _ if imp.in_body => body_impl_owner(p, impl_def),
+@@ -8394,7 +8491,10 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,
@@ -7103,7 +7141,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..ef9778945df72cf6fad72a9ee81fc2af
              }
          } else if segs.len() == 2 {
              // `Self::f(..)` names the impl type `Self` means here.
-@@ -10514,13 +10611,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
+@@ -10514,13 +10614,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
          // `OnceCell<T>` is std's `UnsafeCell<Option<T>>`: its source
          // fields (the `Option<T>` and a `PhantomData`) with the niche
          // hidden.
@@ -9406,6 +9444,134 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..642aab0d70d65f77af683da69dc21c4c
          drop(theirs);
          assert!(client_gone(ours.as_raw_fd()));
      }
+diff --git a/src/def.rs b/src/def.rs
+index e9d55dd33a2a43197eb93705fe80d38eeea8fcd2..64c10416e40e86fc823b4e14b69f0ea9ddbe10a2 100644
+--- a/src/def.rs
++++ b/src/def.rs
+@@ -303,7 +303,7 @@ pub struct ImplIds {
+     pub methods: Vec<(DefPathHash, String)>,
+ }
+ 
+-/// The identity of every impl block, by item index (None for other items). The header is
++/// The identity of every impl block, by item index (other items are absent). The header is
+ /// the impl's self type and, for a trait impl, its trait, as canonical text with generic
+ /// type args (`Clone for Foo<T>`, `Foo<u8>` for an inherent impl; `header_ty_text`). The
+ /// impl's own path takes an ordinal among impls of the same header, in item order. A
+@@ -315,11 +315,18 @@ pub struct ImplIds {
+ /// impl of it was added, and every caller and inline copy recompiled (rel-cache, merge 1
+ /// of the tsgo replay: 285 units). The driver's `fn_keys` and `collect` both use this.
+ ///
+-/// The header texts and the paths are made on the pool (tsgo: a few ms a call, several
+-/// calls a build); only the ordinals count in item order, here.
+-pub fn impl_ids(krate: StableCrateHash, ast: &crate::ast::Ast, interner: &crate::intern::Interner) -> Vec<Option<ImplIds>> {
+-    let headers: Vec<Option<String>> = crate::pool::par_map(&ast.items, |item| {
+-        let crate::ast::ItemKind::Impl(imp) = &item.kind else { return None };
++/// Only schedule real impls. This runs on body edits, including crates with
++/// thousands of unrelated functions and no impls. The two parallel passes
++/// preserve AST order so ordinal assignment stays independent of scheduling.
++pub fn impl_ids(krate: StableCrateHash, ast: &crate::ast::Ast, interner: &crate::intern::Interner) -> crate::intern::FxMap<usize, ImplIds> {
++    let impls: Vec<_> = ast.items.iter().enumerate().filter_map(|(i, item)| match &item.kind {
++        crate::ast::ItemKind::Impl(imp) => Some((i, imp)),
++        _ => None,
++    }).collect();
++    if impls.is_empty() {
++        return Default::default();
++    }
++    let headers = crate::pool::par_map(&impls, |(_, imp)| {
+         let mut header = String::new();
+         if let Some(t) = &imp.trait_ref {
+             if imp.is_negative {
+@@ -329,35 +336,33 @@ pub fn impl_ids(krate: StableCrateHash, ast: &crate::ast::Ast, interner: &crate:
+             header.push_str(" for ");
+         }
+         header_ty_text(ast, interner, imp.self_ty, &mut header);
+-        Some(header)
++        header
+     });
+     let mut impl_ordinals: crate::intern::FxMap<&str, u32> = Default::default();
+     let mut method_ordinals: crate::intern::FxMap<(&str, &str), u32> = Default::default();
+-    let ordinals: Vec<Option<(u32, Vec<u32>)>> = ast
+-        .items
++    let ordinals: Vec<(u32, Vec<u32>)> = impls
+         .iter()
+         .zip(&headers)
+-        .map(|(item, header)| {
+-            let (crate::ast::ItemKind::Impl(imp), Some(header)) = (&item.kind, header) else { return None };
++        .map(|((_, imp), header)| {
+             let next = |n: &mut u32| {
+                 *n += 1;
+                 *n - 1
+             };
+             let ordinal = next(impl_ordinals.entry(header.as_str()).or_insert(0));
+             let methods = imp.fns.iter().map(|f| next(method_ordinals.entry((header.as_str(), interner.get(f.name))).or_insert(0))).collect();
+-            Some((ordinal, methods))
++            (ordinal, methods)
+         })
+         .collect();
+-    let at: Vec<usize> = (0..ast.items.len()).collect();
+-    crate::pool::par_map(&at, |&i| {
+-        let (crate::ast::ItemKind::Impl(imp), Some(header), Some((ordinal, method_ordinals))) = (&ast.items[i].kind, &headers[i], &ordinals[i]) else {
+-            return None;
+-        };
++    let positions: Vec<_> = (0..impls.len()).collect();
++    crate::pool::par_map(&positions, |&pos| {
++        let (item, imp) = impls[pos];
++        let header = &headers[pos];
++        let (ordinal, method_ordinals) = &ordinals[pos];
+         let path = impl_path(krate, &[], header, *ordinal);
+         let (parent, parent_text) = impl_path(krate, &[], header, 0);
+         let methods = imp.fns.iter().zip(method_ordinals).map(|(f, &n)| child_path(parent, &parent_text, DefKind::Method, interner.get(f.name), n)).collect();
+-        Some(ImplIds { path, methods })
+-    })
++        (item, ImplIds { path, methods })
++    }).into_iter().collect()
+ }
+ 
+ /// The canonical text of a type in an impl header (`impl_ids`): paths with their generic
+@@ -771,6 +776,31 @@ mod tests {
+         assert_ne!(a, free_fn_path(stable_crate_hash("file:src/main.rs", "lib", "main", false), &[], "run").0, "target kind");
+     }
+ 
++    #[test]
++    fn sparse_impl_paths_use_ast_indices_and_source_order() {
++        let ids = |src: &str| {
++            let interner = crate::intern::Interner::default();
++            let known = crate::intern::Known::new(&interner);
++            let lexed = crate::lexer::lex(src, crate::diag::FileId(0), 0, &interner).unwrap();
++            let ast = crate::parser::parse(&lexed, &interner, &known).unwrap();
++            impl_ids(StableCrateHash(7), &ast, &interner)
++        };
++        let free: String = (0..512).map(|i| format!("fn helper{i}() {{}}\n")).collect();
++        assert_eq!(ids(&free).capacity(), 0);
++        let first = "struct S; impl S { fn f() {} }";
++        let second = "impl S { fn g() {} }";
++        let single = ids(&format!("{free}{first}"));
++        assert_eq!(single.len(), 1);
++        let dense = ids(&format!("{first}{second}"));
++        let sparse = ids(&format!("{first}{free}{second}"));
++        assert_eq!(sparse.len(), 2);
++        assert_eq!(single[&513].methods, dense[&1].methods);
++        assert_eq!(sparse[&1].path, dense[&1].path);
++        assert_eq!(sparse[&514].path, dense[&2].path);
++        assert_ne!(sparse[&1].path, sparse[&514].path);
++        assert_eq!(sparse[&514].methods, dense[&2].methods);
++    }
++
+     /// A method's identity is its parent impl plus its name: same-named methods
+     /// on different types, and in different same-header impl blocks, differ.
+     /// A method's id follows its impl's header (self type and trait, with generic args) and
+@@ -785,8 +815,9 @@ mod tests {
+             let lexed = crate::lexer::lex(src, crate::diag::FileId(0), 0, &interner).unwrap();
+             let ast = crate::parser::parse(&lexed, &interner, &known).unwrap();
+             let mut out = Vec::new();
+-            for (item, ids) in ast.items.iter().zip(impl_ids(StableCrateHash(7), &ast, &interner)) {
+-                if let (crate::ast::ItemKind::Impl(imp), Some(ids)) = (&item.kind, ids) {
++            let mut all = impl_ids(StableCrateHash(7), &ast, &interner);
++            for (i, item) in ast.items.iter().enumerate() {
++                if let (crate::ast::ItemKind::Impl(imp), Some(ids)) = (&item.kind, all.remove(&i)) {
+                     out.extend(imp.fns.iter().zip(ids.methods).map(|(f, (h, _))| (interner.get(f.name).to_string(), h)));
+                 }
+             }
 diff --git a/src/diag.rs b/src/diag.rs
 index cc2181be23026dbf2ac0d57720504941c02be9c8..3f267d5ad294e5f526d18352314ca086a4165fc0 100644
 --- a/src/diag.rs
@@ -11409,7 +11575,7 @@ index da28835400f894866adb85f436e2cbdf109797d7..c2a8d6a10a776fba1df984670ff8b994
          assert_eq!((back.stdout.as_str(), back.stderr.as_str(), back.code), (r.stdout.as_str(), r.stderr.as_str(), 1));
          assert!(decode_response(b"short").is_none());
 diff --git a/src/driver/compile.rs b/src/driver/compile.rs
-index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..8242e3b1ad2d139a3127945259aaf273ab1ae8f6 100644
+index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585fa187d570 100644
 --- a/src/driver/compile.rs
 +++ b/src/driver/compile.rs
 @@ -30,7 +30,7 @@ use crate::check::collect::{self, LocalDefId};
@@ -11663,6 +11829,15 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..8242e3b1ad2d139a3127945259aaf273
      if json {
          r.stdout = text;
      } else {
+@@ -1904,7 +2004,7 @@ fn fn_keys(ast: &Ast, fn_loc: &[(usize, Option<usize>)], interner: &Interner, st
+                 key(hash, path, true, d.name)
+             }
+             (ItemKind::Impl(imp), Some(k)) => {
+-                let (hash, path) = impl_ids[item].as_ref().unwrap().methods[k].clone();
++                let (hash, path) = impl_ids[&item].methods[k].clone();
+                 key(hash, path, false, imp.fns[k].name)
+             }
+             _ => unreachable!("fn_loc points at a function"),
 @@ -2055,6 +2155,8 @@ fn resolved_setup(
      t: &mut Timer,
      visits: &mut Visits,

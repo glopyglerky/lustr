@@ -303,7 +303,7 @@ pub struct ImplIds {
     pub methods: Vec<(DefPathHash, String)>,
 }
 
-/// The identity of every impl block, by item index (None for other items). The header is
+/// The identity of every impl block, by item index (other items are absent). The header is
 /// the impl's self type and, for a trait impl, its trait, as canonical text with generic
 /// type args (`Clone for Foo<T>`, `Foo<u8>` for an inherent impl; `header_ty_text`). The
 /// impl's own path takes an ordinal among impls of the same header, in item order. A
@@ -315,11 +315,18 @@ pub struct ImplIds {
 /// impl of it was added, and every caller and inline copy recompiled (rel-cache, merge 1
 /// of the tsgo replay: 285 units). The driver's `fn_keys` and `collect` both use this.
 ///
-/// The header texts and the paths are made on the pool (tsgo: a few ms a call, several
-/// calls a build); only the ordinals count in item order, here.
-pub fn impl_ids(krate: StableCrateHash, ast: &crate::ast::Ast, interner: &crate::intern::Interner) -> Vec<Option<ImplIds>> {
-    let headers: Vec<Option<String>> = crate::pool::par_map(&ast.items, |item| {
-        let crate::ast::ItemKind::Impl(imp) = &item.kind else { return None };
+/// Only schedule real impls. This runs on body edits, including crates with
+/// thousands of unrelated functions and no impls. The two parallel passes
+/// preserve AST order so ordinal assignment stays independent of scheduling.
+pub fn impl_ids(krate: StableCrateHash, ast: &crate::ast::Ast, interner: &crate::intern::Interner) -> crate::intern::FxMap<usize, ImplIds> {
+    let impls: Vec<_> = ast.items.iter().enumerate().filter_map(|(i, item)| match &item.kind {
+        crate::ast::ItemKind::Impl(imp) => Some((i, imp)),
+        _ => None,
+    }).collect();
+    if impls.is_empty() {
+        return Default::default();
+    }
+    let headers = crate::pool::par_map(&impls, |(_, imp)| {
         let mut header = String::new();
         if let Some(t) = &imp.trait_ref {
             if imp.is_negative {
@@ -329,35 +336,33 @@ pub fn impl_ids(krate: StableCrateHash, ast: &crate::ast::Ast, interner: &crate:
             header.push_str(" for ");
         }
         header_ty_text(ast, interner, imp.self_ty, &mut header);
-        Some(header)
+        header
     });
     let mut impl_ordinals: crate::intern::FxMap<&str, u32> = Default::default();
     let mut method_ordinals: crate::intern::FxMap<(&str, &str), u32> = Default::default();
-    let ordinals: Vec<Option<(u32, Vec<u32>)>> = ast
-        .items
+    let ordinals: Vec<(u32, Vec<u32>)> = impls
         .iter()
         .zip(&headers)
-        .map(|(item, header)| {
-            let (crate::ast::ItemKind::Impl(imp), Some(header)) = (&item.kind, header) else { return None };
+        .map(|((_, imp), header)| {
             let next = |n: &mut u32| {
                 *n += 1;
                 *n - 1
             };
             let ordinal = next(impl_ordinals.entry(header.as_str()).or_insert(0));
             let methods = imp.fns.iter().map(|f| next(method_ordinals.entry((header.as_str(), interner.get(f.name))).or_insert(0))).collect();
-            Some((ordinal, methods))
+            (ordinal, methods)
         })
         .collect();
-    let at: Vec<usize> = (0..ast.items.len()).collect();
-    crate::pool::par_map(&at, |&i| {
-        let (crate::ast::ItemKind::Impl(imp), Some(header), Some((ordinal, method_ordinals))) = (&ast.items[i].kind, &headers[i], &ordinals[i]) else {
-            return None;
-        };
+    let positions: Vec<_> = (0..impls.len()).collect();
+    crate::pool::par_map(&positions, |&pos| {
+        let (item, imp) = impls[pos];
+        let header = &headers[pos];
+        let (ordinal, method_ordinals) = &ordinals[pos];
         let path = impl_path(krate, &[], header, *ordinal);
         let (parent, parent_text) = impl_path(krate, &[], header, 0);
         let methods = imp.fns.iter().zip(method_ordinals).map(|(f, &n)| child_path(parent, &parent_text, DefKind::Method, interner.get(f.name), n)).collect();
-        Some(ImplIds { path, methods })
-    })
+        (item, ImplIds { path, methods })
+    }).into_iter().collect()
 }
 
 /// The canonical text of a type in an impl header (`impl_ids`): paths with their generic
@@ -771,6 +776,31 @@ mod tests {
         assert_ne!(a, free_fn_path(stable_crate_hash("file:src/main.rs", "lib", "main", false), &[], "run").0, "target kind");
     }
 
+    #[test]
+    fn sparse_impl_paths_use_ast_indices_and_source_order() {
+        let ids = |src: &str| {
+            let interner = crate::intern::Interner::default();
+            let known = crate::intern::Known::new(&interner);
+            let lexed = crate::lexer::lex(src, crate::diag::FileId(0), 0, &interner).unwrap();
+            let ast = crate::parser::parse(&lexed, &interner, &known).unwrap();
+            impl_ids(StableCrateHash(7), &ast, &interner)
+        };
+        let free: String = (0..512).map(|i| format!("fn helper{i}() {{}}\n")).collect();
+        assert_eq!(ids(&free).capacity(), 0);
+        let first = "struct S; impl S { fn f() {} }";
+        let second = "impl S { fn g() {} }";
+        let single = ids(&format!("{free}{first}"));
+        assert_eq!(single.len(), 1);
+        let dense = ids(&format!("{first}{second}"));
+        let sparse = ids(&format!("{first}{free}{second}"));
+        assert_eq!(sparse.len(), 2);
+        assert_eq!(single[&513].methods, dense[&1].methods);
+        assert_eq!(sparse[&1].path, dense[&1].path);
+        assert_eq!(sparse[&514].path, dense[&2].path);
+        assert_ne!(sparse[&1].path, sparse[&514].path);
+        assert_eq!(sparse[&514].methods, dense[&2].methods);
+    }
+
     /// A method's identity is its parent impl plus its name: same-named methods
     /// on different types, and in different same-header impl blocks, differ.
     /// A method's id follows its impl's header (self type and trait, with generic args) and
@@ -785,8 +815,9 @@ mod tests {
             let lexed = crate::lexer::lex(src, crate::diag::FileId(0), 0, &interner).unwrap();
             let ast = crate::parser::parse(&lexed, &interner, &known).unwrap();
             let mut out = Vec::new();
-            for (item, ids) in ast.items.iter().zip(impl_ids(StableCrateHash(7), &ast, &interner)) {
-                if let (crate::ast::ItemKind::Impl(imp), Some(ids)) = (&item.kind, ids) {
+            let mut all = impl_ids(StableCrateHash(7), &ast, &interner);
+            for (i, item) in ast.items.iter().enumerate() {
+                if let (crate::ast::ItemKind::Impl(imp), Some(ids)) = (&item.kind, all.remove(&i)) {
                     out.extend(imp.fns.iter().zip(ids.methods).map(|(f, (h, _))| (interner.get(f.name).to_string(), h)));
                 }
             }
