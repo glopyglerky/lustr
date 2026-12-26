@@ -4,6 +4,39 @@ use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}, process:
 
 use super::{ImportFailure, Stamp, hash, stamp};
 
+// Metadata inspection can start an in-process rustc driver in a child of
+// a retained worker. Never use the daemon creator's observation settings
+// for subsequent clients. Restore the previous scope on errors and unwind.
+#[derive(Default)]
+pub(super) struct Observation {
+    path: Option<String>,
+    deny_driver: bool,
+}
+
+thread_local! {
+    static OBSERVATION: std::cell::RefCell<Observation> = std::cell::RefCell::default();
+}
+
+pub(super) struct Scope(Observation);
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        OBSERVATION.replace(std::mem::take(&mut self.0));
+    }
+}
+
+pub(super) fn observe(request: &crate::driver::Request) -> Scope {
+    let mut observation = Observation::default();
+    for (name, value) in request.client.env.iter().flatten() {
+        match name.as_str() {
+            "LUSTR_WORK_PATH" => observation.path = Some(value.clone()),
+            "LUSTR_DENY_RUST_DRIVER" => observation.deny_driver = value == "1",
+            _ => {}
+        }
+    }
+    Scope(OBSERVATION.replace(observation))
+}
+
 pub(super) struct Interface {
     pub name: String,
     pub suffix: String,
@@ -130,7 +163,13 @@ impl MetadataReader {
                 sdk_inputs.insert(path.clone(), stamp(&path)?);
             }
         }
-        let answer = Command::new(&inputs[0].0).arg("--lustr-read-crate-interface").arg(alias).arg(path)
+        let mut command = Command::new(&inputs[0].0);
+        command.env_remove("LUSTR_WORK_PATH").env_remove("LUSTR_DENY_RUST_DRIVER");
+        OBSERVATION.with_borrow(|obs| {
+            if let Some(path) = &obs.path { command.env("LUSTR_WORK_PATH", path); }
+            if obs.deny_driver { command.env("LUSTR_DENY_RUST_DRIVER", "1"); }
+        });
+        let answer = command.arg("--lustr-read-crate-interface").arg(alias).arg(path)
             .args(search_paths)
             .env_remove("LD_LIBRARY_PATH").output().map_err(|error| format!("start Rust metadata reader: {error}"))?;
         require_unchanged(inputs)?;

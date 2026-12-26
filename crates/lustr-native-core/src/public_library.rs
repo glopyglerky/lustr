@@ -11,6 +11,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 mod publication;
 #[path="public_library_import.rs"]
 mod imports;
+#[path="public_library_imports.rs"]
+mod libraries;
 #[path="public_executable_import.rs"]
 mod executable;
 #[path="public_macro_import.rs"]
@@ -152,7 +154,7 @@ impl Installed {
 }
 pub(crate) struct Owner {
     installed:Arc<Installed>, artifacts:Service, identity:String,
-    imported: Option<imports::Import>,
+    imported: Option<libraries::LibraryImports>,
     executable: Option<executable::ExecutableImports>,
     binary_output: Option<BinaryArtifact>,
 }
@@ -168,13 +170,14 @@ struct BinaryArtifact {
 }
 impl Owner {
     pub(crate) fn new(req:&driver::Request)->Result<Self,ImportFailure>{
+        let _observation = metadata_query::observe(req);
         let key=req.session.library.as_ref().ok_or("library identity absent")?;
         if !driver::library::request_supported(req){return Err("public library request context is not represented".into());}
         let installed=INSTALLED.get_or_init(Installed::load).clone()?;
         installed.unchanged()?;
-        let imported = if let Some(external) = &key.external {
+        let imported = if !key.external.is_empty() {
             if req.session.krate.manifest_path.is_none() { return Err("extern metadata requires the actual Cargo unit".into()); }
-            Some(imports::Import::read_for_library(external, &installed, &key.search_paths)?)
+            Some(libraries::LibraryImports::open(&key.external, &installed, &key.search_paths)?)
         } else { None };
         let context=Context{crate_name:key.crate_name.clone(),metadata:key.metadata.clone(),extra_filename:key.extra_filename.clone(),
             source:key.source_path.clone(),cwd:key.working_directory.to_str().ok_or("library cwd is not Unicode")?.into(),
@@ -196,27 +199,27 @@ impl Owner {
             return req.session.library.as_ref().and_then(|key| key.executable_dependencies.as_ref())
                 .is_some_and(|inputs| executable.unchanged(inputs, req.cmd != driver::Cmd::Check));
         }
-        match (&self.imported, req.session.library.as_ref().and_then(|key| key.external.as_ref())) {
-            (Some(imported), Some(external)) => imported.unchanged(&external.artifact),
-            (None, None) => true,
-            _ => false,
-        }
+        req.session.library.as_ref().is_some_and(|key| match &self.imported {
+            Some(imported) => imported.unchanged(&key.external),
+            None => key.external.is_empty(),
+        })
     }
     pub(crate) fn refresh_imports(&mut self, req: &driver::Request) -> Result<(), ImportFailure> {
+        let _observation = metadata_query::observe(req);
         self.installed.unchanged()?;
         if self.import_is_current(req) { return Ok(()); }
         let key = req.session.library.as_ref().ok_or("library identity absent")?;
         // Validate the entire replacement before publishing any new facts.
         // A malformed or changing input leaves the previous owner and checked
         // generation intact, and fails this request without compiler retry.
-        let imported = key.external.as_ref().map(|input|
-            imports::Import::read_for_library(input, &self.installed, &key.search_paths))
-            .transpose()?;
+        let imported = if key.external.is_empty() { None } else {
+            Some(libraries::LibraryImports::open(&key.external, &self.installed, &key.search_paths)?)
+        };
         let executable = key.executable_dependencies.as_ref()
             .map(|inputs| executable::ExecutableImports::open(inputs, &key.search_paths, &self.installed,
                 req.cmd != driver::Cmd::Check, req.session.profile.panic_abort, &key.working_directory))
             .transpose()?;
-        if imported.as_ref().is_some_and(|value| !value.unchanged(&key.external.as_ref().unwrap().artifact))
+        if imported.as_ref().is_some_and(|value| !value.unchanged(&key.external))
             || executable.as_ref().is_some_and(|value| !value.unchanged(key.executable_dependencies.as_ref().unwrap(), req.cmd != driver::Cmd::Check)) {
             return Err("extern inputs changed during generation refresh".into());
         }
@@ -261,6 +264,7 @@ impl Owner {
         let mut response=driver::Response::default();
         let mut dependency_lint_ready=false;
         let mut import_used = false;
+        let mut unused_aliases: Option<Vec<String>> = None;
         let outcome=(||->Result<(),String>{
             if let Some(root)=&report_root {
                 if !root.is_absolute() || !root.is_dir(){return Err("library report directory must be an existing absolute directory".into());}
@@ -322,6 +326,9 @@ impl Owner {
             let used = self.imported.as_ref().filter(|imported| functions.iter().flat_map(|function| function.calls())
                 .any(|id| imported.owns(*id)));
             import_used = used.is_some();
+            unused_aliases = Some(self.imported.iter().flat_map(|group| &group.crates)
+                .filter(|dependency| !functions.iter().flat_map(|function| function.calls()).any(|id| dependency.owns(*id)))
+                .map(|dependency| dependency.facts.alias.clone()).collect());
             let metadata_context = if state.standard {
                 Some(match used {
                     Some(imported) => imported.standard_sdk.as_ref().ok_or("the imported crate has no matching standard SDK context")?,
@@ -423,8 +430,8 @@ impl Owner {
             && (self.imported.is_none() || response.code == 0 || import_used) {
             // Completed scalar bodies expose every reference to an admitted
             // dependency as an actual checked call edge.
-            let unused = self.imported.as_ref().filter(|_| !import_used)
-                .map(|imported| imported.facts.alias.as_str()).into_iter().collect::<Vec<_>>();
+            let unused = unused_aliases.unwrap_or_else(|| self.imported.iter().flat_map(|group| &group.crates)
+                .filter(|_| !import_used).map(|imported| imported.facts.alias.clone()).collect());
             let lint=json!({"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":unused});
             response.stderr.insert_str(0,&format!("{lint}\n"));
         }

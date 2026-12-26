@@ -186,6 +186,7 @@ fn inspect(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
     }
     let mut request = Request { alias: alias.clone(), artifact, sdk_lib, search_paths: directories, interface: None };
+    crate::entering_driver("metadata-reader");
     let result = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&params, &mut request));
     if result != ExitCode::SUCCESS {
         return Ok(result);

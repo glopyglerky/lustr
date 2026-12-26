@@ -1365,6 +1365,9 @@ pub struct Scope {
     /// inherent methods, whose calls prove it (borrowck `call_sig_with`);
     /// every other item keeps the L0203 reject.
     pub type_outlives: bool,
+    /// Associated-item conditions also preserve concrete type outlives
+    /// clauses. Their compatibility is checked against the impl header.
+    pub associated_outlives: bool,
     /// The regioned `Self` type of an impl, for signatures resolved in
     /// `RegionMode::Keep` (`self_ty` stays the erased one).
     pub self_ty_regioned: Option<Ty>,
@@ -5026,7 +5029,7 @@ pub(crate) fn bound_predicates(
             Ok(_) if interner.get(lt.name) == "static" => out.push(Predicate::TypeOutlives(lhs, Region::Static)),
             // `T: 'a` on a fn or inherent method: its calls prove it.
             Ok(_) if scope.type_outlives
-                && matches!(tys.kind(lhs), TyKind::Param(_))
+                && (matches!(tys.kind(lhs), TyKind::Param(_)) || scope.associated_outlives)
                 && let Some(&(_, i)) = scope.lifetimes.iter().find(|(n, _)| *n == lt.name) =>
             {
                 out.push(Predicate::TypeOutlives(lhs, Region::Param(i)))
@@ -5805,6 +5808,34 @@ mod associated_item_predicate_tests {
         let errors = collect(&invalid).err().expect("a stricter item condition must not erase its argument regions");
         assert!(errors.iter().any(|error| error.code == "L0617"), "{errors:?}");
         if let Err(errors) = collect(&invalid.replace("impl<'a,", "impl<'a: 'static,")) { panic!("impl-wide fact proves the condition: {errors:?}"); }
+    }
+
+    #[test]
+    fn reference_family_impl_checks_repeated_outlives_conditions() {
+        for assignment in [
+            "type View<'a> = &'a u32;",
+            "type View<'a> where Self: 'a = &'a u32;",
+            "type View<'a> = &'a u32 where Self: 'a;",
+            "type View<'a> = &'a u32 where Self: 'static;",
+            "type View<'a> where Self: 'a = &'a u32 where Self: 'static;",
+        ] {
+            let source = format!("struct Codec; trait Family {{ type View<'a> where Self: 'a; }} impl Family for Codec {{ {assignment} }} fn main() {{}}");
+            if let Err(errors) = collect(&source) { panic!("valid reference family with {assignment:?}: {errors:?}"); }
+        }
+        for assignment in [
+            "type View<'a> = &'static u32;",
+            "type View<'a> = &'a mut u32;",
+            "type View<'a> where 'a: 'static = &'a u32;",
+            "type View<'a> where Self: Copy = &'a u32;",
+            "type View<'a> where &'a u32: 'static = &'a u32;",
+            "type View<'a> = &'a u32 where 'a: 'static;",
+            "type View<'a> = &'a u32 where Self: Copy;",
+            "type View<'a> = &'a u32 where &'a u32: 'static;",
+            "type View<'a> where Self: 'a = &'a u32 where &'a u32: 'static;",
+        ] {
+            let source = format!("struct Codec; trait Family {{ type View<'a> where Self: 'a; }} impl Family for Codec {{ {assignment} }} fn main() {{}}");
+            assert!(collect(&source).is_err(), "unrepresented or stronger assignment accepted: {source}");
+        }
     }
 
     #[test]
@@ -7567,6 +7598,7 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
                 let cx = p.gx.resolve_cx(&p.type_names, &p.aliases);
                 let mut seed = scope.clone();
                 seed.type_outlives = true;
+                seed.associated_outlives = true;
                 let (own, own_scope) = build_generics_shifted(
                     &p.ast, &p.interner, &p.known, &cx, &mut p.tys,
                     &at_params, &at_where, generics.params.len() as u32, &seed, errs,
@@ -7994,6 +8026,7 @@ pub fn finish_trait_impl(
         }
         let mut item_scope = scope.clone();
         item_scope.type_outlives = true;
+        item_scope.associated_outlives = true;
         let (own, own_scope, region_predicates) = {
             let cx = p.gx.resolve_cx(&p.type_names, &p.aliases);
             let (own, own_scope) = build_generics_shifted(
@@ -14256,16 +14289,25 @@ fn check_reference_family_assignment(
     // first parameter of the impl item's own binder.
     let region = Region::Param(0);
     if !unit || !rec.generics.params.is_empty() || !rec.generics.predicates.is_empty()
-        || declaration.single_lifetime() != Some(region) || !declaration.region_predicates.is_empty()
-        || !declaration.region_facts.is_empty() || !declaration.generics.predicates.is_empty()
+        || declaration.single_lifetime() != Some(region)
+        || !declaration.region_facts.is_empty()
+        || declaration.region_predicates.iter().chain(&declaration.generics.predicates)
+            .any(|predicate| !matches!(predicate, Predicate::TypeOutlives(..)))
         || !matches!(p.tys.kind(assignment.value), TyKind::Ref(actual, Mut::Shared, inner)
             if actual == region && ProjectionReferent::from_type(&p.tys, inner).is_some())
     {
         errs.push(not_yet("L0621", span, "this generic associated type implementation"));
         return;
     }
+    // An impl may repeat the trait item's `where Self: 'a` clause. Prove
+    // each written condition under the impl header, rather than assuming
+    // the item's own conditions and making compatibility vacuous. The
+    // admitted receiver is a nongeneric unit struct, so this proof covers
+    // all values of the associated lifetime without erasing it.
+    let mut required = vec![Predicate::TypeOutlives(receiver, region)];
+    required.extend(declaration.region_predicates.iter().chain(&declaration.generics.predicates).copied());
     errs.extend(crate::check::outlives::check_requirements(
-        p, &[receiver], &[], &[], &[Predicate::TypeOutlives(receiver, region)], span,
+        p, &[receiver], &[], &[], &required, span,
     ));
 }
 

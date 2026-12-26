@@ -23,7 +23,7 @@ FILES=[
  "crates/lustr-native-core/Cargo.toml","crates/lustr-native-core/Cargo.lock",
  "crates/lustr-native-core/src/library_history.rs","crates/lustr-native-core/src/native_library.rs","crates/lustr-native-core/src/native_completion.rs",
  "crates/lustr-native-core/src/library_artifact.rs","crates/lustr-native-core/src/metadata_archive.rs",
- "crates/lustr-native-core/src/public_library.rs","crates/lustr-native-core/src/public_library_import.rs",
+ "crates/lustr-native-core/src/public_library_imports.rs", "crates/lustr-native-core/src/public_library.rs","crates/lustr-native-core/src/public_library_import.rs",
  "crates/lustr-native-core/src/public_executable_import.rs","crates/lustr-native-core/src/public_macro_import.rs",
  "crates/lustr-native-core/src/public_metadata_query.rs",
  "crates/lustr-native-core/src/unit_object.rs","crates/lustr-native-core/src/unit_publication.rs",

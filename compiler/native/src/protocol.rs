@@ -687,7 +687,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     let mut crate_flags = CrateFlags::default();
     let (mut library_name, mut library_metadata, mut library_extra, mut library_cwd) = (None,None,None,None);
     let (mut library_cfg, mut library_check_cfg, mut library_search) = (Vec::new(),Vec::new(),Vec::new());
-    let mut library_external = None;
+    let mut library_external = Vec::new();
     let mut executable_artifacts = false;
     let mut standalone = false;
     let mut single_codegen_unit = false;
@@ -731,7 +731,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
             "--lustr-library-cfg" => library_cfg.push(it.next()?.clone()),
             "--lustr-library-check-cfg" => library_check_cfg.push(it.next()?.clone()),
             "--lustr-library-search" => library_search.push(PathBuf::from(it.next()?)),
-            "--lustr-library-extern-metadata" if library_external.is_none() => library_external = Some(ExternMetadata::parse(it.next()?)?),
+            "--lustr-library-extern-metadata" => library_external.push(ExternMetadata::parse(it.next()?)?),
             "--lustr-executable-artifacts" if !executable_artifacts => executable_artifacts = true,
             "--lustr-standalone-executable" if !standalone => standalone = true,
             "--lustr-single-codegen-unit" if !single_codegen_unit => single_codegen_unit = true,
@@ -790,7 +790,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
         return None;
     }
     let library_supplied = library_name.is_some() || library_metadata.is_some() || library_extra.is_some() || library_cwd.is_some()
-        || !library_cfg.is_empty() || !library_check_cfg.is_empty() || !library_search.is_empty() || library_external.is_some()
+        || !library_cfg.is_empty() || !library_check_cfg.is_empty() || !library_search.is_empty() || !library_external.is_empty()
         || executable_artifacts || standalone || single_codegen_unit || executable_test || custom_test || !executable_dependencies.is_empty()
         || library_debug_supplied || library_opt.is_some() || library_options != LibraryOptions::default();
     if library_supplied && (rustc || release || profile.is_some()) { return None; }
@@ -1042,7 +1042,7 @@ pub fn encode(r: &Request) -> Vec<u8> {
         Some(library) if library.standalone => b"5",
         Some(library) if library.custom_test => b"4",
         Some(library) if library.is_executable() => b"3",
-        Some(library) if library.external.is_some() => b"2",
+        Some(library) if !library.external.is_empty() => b"6",
         Some(_) => b"1",
         None => b"0",
     });
@@ -1058,9 +1058,12 @@ pub fn encode(r: &Request) -> Vec<u8> {
         for value in &library.check_cfg { put_field(&mut out,value.as_bytes()); }
         put_field(&mut out,library.search_paths.len().to_string().as_bytes());
         for path in &library.search_paths { path_field(&mut out,Some(path)); }
-        if let Some(dependency) = &library.external {
+        if !library.external.is_empty() {
+            put_field(&mut out, library.external.len().to_string().as_bytes());
+            for dependency in &library.external {
             put_field(&mut out, dependency.alias.as_bytes());
             path_field(&mut out, Some(&dependency.artifact));
+            }
         }
         if let Some(dependencies) = &library.executable_dependencies {
             put_field(&mut out, dependencies.len().to_string().as_bytes());
@@ -1126,7 +1129,7 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
     let mut library_options = LibraryOptions::default();
     let library = match get_field(r)?.as_slice() {
         b"0" => None,
-        mode @ (b"1" | b"2" | b"3" | b"4" | b"5") => {
+        mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6") => {
             let crate_name=text(get_field(r)?)?; let metadata=text(get_field(r)?)?;
             let extra_filename=text(get_field(r)?)?; let sdk_receipt=text(get_field(r)?)?;
             let source_path=path(get_field(r)?); let working_directory=path(get_field(r)?);
@@ -1137,8 +1140,13 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
             let count:usize=text(get_field(r)?)?.parse().ok()?; if count>4096{return None;}
             let search_paths=(0..count).map(|_|Some(path(get_field(r)?))).collect::<Option<Vec<_>>>()?;
             let external = if mode == b"2" {
-                Some(ExternMetadata { alias: text(get_field(r)?)?, artifact: path(get_field(r)?) })
-            } else { None };
+                vec![ExternMetadata { alias: text(get_field(r)?)?, artifact: path(get_field(r)?) }]
+            } else if mode == b"6" {
+                let count: usize = text(get_field(r)?)?.parse().ok()?;
+                if count == 0 || count > 4096 { return None; }
+                (0..count).map(|_| Some(ExternMetadata { alias: text(get_field(r)?)?, artifact: path(get_field(r)?) }))
+                    .collect::<Option<Vec<_>>>()?
+            } else { Vec::new() };
             let executable_dependencies = if matches!(mode, b"3" | b"4" | b"5") {
                 let count:usize = text(get_field(r)?)?.parse().ok()?;
                 if count > 4096 { return None; }

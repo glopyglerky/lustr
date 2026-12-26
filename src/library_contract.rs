@@ -284,7 +284,7 @@ pub struct LibraryKey {
     pub cfg: Vec<String>,
     pub check_cfg: Vec<String>,
     pub search_paths: Vec<PathBuf>,
-    pub external: Option<ExternMetadata>,
+    pub external: Vec<ExternMetadata>,
     pub executable_dependencies: Option<Vec<ExecutableExtern>>,
     /// A direct rustc executable request with one selected output.
     pub standalone: bool,
@@ -309,9 +309,11 @@ impl LibraryKey {
             && self.check_cfg.len() <= 4096
             && self.check_cfg.iter().all(|s| cargo_check_cfg(s))
             && self.search_paths.iter().all(|p| p.is_absolute())
-            && self.external.as_ref().is_none_or(ExternMetadata::valid)
+            && self.external.len() <= 4096
+            && self.external.iter().all(ExternMetadata::valid)
+            && self.external.windows(2).all(|pair| pair[0].alias < pair[1].alias)
             && self.executable_dependencies.as_ref().is_none_or(|dependencies| {
-                self.external.is_none() && dependencies.iter().all(ExecutableExtern::valid)
+                self.external.is_empty() && dependencies.iter().all(ExecutableExtern::valid)
                     && dependencies.windows(2).all(|pair| pair[0].metadata.alias < pair[1].metadata.alias)
             })
             && (!self.custom_test || self.is_executable())

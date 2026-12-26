@@ -307,8 +307,8 @@ fn read_public_transport_request(
     let present = read_public_transport_field(reader)?;
     match (present.as_slice(), expected_library) {
         (b"0", None) => {}
-        (mode @ (b"1" | b"2" | b"3" | b"4" | b"5"), Some((library, options))) => {
-            if (mode == b"2") != library.external.is_some() || matches!(mode, b"3" | b"4" | b"5") != library.is_executable()
+        (mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6"), Some((library, options))) => {
+            if matches!(mode, b"2" | b"6") != !library.external.is_empty() || matches!(mode, b"3" | b"4" | b"5") != library.is_executable()
                 || (mode == b"4") != library.custom_test || (mode == b"5") != library.standalone {
                 return Err("public library dependency presence changed".into());
             }
@@ -351,7 +351,10 @@ fn read_public_transport_request(
                     return Err("public library search path changed".into());
                 }
             }
-            if let Some(dependency) = &library.external {
+            if mode == b"6" && read_public_transport_count(reader, "extern", 4096)? != library.external.len() {
+                return Err("public library dependency count changed".into());
+            }
+            for dependency in &library.external {
                 if read_public_transport_field(reader)?.as_slice() != dependency.alias.as_bytes()
                     || read_public_transport_field(reader)?.as_slice() != dependency.artifact.as_os_str().as_bytes() {
                     return Err("public library dependency alias or artifact changed".into());
@@ -471,7 +474,7 @@ fn transport_peer_validates_library_values_and_counted_vectors() {
         cfg: vec!["build_mode=\"safe\"".into()],
         check_cfg: vec!["cfg(docsrs,test)".into(), "cfg(feature, values())".into()],
         search_paths: vec![PathBuf::from("/native-transport/deps-one"), PathBuf::from("/native-transport/deps-two")],
-        external: None,
+        external: Vec::new(),
         executable_dependencies: None,
         standalone: false,
         optimization: transport_protocol::OptLevel::None,
@@ -3991,5 +3994,62 @@ fn main() {
         assert_eq!(rejected.status.code(), Some(101));
         assert!(String::from_utf8_lossy(&rejected.stderr).contains("E0308"));
         assert!(!f.root.join(lane).join("debug/app").exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_library_retains_multiple_renamed_dependencies() {
+    let f = Fixture::new("cargo-library-multiple-dependencies");
+    f.source("Cargo.toml", "[workspace]\nmembers=[\"consumer\",\"left\",\"right\"]\nresolver=\"3\"\n");
+    for name in ["left", "right", "consumer"] {
+        let dependencies = if name == "consumer" {
+            "[dependencies]\nzebra={package=\"left\",path=\"../left\"}\nalpha={package=\"right\",path=\"../right\"}\n"
+        } else { "" };
+        f.source(&format!("{name}/Cargo.toml"), &format!(
+            "[package]\nname=\"{name}\"\nversion=\"0.1.0\"\nedition=\"2024\"\n{dependencies}"));
+    }
+    let source = "#![no_std]\npub fn mask(value: u64) -> u64 { value ^ 19 }\n";
+    f.source("left/src/lib.rs", source);
+    f.source("right/src/lib.rs", &source.replace("19", "7"));
+    f.source("consumer/src/lib.rs", "#![no_std]\npub fn evaluate(value: u64) -> u64 { zebra::mask(value) ^ alpha::mask(value) }\n");
+    f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
+    let original = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
+    for (stage, changed, expected) in [
+        ("initial", source.to_owned(), b"20\n".as_slice()),
+        ("left-edit", source.replace("19", "18"), b"21\n".as_slice()),
+        ("repair", source.to_owned(), b"20\n".as_slice()),
+    ] {
+        if stage == "repair" {
+            f.source("left/src/lib.rs", "#![no_std]\npub fn mask(value: u64) -> u64 { true }\n");
+            let invalid = f.invoke("invalid-provider", f.command("cargo").args([
+                "check", "-p", "consumer", "--frozen",
+            ]));
+            assert!(!invalid.status.success());
+            assert!(String::from_utf8_lossy(&invalid.stderr).contains("bool"));
+        }
+        f.source("left/src/lib.rs", &changed);
+        let output = f.succeeds(stage, f.command("cargo").args([
+            "build", "-p", "consumer", "--frozen", "--message-format=json",
+        ]).env("CARGO_PROFILE_DEV_DEBUG", "0"));
+        let artifact = output.stdout.split(|&b| b == b'\n').find_map(|line| {
+            let record: serde_json::Value = serde_json::from_slice(line).ok()?;
+            if record["reason"] != "compiler-artifact" || record["target"]["name"] != "consumer" { return None; }
+            record["filenames"].as_array()?.iter().filter_map(|p| p.as_str())
+                .find(|p| p.ends_with(".rlib")).map(PathBuf::from)
+        }).expect("native consumer library archive");
+        let reader = f.source("reader.rs", "fn main() { println!(\"{}\", consumer::evaluate(57)); }\n");
+        let binary = f.root.join(format!("reader-{stage}"));
+        f.succeeds(&format!("{stage}-reader-build"), Command::new(&original)
+            .env_remove("LD_LIBRARY_PATH").arg("--edition=2024").arg(reader)
+            .arg("--extern").arg(format!("consumer={}", artifact.display()))
+            .arg("-L").arg(format!("dependency={}", artifact.parent().unwrap().display()))
+            .arg("-o").arg(&binary));
+        assert_eq!(f.succeeds(&format!("{stage}-run"), &mut Command::new(binary)).stdout, expected);
+    }
+    let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
+    for route in ["rust-request", "rust-complement", "host-proc-macro"] {
+        assert!(!trace.contains(route), "{trace}");
     }
 }

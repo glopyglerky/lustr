@@ -59,10 +59,11 @@ pub(super) struct Import {
 }
 
 impl Import {
-    pub(super) fn read_for_library(
-        request: &ExternMetadata, installed: &Installed, search_paths: &[PathBuf],
+    pub(super) fn read_for_library_at(
+        request: &ExternMetadata, installed: &Installed, search_paths: &[PathBuf], index: def::CrateId,
+        sdk: &Sdk, standard: Option<&Sdk>,
     ) -> Result<Self, super::ImportFailure> {
-        Self::read_with_interface(request, &installed.sdk, installed.standard.as_deref(), def::CrateId(1),
+        Self::read_with_interface(request, sdk, standard, index,
             false, Some((&installed.metadata_reader, search_paths, false)))
     }
 
