@@ -1,0 +1,127 @@
+{
+  "compatibility": true,
+  "compiler": "6b98dbc3d91d0f8c1b1021e66baf88f3e763fa23",
+  "edits": [
+    {
+      "case": 1,
+      "entry": {
+        "lustr/rust-request": 1
+      },
+      "independent": false,
+      "stage": "edit",
+      "work": {
+        "metadata": 1,
+        "rust-driver": 1,
+        "rust-expansion": 1,
+        "rust-parse": 1
+      }
+    },
+    {
+      "case": 1,
+      "entry": {
+        "lustr/rust-request": 1
+      },
+      "independent": false,
+      "stage": "revert",
+      "work": {
+        "metadata": 1,
+        "rust-driver": 1,
+        "rust-expansion": 1,
+        "rust-parse": 1
+      }
+    },
+    {
+      "case": 2,
+      "entry": {
+        "lustr/rust-complement": 1
+      },
+      "independent": false,
+      "stage": "edit",
+      "work": {
+        "metadata": 1,
+        "metadata-reuse": 1,
+        "rust-driver": 1,
+        "rust-expansion": 1,
+        "rust-parse": 1
+      }
+    },
+    {
+      "case": 2,
+      "entry": {
+        "lustr/rust-complement": 1
+      },
+      "independent": false,
+      "stage": "revert",
+      "work": {
+        "metadata": 1,
+        "metadata-reuse": 1,
+        "rust-driver": 1,
+        "rust-expansion": 1,
+        "rust-parse": 1
+      }
+    },
+    {
+      "case": 3,
+      "entry": {
+        "lustr/rust-complement": 1
+      },
+      "independent": false,
+      "stage": "edit",
+      "work": {
+        "metadata": 1,
+        "metadata-reuse": 1,
+        "rust-driver": 1,
+        "rust-expansion": 1,
+        "rust-parse": 1
+      }
+    },
+    {
+      "case": 3,
+      "entry": {
+        "lustr/rust-complement": 1
+      },
+      "independent": false,
+      "stage": "revert",
+      "work": {
+        "metadata": 1,
+        "metadata-reuse": 1,
+        "rust-driver": 1,
+        "rust-expansion": 1,
+        "rust-parse": 1
+      }
+    },
+    {
+      "case": 4,
+      "entry": {
+        "lustr/rust-complement": 1
+      },
+      "independent": false,
+      "stage": "edit",
+      "work": {
+        "metadata": 1,
+        "metadata-reuse": 1,
+        "rust-driver": 1,
+        "rust-expansion": 1,
+        "rust-parse": 1
+      }
+    },
+    {
+      "case": 4,
+      "entry": {
+        "lustr/rust-complement": 1
+      },
+      "independent": false,
+      "stage": "revert",
+      "work": {
+        "metadata": 1,
+        "metadata-reuse": 1,
+        "rust-driver": 1,
+        "rust-expansion": 1,
+        "rust-parse": 1
+      }
+    }
+  ],
+  "independent_edits": false,
+  "operations": 32,
+  "performance_qualified": false
+}

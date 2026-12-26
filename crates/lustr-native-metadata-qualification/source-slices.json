@@ -24,13 +24,13 @@
     }
   ],
   "adapted_sources_sha256": {
-    "Cargo.toml": "87f7c20309227c01fc37fb39c6432a9c34419982dcfd3ab0daa8ae62240c6dc2",
-    "Cargo.lock": "09697cd80e7e931f04618b99b8e4a801fbfc4644cec4056c5edf036254de80d2",
+    "Cargo.toml": "1c5b9665bd73bec48d9d0c18803e5a564349e0594954a19a87198e59b5685d6e",
+    "Cargo.lock": "c37aed91f8453763423c110bebefc450266e86d4523654d4c483746ae3a81e67",
     "build.rs": "cc4b2c326c5ade8942c432c5b8fcdad38f74ff7a960cb76a46ca6dc7fdc0b7f3",
     "src/main.rs": "0f5b0578fbbf3c19c685d715338fa0ad1bd266dad0550b82b57020a608ae9939",
     "src/retained.rs": "c91dadb872aa17df7a9e171427557c01144592def10c397abaa66912e107b527",
     "../lustr-native-core/src/library_history.rs": "b9b5599d739bd221cfcdb59280f456c2556859d0dc400b8b1afe57407678354f",
-    "../lustr-native-core/src/library_artifact.rs": "435cf6524b4b9a152accc79e3982b322b7aad50f2ce00ad8081d793776d655ae",
+    "../lustr-native-core/src/library_artifact.rs": "5ad7a4778ca5c381c4796c2033a5e914ec77fe513beba5391ff9d60d0772ced1",
     "../lustr-native-core/src/metadata_archive.rs": "84d4607e7ee2ee0b3806d9788c256581267a037c4644789e567ae2b21930aafd",
     "../lustr-native-core/src/unit_object.rs": "d43929971c980ec395913ce5f6cb13955e012e72ef2fcddcd14a24adaea1bd24",
     "../lustr-native-core/src/unit_publication.rs": "035ee3f6a763a9562348f50476815bd24e7b6bc67a1a14a69edcd2fe8f44ae05"

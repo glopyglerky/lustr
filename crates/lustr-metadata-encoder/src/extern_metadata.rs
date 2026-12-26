@@ -485,7 +485,20 @@ fn read_projection_definitions<'a>(krate: &mut IndexedCrate<'a>, sdk: &Sdk) -> O
         (container.take(2)? == [2, 0] && container.local_def()? == item).then_some(())?;
         let lifetime = krate.own_lifetime(assignment, implementation, 0)?;
         let mut clauses = krate.record("explicit_clauses_of", assignment)?;
-        (clauses.byte()? == 1 && clauses.local_def()? == implementation && clauses.leb()? == 0).then_some(())?;
+        (clauses.byte()? == 1 && clauses.local_def()? == implementation).then_some(())?;
+        match clauses.leb()? {
+            0 => {}
+            1 => {
+                (clauses.leb()? == 0).then_some(())?;
+                clauses.decode_abbreviated(|clause| {
+                    (clause.take(2)? == [0, 2]).then_some(())?;
+                    krate.unit_type(clause, receiver, ctor, receiver_name)?;
+                    clause.early_region(lifetime)
+                })?;
+                clauses.skip_span()?;
+            }
+            _ => return None,
+        }
         Some(krate.shared_referent(assignment, lifetime)?)
     };
     let identity = |index, parent| Some((

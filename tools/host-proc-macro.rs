@@ -152,6 +152,30 @@ fn write_receipt(artifact: &Path, definitions: &[Definition], attributes: &[Stri
     result
 }
 
+// Keep the legacy entry trace separate. These observations originate in
+// the component actually doing the work, including in-process driver calls.
+// All event and role strings are fixed program literals, never source input.
+fn observe_work(event: &'static str, role: &'static str, checked: usize) {
+    if let Some(path) = std::env::var_os("LUSTR_WORK_PATH") {
+        let pid = std::process::id();
+        let line = format!(
+            r#"{{"schema":"lustr-work-v1","event":"{event}","role":"{role}","pid":{pid},"checked":{checked}}}"#
+        );
+        let mut file = fs::OpenOptions::new().create(true).append(true).open(path)
+            .expect("open requested compiler work trace");
+        file.write_all((line + "\n").as_bytes()).expect("record compiler work");
+    }
+}
+
+fn entering_driver(role: &'static str) {
+    if std::env::var_os("LUSTR_DENY_RUST_DRIVER").is_some_and(|value| value == "1") {
+        observe_work("driver-denied", role, 0);
+        eprintln!("lustr: Rust driver requested for {role} during native-only verification");
+        std::process::exit(2);
+    }
+    observe_work("rust-driver", role, 0);
+}
+
 fn main() -> ExitCode {
     let diagnostics = EarlyDiagCtxt::new(config::ErrorOutputType::default());
     rustc_driver::init_rustc_env_logger(&diagnostics);
@@ -174,6 +198,7 @@ fn main() -> ExitCode {
     });
     let mut host = HostProcMacro { record_spans, output: None, definitions: Vec::new(), attributes: Vec::new() };
     let status = rustc_driver::catch_with_exit_code(|| {
+        entering_driver("host-proc-macro");
         rustc_driver::compiler_entrypoint(&args, &mut host);
     });
     if status == ExitCode::SUCCESS

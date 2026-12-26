@@ -3044,8 +3044,19 @@ impl<'a> Parser<'a> {
         let (name, name_span) = self.ident()?;
         let generics = self.generics(true)?;
         let bounds = if self.eat(Tok::Colon) { self.bounds()? } else { Vec::new() };
-        let where_clause = self.where_clause()?;
+        let mut where_clause = self.where_clause()?;
         let default = if self.eat(Tok::Eq) { Some(self.ty()?) } else { None };
+        // Keep predicates from both accepted Rust locations. Collection must
+        // prove the clauses after the value as well as those before it.
+        if default.is_some() && self.peek() == Tok::Where {
+            let trailing = self.where_clause()?;
+            if where_clause.preds.is_empty() {
+                where_clause = trailing;
+            } else {
+                where_clause.span = where_clause.span.to(trailing.span);
+                where_clause.preds.extend(trailing.preds);
+            }
+        }
         self.expect(Tok::Semi, "`;`")?;
         Ok(AssocTypeDef {
             name,

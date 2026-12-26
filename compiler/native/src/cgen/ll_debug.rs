@@ -171,6 +171,28 @@ impl DebugFn {
                 let fields = variant_fields(function, &definition.variants[0]);
                 return self.aggregate(function, ty, name, &fields, debug_layout(function, ty)?);
             }
+            // Tuple-backed iterators have the exact storage order recorded
+            // in IterKind::fields. Preserve the Rust adapter name while
+            // describing its native fields. Other iterators (VecIntoIter,
+            // hash cursors, drains) have dedicated runtime representations.
+            TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::Tuple(_))
+                && let Some((kind, args)) = crate::ty::iter::iter_parts(&function.body.tys, ty) => {
+                use crate::ty::iter::Field;
+                let name = ty_name(function.p, &function.body.tys, ty);
+                let mut fields = Vec::new();
+                for (index, field) in kind.fields().iter().enumerate() {
+                    // The lowered body is frozen. Use only the actual type
+                    // arguments and canonical scalar types available here.
+                    let field_ty = match *field {
+                        Field::Arg(i) => *args.get(i as usize).ok_or("missing native iterator type argument")?,
+                        Field::Usize => USIZE,
+                        Field::Bool => crate::ty::BOOL,
+                        _ => return Err(format!("Rust iterator debug field {index} of {name} is not represented")),
+                    };
+                    fields.push((format!("__{index}"), field_ty));
+                }
+                return self.aggregate(function, ty, name, &fields, debug_layout(function, ty)?);
+            }
             TyKind::Tuple(elements) => {
                 let elements = function.body.tys.tys_of(elements);
                 let mut names = Vec::new();

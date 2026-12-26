@@ -24,7 +24,7 @@ use rustc_structures::CrateType;
 use rustc_target::callconv::{ArgAbi, ArgExtension, PassMode};
 use std::{
     any::Any,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     io,
     os::unix::fs::DirBuilderExt,
@@ -400,6 +400,7 @@ impl Callbacks for Composition<'_> {
     }
 
     fn after_crate_root_parsing(&mut self, compiler: &Compiler, krate: &mut rustc_ast::Crate) -> Compilation {
+        crate::observe_work("rust-parse", "crate-root", 0);
         let sess = &compiler.sess;
         let no_std_attr = krate.attrs.iter().find(|attr| attr.is_word() && attr.has_name(sym::no_std));
         let no_std = no_std_attr.is_some();
@@ -492,13 +493,21 @@ impl Callbacks for Composition<'_> {
             if completed.functions.len() != selected.len() {
                 sess.dcx().span_fatal(first.span, "native object does not cover every selected definition");
             }
+            crate::observe_work("native-items", if completed.object.is_some() { "build" } else { "check" }, selected.len());
+            // Preserve declaration order for the linker. Validate unique
+            // names in linear expected time, borrowing from the stable list.
+            let mut seen = HashSet::with_capacity(selected.len());
+            for (_, symbol) in &completed.functions {
+                if !seen.insert(symbol.as_str()) {
+                    sess.dcx().span_fatal(first.span, "duplicate native object symbol binding");
+                }
+            }
             let mut symbols = Vec::with_capacity(selected.len());
             for ((_, item, _), (name, symbol)) in selected.iter().zip(completed.functions) {
                 let ItemKind::Fn(function) = &item.kind else { unreachable!() };
                 if name != function.ident.name.as_str()
                     || !symbol.starts_with("f_")
                     || !symbol.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                    || symbols.contains(&symbol)
                 {
                     sess.dcx().span_fatal(item.span, "invalid native object symbol binding");
                 }
@@ -543,13 +552,18 @@ impl Callbacks for Composition<'_> {
     }
 
     fn after_expansion(&mut self, _: &Compiler, tcx: TyCtxt<'_>) -> Compilation {
+        crate::observe_work("rust-expansion", "crate", 0);
+        if self.bindings.is_empty() { return Compilation::Continue; }
+        // Resolve the exact symbol within each name bucket. A name alone
+        // does not disambiguate foreign declarations in different modules.
+        let mut by_name = HashMap::with_capacity(self.bindings.len());
+        for id in tcx.hir_crate_items(()).foreign_items() {
+            let item = tcx.hir_foreign_item(id);
+            by_name.entry(item.ident.name).or_insert_with(Vec::new).push(item.owner_id.def_id);
+        }
         for (name, symbol, signature) in &self.bindings {
-            let foreign = tcx.hir_crate_items(()).foreign_items().find_map(|id| {
-                let item = tcx.hir_foreign_item(id);
-                if item.ident.name != *name {
-                    return None;
-                }
-                let instance = Instance::mono(tcx, item.owner_id.def_id.to_def_id());
+            let foreign = by_name.get(name).into_iter().flatten().find_map(|id| {
+                let instance = Instance::mono(tcx, id.to_def_id());
                 (tcx.symbol_name(instance).name == *symbol).then_some(instance)
             }).unwrap_or_else(|| tcx.dcx().fatal("the native declaration did not resolve to its object symbol"));
             let abi = tcx.fn_abi_of_instance(TypingEnv::fully_monomorphized().as_query_input((foreign, ty::List::empty())))
@@ -609,6 +623,8 @@ impl CodegenBackend for Backend {
                 global_asm_object: None, dwarf_object: None, bytecode: None, assembly: None, llvm_ir: None,
             });
         }
+        let event = if sess.opts.output_types.contains_key(&OutputType::Exe) { "link" } else { "metadata" };
+        crate::observe_work(event, "cargo-unit", 0);
         self.original.link(sess, modules, info, metadata, outputs);
         if let Some(pending) = pending {
             let _ = self.pending_link.set(pending);
@@ -636,6 +652,10 @@ pub(crate) fn run(artifact: Artifact, program: &str, args: &[String]) -> ExitCod
             pending_native: None,
             reused_link: false, bindings: Vec::new(), scratch: None,
         };
+        crate::entering_driver(match artifact {
+            Artifact::Freestanding => "freestanding",
+            Artifact::CargoUnit => "cargo-unit",
+        });
         rustc_driver::compiler_entrypoint(&driver, &mut callbacks);
         if let Some(pending) = callbacks.pending_native.take() {
             pending.publish();

@@ -193,13 +193,12 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         None => return None,
     };
     let (external, executable_dependencies) = if binary {
-        (None, Some(executable_externs(externs, check)?))
+        (Vec::new(), Some(executable_externs(externs, check)?))
     } else {
-        match externs.as_slice() {
-            [] => (None, None),
-            [value] => (Some(ExternMetadata::parse(value)?), None),
-            _ => return None,
-        }
+        let mut dependencies = externs.into_iter().map(ExternMetadata::parse).collect::<Option<Vec<_>>>()?;
+        dependencies.sort_by(|a, b| a.alias.cmp(&b.alias));
+        if dependencies.windows(2).any(|pair| pair[0].alias == pair[1].alias) { return None; }
+        (dependencies, None)
     };
     let context = LibraryKey { crate_name:name, metadata, extra_filename, source_path,
         working_directory: std::env::current_dir().ok()?, cfg: cfg.into_iter().collect(), check_cfg, search_paths, external, executable_dependencies,
@@ -291,7 +290,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     for cfg in context.cfg { native.extend(["--lustr-library-cfg".into(),cfg]); }
     for cfg in context.check_cfg { native.extend(["--lustr-library-check-cfg".into(),cfg]); }
     for path in context.search_paths { native.extend(["--lustr-library-search".into(),path.to_str()?.into()]); }
-    if let Some(dependency) = context.external {
+    for dependency in context.external {
         native.extend(["--lustr-library-extern-metadata".into(), format!("{}={}", dependency.alias, dependency.artifact.to_str()?)]);
     }
     if let Some(dependencies) = context.executable_dependencies {
@@ -352,6 +351,28 @@ mod tests {
         request.args.windows(2)
             .find(|pair| pair[0] == "--lustr-library-debug-options")
             .map_or(*b"000", |pair| pair[1].as_bytes().try_into().unwrap())
+    }
+
+    #[test]
+    fn library_dependencies_are_sorted_and_duplicates_rejected() {
+        let base = ["--crate-name", "consumer", "--crate-type", "lib", "--edition", "2024",
+            "--out-dir", "/tmp/lustr-externs", "-Cmetadata=consumer", "-Cembed-bitcode=no",
+            "--emit=dep-info,metadata", "lib.rs"];
+        let run = |extra: &[&str]| {
+            let mut args = base.into_iter().map(OsString::from).collect::<Vec<_>>();
+            args.extend(extra.iter().map(OsString::from));
+            parse(&args, &mut false)
+        };
+        let left = "left=/tmp/libleft-a.rmeta";
+        let right = "right=/tmp/libright-b.rmeta";
+        let first = run(&["--extern", right, "--extern", left]).unwrap();
+        let second = run(&["--extern", left, "--extern", right]).unwrap();
+        assert_eq!(first, second);
+        let externs = first.args.windows(2).filter(|pair| pair[0] == "--lustr-library-extern-metadata")
+            .map(|pair| pair[1].as_str()).collect::<Vec<_>>();
+        assert_eq!(externs, [left, right]);
+        assert!(run(&["--extern", left, "--extern", left]).is_none());
+        assert!(run(&["--extern", left, "--extern", "right=/tmp/libright-b.rlib"]).is_none());
     }
 
     #[test]

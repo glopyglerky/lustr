@@ -148,13 +148,18 @@ fn cargo(sdk: &Path, repo: &Path, manifest: &str, package: &str, work: &Path, na
         .arg("--config")
         .arg(format!("build.build-dir={:?}", work.join(format!("{name}-intermediates"))))
         .env("RUSTC", sdk.join("bin/rustc"));
+    // Cargo prepends the target libdir for build scripts. On rustc-dev
+    // installations that directory also contains a driver without its
+    // sibling LLVM. Nested rustc queries still need the pinned SDK libdir.
+    #[cfg(target_os = "linux")]
+    command.env("LD_LIBRARY_PATH", sdk.join("lib"));
     profile.configure(&mut command);
     command
 }
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
     let repo = PathBuf::from(args.next().expect(
-        "REPOSITORY RUST_SDK TINYCC NEW_OUTPUT [--release|--debug] [--rustdoc-source PINNED_RUST_REPOSITORY] [--proc-macro-source PINNED_RUST_REPOSITORY]",
+        "REPOSITORY RUST_SDK TINYCC NEW_OUTPUT [--release|--debug] [--parallel-components] [--rustdoc-source PINNED_RUST_REPOSITORY] [--proc-macro-source PINNED_RUST_REPOSITORY]",
     )).canonicalize().unwrap();
     construction_inputs(&repo).unwrap_or_else(|error| panic!("{error}"));
     let sdk = args.next().unwrap();
@@ -182,7 +187,13 @@ fn main() {
     };
     let mut rustdoc_source = None;
     let mut proc_macro_source = None;
+    let mut parallel = false;
     while let Some(flag) = args.next() {
+        if flag == "--parallel-components" {
+            assert!(!parallel, "duplicate parallel component selection");
+            parallel = true;
+            continue;
+        }
         let source = if flag == "--rustdoc-source" {
             &mut rustdoc_source
         } else if flag == "--proc-macro-source" {
@@ -211,10 +222,9 @@ fn main() {
         )
         .as_bytes(),
     );
-    checked("source-revision", Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "HEAD", "HEAD^{tree}"]), &logs);
-    let source_status = checked(
-        "source-status",
-        Command::new("git").arg("-C").arg(&repo).args([
+    let revision = checked("source-revision", Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "HEAD", "HEAD^{tree}"]), &logs);
+    let mut status = Command::new("git");
+    status.arg("-C").arg(&repo).args([
             "status",
             "--porcelain=v1",
             "--untracked-files=all",
@@ -239,9 +249,10 @@ fn main() {
             "tools/host-retained-link.rs",
             "tools/lust-upstream-check.rs",
             "tools/check-exclusive-coverage.py",
-        ]),
-        &logs,
-    );
+            "tools/native-test-runtime.rs",
+            "tools/proc-macro-expansion",
+        ]);
+    let source_status = checked("source-status", &mut status, &logs);
     assert!(source_status.is_empty(), "commit the exact compiler/build inputs before constructing a source-identified package");
     checked(
         "exclusive-coverage-admission",
@@ -282,7 +293,36 @@ fn main() {
     checked("source-identity", &mut check, &logs);
     let mut native = cargo(&sdk, &repo, "compiler/native/Cargo.toml", "lust", &work, "native", profile);
     native.args(["--bin", "lust", "--bin", "lust-core", "--features", "exclusive-native"]).env("LUST_TCC_HOME", &tcc);
-    checked("native-build", &mut native, &logs);
+    // These builds read only the verified sources, SDK and TinyCC. Separate
+    // target and build directories keep incompatible feature sets isolated.
+    // Concurrent mode is opt-in because each Cargo invocation uses two jobs.
+    let build_library = || {
+        let mut library = cargo(&sdk, &repo, "crates/lustr-native-core/Cargo.toml", "lustr-native-core", &work, "native-library", profile);
+        library.args(["--lib", "--features", "exclusive-native"]).env("LUST_TCC_HOME", &tcc);
+        checked("native-library-build", &mut library, &logs);
+    };
+    let build_host = || {
+        if host != "x86_64-unknown-linux-gnu" { return; }
+        // Use a transitive ELF search path for the pinned driver’s LLVM,
+        // including nested Cargo build-script queries with a different loader path.
+        let mut flags = std::ffi::OsString::from("-Clink-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib\x1f-Lnative=");
+        flags.push(sdk.join("lib"));
+        checked("host-proc-macro-build",
+            cargo(&sdk, &repo, "crates/lustr-native-core/Cargo.toml", "lustr-native-core", &work, "host-compiler", profile)
+                .args(["--features", "upstream-semantic", "--example", "host-proc-macro"])
+                .env("LUST_TCC_HOME", &tcc).env("CARGO_ENCODED_RUSTFLAGS", flags), &logs);
+    };
+    if parallel {
+        std::thread::scope(|scope| {
+            scope.spawn(build_library);
+            scope.spawn(build_host);
+            checked("native-build", &mut native, &logs);
+        });
+    } else {
+        checked("native-build", &mut native, &logs);
+        build_library();
+        build_host();
+    }
     let mut receipts = Vec::new();
     native_receipts(&work.join("native-intermediates").join(profile.directory()).join("build"), &mut receipts);
     assert_eq!(receipts.len(), 1, "one fresh native build receipt");
@@ -320,9 +360,6 @@ fn main() {
     checked("entry-build", &mut entry, &logs);
     copy(&work.join("entry-target").join(profile.directory()).join("lustr"), &package.join("bin/lustr"));
     symlink("lustr", package.join("bin/rustc")).unwrap();
-    let mut library = cargo(&sdk, &repo, "crates/lustr-native-core/Cargo.toml", "lustr-native-core", &work, "native-library", profile);
-    library.args(["--lib", "--features", "exclusive-native"]).env("LUST_TCC_HOME", &tcc);
-    checked("native-library-build", &mut library, &logs);
     let library = package.join("lib").join(host_runtime::NATIVE_LIBRARY);
     copy(&work.join("native-library-target").join(profile.directory()).join(host_runtime::NATIVE_LIBRARY), &library);
     let identity = checked("hash-native-library", host_runtime::sha256_command().arg(&library), &logs);
@@ -336,12 +373,6 @@ fn main() {
         fs::create_dir_all(&bin).unwrap();
         symlink(sdk.join("lib"), component.join("lib")).unwrap();
         let compiler = bin.join("lustr-rustc-host-proc-macro");
-        let mut flags = std::ffi::OsString::from("-Clink-arg=-Wl,-rpath,$ORIGIN/../lib\x1f-Lnative=");
-        flags.push(sdk.join("lib"));
-        checked("host-proc-macro-build",
-            cargo(&sdk, &repo, "crates/lustr-native-core/Cargo.toml", "lustr-native-core", &work, "host-compiler", profile)
-                .args(["--features", "upstream-semantic", "--example", "host-proc-macro"])
-                .env("LUST_TCC_HOME", &tcc).env("CARGO_ENCODED_RUSTFLAGS", flags), &logs);
         copy(&work.join("host-compiler-target").join(profile.directory()).join("examples/host-proc-macro"),
             &compiler);
         let companion_version = checked("host-proc-macro-version", Command::new(&compiler).arg("-vV"), &logs);
@@ -541,6 +572,29 @@ fn main() {
         manifest.push_str(std::str::from_utf8(&result).unwrap());
     }
     record(&output.join("COMPONENTS.txt"), manifest.as_bytes());
+    // A receipt describes exactly one clean source revision. Never pair an
+    // older binary with a checkout that moved while the constructor ran.
+    let end = checked("final-revision", Command::new("git").arg("-C").arg(&repo)
+        .args(["rev-parse", "HEAD", "HEAD^{tree}"]), &logs);
+    assert_eq!(revision, end, "source revision changed during construction");
+    assert!(checked("final-source-status", &mut status, &logs).is_empty(), "compiler inputs changed during construction");
+    let mut ids = std::str::from_utf8(&revision).unwrap().lines();
+    let commit = ids.next().unwrap();
+    let tree = ids.next().unwrap();
+    let native_path = format!("lib/{}", host_runtime::NATIVE_LIBRARY);
+    let mut files = vec!["bin/lustr", "bin/lust", "bin/lust-core", "bin/cargo", &native_path];
+    if host == "x86_64-unknown-linux-gnu" {
+        files.push("libexec/lustr-host-proc-macro/bin/lustr-rustc-host-proc-macro");
+    }
+    // Paths are fixed by the constructor. The remaining values are hex digests.
+    let hashes = files.into_iter().map(|path| {
+        let sha = host_sdk::sha256(&package.join(path)).expect("hash installed component");
+        format!(r#""{path}":"{sha}""#)
+    }).collect::<Vec<_>>().join(",");
+    let receipt = format!(
+        r#"{{"schema":"lustr-build-v1","source_commit":"{commit}","source_tree":"{tree}","rust_source":"{source}","sha256":{{{hashes}}}}}"#
+    );
+    record(&package.join("lib/lustr-build.json"), receipt.as_bytes());
     for p in [package.join("bin"), package.join("lib"), package, logs, output.clone()] {
         fs::File::open(p).unwrap().sync_all().unwrap();
     }

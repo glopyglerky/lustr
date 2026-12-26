@@ -35,7 +35,7 @@ class PackagingTests(unittest.TestCase):
 
     def patterns(self, *patterns):
         self.workflow.write_text("jobs:\n  native-entry-and-services:\n    steps:\n"
-            + PACK.UPLOAD + "\n        if: always()\n        uses: actions/upload-artifact@v4\n"
+            + PACK.UPLOAD + "\n        if: always()\n        uses: " + PACK.UPLOAD_ACTION + "\n"
             + "        with:\n          name: exclusive-entry-and-shared-services\n          path: |\n"
             + "".join(PACK.PREFIX + p + "\n" for p in patterns))
 
@@ -94,7 +94,11 @@ class PackagingTests(unittest.TestCase):
                          hashlib.sha256((self.output / "records.tar.gz").read_bytes()).hexdigest())
 
     def test_small_compiled_files_and_unknown_large_bytes_are_preserved(self):
-        small = Path(shutil.which("true")).resolve().read_bytes()
+        program = self.inputs / "tiny"
+        subprocess.run(["cc", "-x", "c", "-", "-o", program],
+                       input=b"int main(void) { return 0; }", check=True)
+        small = program.read_bytes()
+        self.assertLess(len(small), PACK.COMPILED_MINIMUM)
         unknown = b"\x00\xffunknown binary evidence" * 70000
         self.write("records/small-program", small)
         self.write("records/unknown.bin", unknown)
@@ -209,6 +213,14 @@ class PackagingTests(unittest.TestCase):
         self.workflow.write_text(self.workflow.read_text().replace("path: |", "path: ${{ steps.other.outputs.paths }}"))
         with self.assertRaises(ValueError):
             PACK.original_patterns(self.workflow)
+
+    def test_reject_unreviewed_upload_action(self):
+        original = self.workflow.read_text()
+        for changed in ("actions/upload-artifact@v4", "actions/upload-artifact@" + "0" * 40,
+                        "unknown/upload@" + "f" * 40):
+            self.workflow.write_text(original.replace(PACK.UPLOAD_ACTION, changed))
+            with self.assertRaises(ValueError):
+                PACK.original_patterns(self.workflow)
 
     def test_current_workflow_uses_the_unchanged_complete_roots(self):
         patterns = PACK.original_patterns(ROOT / ".github/workflows/compiler-set.yml")

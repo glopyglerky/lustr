@@ -4,7 +4,7 @@ use crate::{NativeId, ScalarCrate};
 
 /// Facts supplied by the original-reader-qualified host SDK context. This is a
 /// data record, not a certificate derived from a user-provided success flag.
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct SdkDependency {
     pub name: String,
     pub hash: [u8; 16],
@@ -17,15 +17,37 @@ pub struct SdkDependency {
 /// Immutable SDK facts retained by the serializer. The host adapter establishes
 /// their artifact and original-reader provenance before calling `from_facts`.
 /// This core type performs no file IO, JSON decoding or subprocess invocation.
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Sdk {
     pub(crate) cfg_version: String,
     pub(crate) dependencies: Vec<SdkDependency>,
     pub(crate) receipt_hash: [u8; 32],
     pub(crate) dependency_functions: BTreeSet<NativeId>,
-    pub(crate) direct_dependency: Option<[u8; 16]>,
+    pub(crate) direct_dependency: Vec<[u8; 16]>,
     pub(crate) standard: bool,
     pub(crate) core_size_traits: Option<[usize; 2]>,
+}
+
+/// Validated dependency facts retained independently of the artifact buffer.
+/// The complete input was decoded once against the provider's own SDK.
+pub struct ScalarImport {
+    dependency: SdkDependency,
+    functions: Vec<NativeId>,
+}
+
+impl ScalarImport {
+    pub fn from_leaf(leaf: &ScalarCrate<'_>) -> Option<Self> {
+        if !leaf.dependencies.is_empty() { return None; }
+        Some(Self {
+            dependency: SdkDependency {
+                name: leaf.name.into(), hash: leaf.svh, host_hash: None,
+                kind: 2, is_private: false, extra_filename: leaf.filename_suffix.into(),
+            },
+            functions: leaf.functions.iter().map(|function| NativeId {
+                krate: leaf.stable_id, path: function.path_hash,
+            }).collect(),
+        })
+    }
 }
 
 impl Sdk {
@@ -50,7 +72,7 @@ impl Sdk {
             }
         }
         Ok(Self { cfg_version, dependencies, receipt_hash, dependency_functions: BTreeSet::new(),
-            direct_dependency: None, standard: false, core_size_traits: None })
+            direct_dependency: Vec::new(), standard: false, core_size_traits: None })
     }
 
     /// Keep the language-item identities recorded by the authenticated core
@@ -79,30 +101,64 @@ impl Sdk {
             return Err("standard metadata SDK facts differ from the pinned dependency closure".into());
         }
         Ok(Self { cfg_version, dependencies, receipt_hash, dependency_functions: BTreeSet::new(),
-            direct_dependency: None, standard: true, core_size_traits: None })
+            direct_dependency: Vec::new(), standard: true, core_size_traits: None })
     }
 
     /// Join an actual direct leaf dependency to the observed pinned Cargo library closure.
     pub fn with_scalar_leaf(&self, leaf: &ScalarCrate<'_>) -> Option<Self> {
+        let mut result = self.clone();
+        result.add_scalar_import(&ScalarImport::from_leaf(leaf)?)?;
+        Some(result)
+    }
+
+    pub fn add_scalar_import(&mut self, import: &ScalarImport) -> Option<()> {
         // The pinned compiler registers a no_std leaf after core for a
         // no_std consumer, and after the implicit std closure for a std root.
         let ordinal = match (self.standard, self.dependencies.len()) {
-            (false, 2) => 1,
-            (true, 19) => 19,
+            (false, count) if count == 2 + self.direct_dependency.len() => 1 + self.direct_dependency.len(),
+            (true, count) if count == 19 + self.direct_dependency.len() => count,
             _ => return None,
         };
-        if !leaf.dependencies.is_empty() || self.dependencies.iter().any(|dep| dep.name == leaf.name) {
+        if self.dependencies.iter().any(|dep| dep.name == import.dependency.name) {
             return None;
         }
-        let mut context = self.clone();
-        context.dependencies.insert(ordinal, SdkDependency {
-            name: leaf.name.into(), hash: leaf.svh, host_hash: None,
-            kind: 2, is_private: false, extra_filename: leaf.filename_suffix.into(),
-        });
-        context.dependency_functions = leaf.functions.iter().map(|function| NativeId {
-            krate: leaf.stable_id, path: function.path_hash,
-        }).collect();
-        context.direct_dependency = Some(leaf.svh);
-        Some(context)
+        self.dependencies.insert(ordinal, import.dependency.clone());
+        self.dependency_functions.extend(import.functions.iter().copied());
+        self.direct_dependency.push(import.dependency.hash);
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{IntegerType, extern_metadata::ScalarFunction};
+
+    #[test]
+    fn multiple_direct_dependencies_preserve_each_identity_and_call() {
+        let dependency = |name: &str, is_private| SdkDependency {
+            name: name.into(), hash: [1; 16], host_hash: None, kind: 2, is_private,
+            extra_filename: String::new(),
+        };
+        let sdk = Sdk {
+            cfg_version: String::new(), dependencies: alloc::vec![dependency("core", false), dependency("compiler_builtins", true)],
+            receipt_hash: [0; 32], dependency_functions: BTreeSet::new(), direct_dependency: Vec::new(),
+            standard: false, core_size_traits: None,
+        };
+        let leaf = |name, id| ScalarCrate {
+            name, stable_id: id, svh: [id as u8; 16], filename_suffix: "-hash", requires_abort: false,
+            functions: alloc::vec![ScalarFunction { name: "run", path_hash: id + 100,
+                parameters: alloc::vec![IntegerType::U64], result: IntegerType::U64 }], dependencies: Vec::new(),
+        };
+        let first = sdk.with_scalar_leaf(&leaf("left", 10)).unwrap();
+        let second = first.with_scalar_leaf(&leaf("right", 20)).unwrap();
+        assert_eq!(second.dependencies.iter().map(|dep| dep.name.as_str()).collect::<Vec<_>>(),
+            ["core", "left", "right", "compiler_builtins"]);
+        assert_eq!(second.direct_dependency, [[10;16], [20;16]]);
+        assert!(second.dependency_functions.contains(&NativeId { krate: 10, path: 110 }));
+        assert!(second.dependency_functions.contains(&NativeId { krate: 20, path: 120 }));
+        assert!(second.with_scalar_leaf(&leaf("left", 30)).is_none());
+        assert_eq!(first.direct_dependency, [[10;16]]);
+        assert_eq!(sdk.dependencies.len(), 2);
     }
 }

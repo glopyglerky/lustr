@@ -1,8 +1,41 @@
 //! Read exact imported declarations through the installed Rust service.
 use crate::{def, driver::imports::ScalarFunction, ty::IntTy};
-use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}, process::Command, sync::OnceLock};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}, process::Command, sync::{Mutex, OnceLock}};
 
 use super::{ImportFailure, Stamp, hash, stamp};
+
+// Metadata inspection can start an in-process rustc driver in a child of
+// a retained worker. Never use the daemon creator's observation settings
+// for subsequent clients. Restore the previous scope on errors and unwind.
+#[derive(Default)]
+pub(super) struct Observation {
+    path: Option<String>,
+    deny_driver: bool,
+}
+
+thread_local! {
+    static OBSERVATION: std::cell::RefCell<Observation> = std::cell::RefCell::default();
+}
+
+pub(super) struct Scope(Observation);
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        OBSERVATION.replace(std::mem::take(&mut self.0));
+    }
+}
+
+pub(super) fn observe(request: &crate::driver::Request) -> Scope {
+    let mut observation = Observation::default();
+    for (name, value) in request.client.env.iter().flatten() {
+        match name.as_str() {
+            "LUSTR_WORK_PATH" => observation.path = Some(value.clone()),
+            "LUSTR_DENY_RUST_DRIVER" => observation.deny_driver = value == "1",
+            _ => {}
+        }
+    }
+    Scope(OBSERVATION.replace(observation))
+}
 
 pub(super) struct Interface {
     pub name: String,
@@ -92,11 +125,14 @@ fn decode(output: &[u8], artifact: &[u8], mut sdk_inputs: BTreeMap<PathBuf, Stam
 pub(super) struct MetadataReader {
     root: PathBuf,
     inputs: OnceLock<Result<[(PathBuf, Stamp); 2], String>>,
+    // The installed reader has positively identified local impls in these
+    // exact artifacts. Never cache a diagnostic, a miss or a graph answer.
+    local_impls: Mutex<BTreeSet<String>>,
 }
 
 impl MetadataReader {
     pub(super) fn new(installation: &Path) -> Self {
-        Self { root: installation.join("libexec/lustr-host-proc-macro"), inputs: OnceLock::new() }
+        Self { root: installation.join("libexec/lustr-host-proc-macro"), inputs: OnceLock::new(), local_impls: Mutex::default() }
     }
 
     fn verify(&self) -> Result<[(PathBuf, Stamp); 2], String> {
@@ -117,6 +153,24 @@ impl MetadataReader {
     ) -> Result<Interface, ImportFailure> {
         let inputs = self.inputs.get_or_init(|| self.verify()).as_ref().map_err(Clone::clone)?;
         require_unchanged(inputs)?;
+        // Import::read_with_interface still checks the artifact stamp
+        // around this operation. The consuming driver resolves all
+        // transitive inputs anew, including missing or invalid ones.
+        let digest = hash(bytes);
+        if self.local_impls.lock().map_err(|_| "metadata fact store poisoned")?.contains(&digest) {
+            OBSERVATION.with_borrow(|obs| -> Result<(), String> {
+                use std::io::Write;
+                if let Some(path) = &obs.path {
+                    let event = serde_json::json!({"schema":"lustr-work-v1","event":"metadata-reuse",
+                        "role":"local-trait-impls","pid":std::process::id()});
+                    fs::OpenOptions::new().append(true).create(true).open(path)
+                        .and_then(|mut file| file.write_all(format!("{event}\n").as_bytes()))
+                        .map_err(|error| format!("cannot record metadata reuse: {error}"))?;
+                }
+                Ok(())
+            })?;
+            return Err(ImportFailure::RequiresRust("the original Rust dependency declares local impls"));
+        }
         let sdk = self.root.join("lib").canonicalize().map_err(|error| format!("resolve installed metadata SDK: {error}"))?;
         let library = sdk.join("rustlib").join(crate::protocol::host_triple()).join("lib");
         let mut sdk_inputs = BTreeMap::new();
@@ -130,13 +184,27 @@ impl MetadataReader {
                 sdk_inputs.insert(path.clone(), stamp(&path)?);
             }
         }
-        let answer = Command::new(&inputs[0].0).arg("--lustr-read-crate-interface").arg(alias).arg(path)
+        let mut command = Command::new(&inputs[0].0);
+        command.env_remove("LUSTR_WORK_PATH").env_remove("LUSTR_DENY_RUST_DRIVER");
+        OBSERVATION.with_borrow(|obs| {
+            if let Some(path) = &obs.path { command.env("LUSTR_WORK_PATH", path); }
+            if obs.deny_driver { command.env("LUSTR_DENY_RUST_DRIVER", "1"); }
+        });
+        let answer = command.arg("--lustr-read-crate-interface").arg(alias).arg(path)
             .args(search_paths)
             .env_remove("LD_LIBRARY_PATH").output().map_err(|error| format!("start Rust metadata reader: {error}"))?;
         require_unchanged(inputs)?;
         if answer.status.code() == Some(crate::protocol::RUST_COMPLEMENT_REQUIRED) {
-            let expected = format!("lustr-extern-requires-rust-v1\0sha256={}", hash(bytes));
-            if answer.stdout != expected.as_bytes() || !answer.stderr.is_empty() {
+            let expected = format!("lustr-extern-requires-rust-v1\0sha256={digest}");
+            let local_impls = format!("lustr-extern-local-impls-v1\0sha256={digest}");
+            if !answer.stderr.is_empty() {
+                return Err("unexpected Rust metadata capability diagnostic".into());
+            }
+            if answer.stdout == local_impls.as_bytes() {
+                let mut facts = self.local_impls.lock().map_err(|_| "metadata fact store poisoned")?;
+                if facts.len() >= 256 { facts.clear(); }
+                facts.insert(digest);
+            } else if answer.stdout != expected.as_bytes() {
                 return Err("invalid Rust metadata capability response".into());
             }
             return Err(ImportFailure::RequiresRust("the original Rust dependency requires its compiler context"));

@@ -14,6 +14,7 @@ struct Request {
 
 enum Interface {
     Scalar(Vec<u8>),
+    LocalImplementations,
     RequiresRust,
 }
 
@@ -69,7 +70,13 @@ impl Request {
         let krate = owner.ok_or("Rust did not load the requested metadata")?;
         // The native scalar view cannot represent this graph. Rust has
         // resolved the supplied metadata identities and will own the request.
-        if needs_dependency_context || !tcx.trait_impls_in_crate(krate).is_empty() {
+        // Only this affirmative fact is independent of the resolution
+        // of other crates. Other interface answers can depend on the
+        // current search path, dependency graph, visibility or normalization.
+        if !tcx.trait_impls_in_crate(krate).is_empty() {
+            return Ok(Interface::LocalImplementations);
+        }
+        if needs_dependency_context {
             return Ok(Interface::RequiresRust);
         }
         let root = DefId { krate, index: CRATE_DEF_INDEX };
@@ -186,6 +193,7 @@ fn inspect(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
     }
     let mut request = Request { alias: alias.clone(), artifact, sdk_lib, search_paths: directories, interface: None };
+    crate::entering_driver("metadata-reader");
     let result = rustc_driver::catch_with_exit_code(|| rustc_driver::compiler_entrypoint(&params, &mut request));
     if result != ExitCode::SUCCESS {
         return Ok(result);
@@ -198,6 +206,11 @@ fn inspect(args: &[String]) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Interface::Scalar(bytes) => {
             output.write_all(&bytes)?;
             Ok(ExitCode::SUCCESS)
+        }
+        Interface::LocalImplementations => {
+            output.write_all(b"lustr-extern-local-impls-v1\0")?;
+            write!(output, "{hash}")?;
+            Ok(ExitCode::from(crate::protocol::RUST_COMPLEMENT_REQUIRED as u8))
         }
         Interface::RequiresRust => {
             output.write_all(b"lustr-extern-requires-rust-v1\0")?;

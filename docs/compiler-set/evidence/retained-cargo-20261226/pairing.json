@@ -1,0 +1,30 @@
+{
+  "bluefe_commit": "c36beadf400da1870e65ce86f0f5aa9f5242460e",
+  "bluefe_dirty": false,
+  "bluefe_rust_source": "5767825cb4234bf1bfd01ed4786ff33a53464208",
+  "compatibility": true,
+  "full_rust_coverage": false,
+  "independent_mixed": false,
+  "independent_projection": true,
+  "installed_sha256": {
+    "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+    "bin/lust": "90ef2cddde576381cc2e1f1ace445f3374a9589bbb7842339732e469ba6ad736",
+    "bin/lust-core": "030bedeaefd540cc685f8914eb13b282555fa434a632856f323be442ff70d0d1",
+    "bin/lustr": "11d0bc8dcdd5d216dc74ab74b419638463645dba4ac08411393979d3d614e1ab",
+    "lib/liblustr_native_core.so": "fe707a3dc689e1d84620ae46e084b4216ab72b72a351f6a341a33b3cd9b6c406",
+    "libexec/lustr-host-proc-macro/bin/lustr-rustc-host-proc-macro": "8b574d32e04a7fdca447bd93d4680d6def35bd88e8c54723c11e2aee369ff86e"
+  },
+  "pairing_script_sha256": "749377715127d3669cd25a9c92bb3f6d5fdec3ffc1ab66e1832cea6e36170337",
+  "performance_qualified": false,
+  "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+  "schema": "bluefe-lustr-pairing-v1",
+  "sdk_sha256": {
+    "cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+    "driver": "ace7e2aa6ae11ca4c9b1edaf70701fc9390de38dd86bcf16bb8f22d5e658bd72",
+    "llvm": "5b12901d3a06a2eca8eae8e0781f678a6b2213740e2754f90dc22aef3f23dc21",
+    "rustc": "ca9d833d09469a534ca1449e71ca9961608409cdb257df96cf8035338fac28de"
+  },
+  "source_commit": "93d225b2e4da68f8bd36c24e197cf217c12f2582",
+  "source_tree": "d1b84725f3c0acaa49b0d7302409006e83e874f4",
+  "strict_mixed_build": false
+}

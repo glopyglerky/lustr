@@ -17,6 +17,7 @@ import tarfile
 
 
 UPLOAD = "      - name: Retain source-bound results and every failure"
+UPLOAD_ACTION = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
 PREFIX = "            ${{ runner.temp }}/"
 LIMIT = 480 * 1024 * 1024
 COMPILED_MINIMUM = 1024 * 1024
@@ -29,7 +30,8 @@ def original_patterns(workflow):
         raise ValueError("expected one original complete-artifact upload")
     block = text.split(UPLOAD + "\n", 1)[1]
     block = re.split(r"(?m)^      - |^  [^ ]", block, maxsplit=1)[0]
-    if ("        uses: actions/upload-artifact@v4\n" not in block
+    actions = re.findall(r"^        uses: ([^\s]+)(?: +#.*)?$", block, re.MULTILINE)
+    if (actions != [UPLOAD_ACTION]
             or "          name: exclusive-entry-and-shared-services\n" not in block
             or block.count("          path: |\n") != 1):
         raise ValueError("complete-upload identity or literal path block changed")

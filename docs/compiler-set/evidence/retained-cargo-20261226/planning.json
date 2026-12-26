@@ -1,0 +1,54 @@
+{
+  "source_commit": "93d225b2e4da68f8bd36c24e197cf217c12f2582",
+  "passed": true,
+  "scope": "actual retained compiler and traced Cargo/tool-hash reuse",
+  "query_count": 38,
+  "controls": [
+    {
+      "case": "query-spy-refuses-compilation-with-print",
+      "passed": true
+    },
+    {
+      "case": "explicit-package-fresh",
+      "passed": true,
+      "cargo_processes": 5,
+      "tool_hash_processes": 4
+    },
+    {
+      "case": "initial",
+      "passed": true,
+      "cargo_processes": 0,
+      "tool_hash_processes": 0
+    },
+    {
+      "case": "unchanged",
+      "passed": true,
+      "cargo_processes": 0,
+      "tool_hash_processes": 0
+    },
+    {
+      "case": "body-edit",
+      "passed": true,
+      "cargo_processes": 0,
+      "tool_hash_processes": 0
+    },
+    {
+      "case": "feature-selection",
+      "passed": true,
+      "cargo_processes": 3,
+      "tool_hash_processes": 0
+    },
+    {
+      "case": "feature-recovery",
+      "passed": true,
+      "cargo_processes": 0,
+      "tool_hash_processes": 0
+    },
+    {
+      "case": "explicit-package",
+      "passed": true,
+      "cargo_processes": 2,
+      "tool_hash_processes": 0
+    }
+  ]
+}

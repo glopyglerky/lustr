@@ -26,6 +26,7 @@ pub(crate) struct Service {
     originals:BTreeMap<u64,Original>, renamed:BTreeMap<(u64,String),Renamed>,
     pub artifact:Option<Arc<Artifact>>,
     check_metadata: Option<(u64, Arc<Vec<u8>>)>,
+    artifact_context: Option<metadata::Sdk>,
     // At most three embedding choices for the current native snapshot.
     variants:BTreeMap<Option<bool>,Arc<Artifact>>,
     published:Option<Arc<Artifact>>, policy:history::Policy,
@@ -36,7 +37,7 @@ pub(crate) struct Service {
 }
 impl Service {
     pub fn new(sdk:Arc<metadata::Sdk>,sysroot:PathBuf,context:Context)->Result<Self,String> {
-        Ok(Self{sdk,sysroot,context,originals:BTreeMap::new(),renamed:BTreeMap::new(),artifact:None,check_metadata:None,variants:BTreeMap::new(),published:None,
+        Ok(Self{sdk,sysroot,context,originals:BTreeMap::new(),renamed:BTreeMap::new(),artifact:None,check_metadata:None,artifact_context:None,variants:BTreeMap::new(),published:None,
             policy:history::policy()?,original_used:BTreeMap::new(),renamed_used:BTreeMap::new(),
             evicted_originals:Vec::new(),evicted_renamed:Vec::new(),active_entries:0,inactive_entries:0,inactive_bytes:0})
     }
@@ -238,6 +239,7 @@ fn mapped_family(family: &Family) -> metadata::ProjectionFamily {
         implementation: family.implementation.as_ref().map(|implementation| metadata::ProjectionImplementation {
             span: span(implementation.span), item: definition(&implementation.item),
             lifetime: implementation.lifetime.name.clone(), lifetime_span: span(implementation.lifetime.span),
+            receiver_outlives: implementation.receiver_outlives.map(span),
             referent: match implementation.referent {
                 ProjectionReferent::Integer(kind) => metadata::ProjectionReferent::Integer(integer(kind)),
                 ProjectionReferent::IntegerSlice(kind) => metadata::ProjectionReferent::IntegerSlice(integer(kind)),
@@ -338,10 +340,22 @@ fn verify_members(bytes:&[u8],files:&BTreeMap<String,Arc<Vec<u8>>>,members:&[Str
     Ok(())
 }
 impl Service {
+    // A provider body edit can leave every checked consumer body intact
+    // while changing the SVH that Rust reads from rmeta and rlib. Keep the
+    // native object history and last durable publication across that edit.
+    fn select_artifact_context(&mut self, context: Option<&metadata::Sdk>) {
+        if self.artifact_context.as_ref() != context {
+            self.variants.clear();
+            self.check_metadata = None;
+            self.artifact_context = context.cloned();
+        }
+    }
+
     pub(crate) fn check_metadata(
         &mut self, generation: u64, source: &str, functions: &[Function], family: Option<&Family>,
         dependency_context: Option<&metadata::Sdk>, report: &mut Value,
     ) -> Result<Arc<Vec<u8>>, String> {
+        self.select_artifact_context(dependency_context);
         if let Some((cached, bytes)) = &self.check_metadata
             && *cached == generation
         {
@@ -380,6 +394,7 @@ impl Service {
     }
     pub(crate) fn artifact_with_options(&mut self,snapshot:&Snapshot,step:&Path,report:&mut Value,materialize:bool,
         embed_metadata:Option<bool>, dependency_context:Option<&metadata::Sdk>)->Result<Arc<Artifact>,String> {
+        self.select_artifact_context(dependency_context);
         let stage=step.join("staging");
         report["phase"]=json!("staging");
         let same_emission = |artifact: &Artifact| artifact.generation == snapshot.generation && artifact.rust_debug == snapshot.rust_debug;

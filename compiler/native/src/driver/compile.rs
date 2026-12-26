@@ -2176,7 +2176,7 @@ fn resolved_setup(
     // source, features, environment and extern artifacts. Starting Cargo
     // again against a path dependency's manifest resolves a different graph.
     let (root_path, mut root_text, crate_ids, mut env, externs, crate_name, cargo_env) = if let Some(artifact) = supplied_unit {
-        if (artifact.is_executable() || artifact.external.is_some()) != imports.is_some() {
+        if (artifact.is_executable() || !artifact.external.is_empty()) != imports.is_some() {
             return Err(code2("Cargo compiler request is missing its selected artifact inputs".into()));
         }
         let cwd = &artifact.working_directory;
@@ -2220,15 +2220,20 @@ fn resolved_setup(
                         && dep.edition == "2024" && dep.features.is_empty()
                 }))
             } else { match (&library.external, unit.deps.as_slice()) {
-                (None, []) => imports.is_none(),
-                (Some(request), [dep]) => imports.and_then(|i| i.cargo_crate_name()).is_some_and(|name| {
+                (inputs, []) if inputs.is_empty() => imports.is_none(),
+                (inputs, [dep]) if inputs.len() == 1 => imports.and_then(|i| i.cargo_crate_name()).is_some_and(|name| {
                     #[cfg(feature = "exclusive-native")]
                     if dep.build_script.is_some() { return false; }
-                    dep.extern_name == request.alias && dep.lib_name.replace('-', "_") == name
+                    dep.extern_name == inputs[0].alias && dep.lib_name.replace('-', "_") == name
                         && dep.edition == "2024"
                         && dep.features.is_empty() && dep.deps.is_empty()
                 }),
-                _ => false,
+                (inputs, deps) => inputs.len() == deps.len() && imports.is_some_and(|imports| deps.iter().all(|dep| {
+                    #[cfg(feature = "exclusive-native")]
+                    if dep.build_script.is_some() { return false; }
+                    imports.cargo_extern_matches(&dep.extern_name, &dep.lib_name.replace('-', "_"))
+                        && dep.edition == "2024" && dep.features.is_empty() && dep.deps.is_empty()
+                })),
             }};
             let target_matches = if key.krate.test {
                 unit.target.test_flag && unit.target.kind.iter().any(|kind| matches!(kind.as_str(), "bin" | "lib" | "rlib" | "test"))
@@ -5143,6 +5148,27 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
             code: 3, stderr: format!("error: imported emission ownership failed: {error}\n"), ..Default::default()
         }),
     };
+    // Observe the existing checked result before any output-only shortcut.
+    // The retained worker's own environment can belong to a previous client.
+    #[cfg(feature = "exclusive-native")]
+    if let Some(path) = req.client.env.iter().flatten().find(|(key, _)| key == "LUSTR_WORK_PATH") {
+        use std::io::Write as _;
+        let observation = serde_json::json!({
+            "schema": "lustr-work-v1", "event": "native", "pid": std::process::id(),
+            "crate": req.session.krate.target_name, "mode": mode,
+            "role": if req.cmd == Cmd::Check { "check" } else { "build" },
+            "functions": program.fns.len(), "checked": work.len(),
+            "reused": reads_reused, "invalidated": reads_invalidated,
+            "instances": front.fn_slot.len(), "reemitted": reemitted,
+        });
+        if let Err(error) = std::fs::OpenOptions::new().append(true).create(true).open(&path.1)
+            .and_then(|mut file| file.write_all(format!("{observation}\n").as_bytes()))
+        {
+            return Preparation::Failed(Response {
+                code: 3, stderr: format!("cannot record requested native work: {error}\n"), ..Default::default()
+            });
+        }
+    }
     let state = CheckedRequest {
         program, results, reemit, map, source: src, path, work, fn_count, fn_lines_all, body_hashes_all,
         inst_ids, mode, check_fp, verified, reads_reused, reads_invalidated, reemitted, mixed, release,
@@ -5773,7 +5799,9 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
                 *l = line_base_of(front, i);
             }
         }
-        super::release_c::groups(&caches.out, names, &file, &line)
+        let dev_debug = rust_debug && cargo_codegen.is_none() && cargo_test.is_none()
+            && req.session.library.as_ref().is_some_and(|key| key.is_executable());
+        super::release_c::groups(&caches.out, names, &file, &line, dev_debug)
     };
     let gen_unit = |u: usize, overlay: bool| match u {
         0 => main_unit(&registered),

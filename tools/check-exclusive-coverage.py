@@ -122,9 +122,9 @@ def metadata_product_dependencies(manifest):
     return {
         "lustr-metadata-encoder": {"path": prefix + "/lustr-metadata-encoder", "optional": True},
         "lustr-metadata-sdk": {"path": prefix + "/lustr-metadata-sdk", "optional": True},
-        "object": {"version": "=0.39.1", "default-features": False, "features": ["write_std", "read_core", "elf", "archive"], "optional": True},
-        "serde_json": {"version": "=1.0.154", "optional": True},
-        "sha2": {"version": "=0.11.1", "optional": True},
+        "object": {"version": "=0.41.1", "default-features": False, "features": ["write_std", "read_core", "elf", "archive"], "optional": True},
+        "serde_json": {"version": "=1.0.157", "optional": True},
+        "sha2": {"version": "=0.11.3", "optional": True},
     }
 
 
@@ -399,12 +399,12 @@ def metadata_research_checks(root, inventory, require):
     # The core's original std-dependent hashing/map crates remain independent
     # dev-only oracles. The SDK loader is the sole host service adapter here.
     expected = {
-        encoder: ({"md-5": {"version": "=0.10.6", "default-features": False},
-                   "twox-hash": {"version": "=2.1.2", "default-features": False,
+        encoder: ({"md-5": {"version": "=0.11.0", "default-features": False},
+                   "twox-hash": {"version": "=2.1.5", "default-features": False,
                                  "features": ["alloc", "xxhash3_128"]}},
                   {"odht": "=0.3.1", "rustc-stable-hash": "=0.1.2"}),
         sdk: ({"lustr-metadata-encoder": {"path": "../lustr-metadata-encoder"},
-               "serde_json": "=1.0.154", "sha2": "=0.11.1"}, {}),
+               "serde_json": "=1.0.157", "sha2": "=0.11.3"}, {}),
     }
     for relative, (dependencies, dev_dependencies) in expected.items():
         manifest = tomllib.loads((root / relative / "Cargo.toml").read_text())
@@ -443,8 +443,8 @@ def metadata_research_checks(root, inventory, require):
         "mimalloc": {"version": "=0.1.52", "default-features": False},
         "libmimalloc-sys": {"version": "=0.1.49", "default-features": False},
         "unicode-normalization": "=0.1.25",
-        "object": {"version": "=0.39.1", "default-features": False, "features": ["write_std", "read_core", "elf", "archive"]},
-        "serde_json": "=1.0.154", "sha2": "=0.11.1",
+        "object": {"version": "=0.41.1", "default-features": False, "features": ["write_std", "read_core", "elf", "archive"]},
+        "serde_json": "=1.0.157", "sha2": "=0.11.3",
     }
     require(manifest.get("dependencies") == dependencies
             and not any(manifest.get(key) for key in
