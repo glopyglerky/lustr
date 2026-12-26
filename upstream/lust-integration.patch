@@ -3148,7 +3148,7 @@ index 019e079ad31611c7eba4ad0fe3a7a4d60b71cc17..155b2a5ce50e86f428703c7ae797c73b
              match fit {
                  Fit::Yes => {
 diff --git a/src/cc.rs b/src/cc.rs
-index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a508a6866ec 100644
+index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..d256c4c002cfb5a9eebeb1524441594ec93bc579 100644
 --- a/src/cc.rs
 +++ b/src/cc.rs
 @@ -19,6 +19,7 @@
@@ -3387,7 +3387,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
      let (a, b) = crate::driver::cache::hash128(
          &[
              b"cc-v2 llvm-v5",
-@@ -485,6 +643,12 @@ pub fn llflags(debug: bool) -> String {
+@@ -485,6 +643,30 @@ pub fn llflags(debug: bool) -> String {
      if debug { format!("{base} -g") } else { base }
  }
  
@@ -3397,10 +3397,28 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
 +    } else if spec.rust_debug { "-O0 -w -fexceptions".into() } else { llflags(debug) }
 +}
 +
++const BITCODE_FLAGS: [&str; 6] = ["-emit-llvm", "-Xclang", "-disable-llvm-passes", "-Xclang", "-no-enable-noundef-analysis", "-c"];
++
++/// The merged helper translation unit has no dependency on the Rust IR.
++/// Its source path can appear in bitcode. Bind the path, compiler, complete
++/// flags and final generated C, including all ABI adapters and declarations.
++fn helper_bitcode_key(spec: &CcSpec, flags: &[String], src: &Path, text: &str) -> String {
++    let compiler = compiler_id(&spec.cmd);
++    let epoch = std::env::var_os("SOURCE_DATE_EPOCH").unwrap_or_else(|| "0".into());
++    let mut parts: Vec<&[u8]> = vec![
++        b"cargo-helper-bc-v1", spec.triple.as_bytes(), compiler.as_bytes(),
++        src.as_os_str().as_encoded_bytes(), epoch.as_encoded_bytes(), text.as_bytes(),
++    ];
++    parts.extend(flags.iter().map(|s| s.as_bytes()));
++    parts.extend(BITCODE_FLAGS.iter().map(|s| s.as_bytes()));
++    let (a, b) = crate::driver::cache::hash128(&parts, 37);
++    format!("hc-{a:016x}{b:016x}")
++}
++
  /// Compiles one LLVM backend unit into `obj`: the C unit `src` and the helpers' C `hc` to
  /// bitcode with the C flags (no LLVM passes yet), then the IR `ll` with both linked in, so
  /// the optimizer sees one module (cgen/ll.rs: the C helpers inline into the LLVM fns). The
-@@ -500,6 +664,7 @@ fn compile_pair(
+@@ -500,6 +682,7 @@ fn compile_pair(
      cflags: &[String],
      debug: bool,
      src: &Path,
@@ -3408,29 +3426,48 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
      ll: &str,
      hc: &str,
      obj: &Path,
-@@ -518,7 +683,9 @@ fn compile_pair(
+@@ -507,6 +690,7 @@ fn compile_pair(
+     rt_inl: Option<&Path>,
+     nopre: bool,
+     key: Option<&str>,
++    cache: Option<&crate::driver::cache::Cache>,
+ ) -> Result<(), String> {
+     let key_def: Vec<String> = key.map(|k| format!("-DLUST_UNIT_KEY={k}")).into_iter().collect();
+     let bc = src.with_extension("c.bc");
+@@ -518,7 +702,10 @@ fn compile_pair(
      // the unit header instead of two. That file links as builtin bitcode too; the IR lists
      // the body's fns (the wrappers and trampolines other units call) in `llvm.used`, which
      // keeps them external.
 -    let merged = std::fs::read_to_string(src).ok().and_then(|c| c.split_once(crate::cgen::ll::BODY_MARK).map(|(_, body)| body.to_string()));
-+    let direct_ir = spec.rust_debug && spec.test_runtime.is_none() && spec.cargo_codegen.is_none()
-+        && pgo.is_none() && rt_inl.is_none() && !nopre && c.is_empty() && hc.is_empty();
++    let cargo_debug = spec.rust_debug && spec.test_runtime.is_none() && spec.cargo_codegen.is_none()
++        && pgo.is_none() && rt_inl.is_none() && !nopre;
++    let direct_ir = cargo_debug && c.is_empty() && hc.is_empty();
 +    let merged = c.split_once(crate::cgen::ll::BODY_MARK).map(|(_, body)| body.to_string());
      let (ll, hc) = match &merged {
          Some(body) => {
              let mut used = String::new();
-@@ -537,7 +704,9 @@ fn compile_pair(
+@@ -537,7 +724,6 @@ fn compile_pair(
          None => (ll.to_string(), hc.to_string()),
      };
      std::fs::write(&ll_path, &ll).map_err(|e| format!("cannot write {}: {e}\n", ll_path.display()))?;
 -    std::fs::write(&hc_path, &hc).map_err(|e| format!("cannot write {}: {e}\n", hc_path.display()))?;
-+    if !direct_ir {
-+        std::fs::write(&hc_path, &hc).map_err(|e| format!("cannot write {}: {e}\n", hc_path.display()))?;
-+    }
      let run = |cmd: &mut Command| -> Result<(), String> {
          match cmd.output() {
              Ok(o) if o.status.success() => Ok(()),
-@@ -558,14 +727,16 @@ fn compile_pair(
+@@ -548,24 +734,46 @@ fn compile_pair(
+     let words = &spec.cmd;
+     // No `noundef` on C values: the C halves pass aggregates' bits as integers
+     // (cgen/ll.rs `Pass::Bits`, `Pass::Pair`), which may hold uninitialized bytes.
+-    let to_bc = |from: &Path, to: &Path| {
++    let to_bc = |from: &Path, to: &Path, defines: &[String]| {
+         run(cc_command(&words[0])
+             .args(&words[1..])
+             .args(cflags)
+-            .args(["-emit-llvm", "-Xclang", "-disable-llvm-passes", "-Xclang", "-no-enable-noundef-analysis", "-c"])
+-            .args(&key_def)
++            .args(BITCODE_FLAGS)
++            .args(defines)
+             .arg(from)
              .arg("-o")
              .arg(to))
      };
@@ -3438,9 +3475,29 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
 -        to_bc(src, &bc)?;
 +    if !direct_ir {
 +        if merged.is_none() {
-+            to_bc(src, &bc)?;
++            to_bc(src, &bc, &key_def)?;
 +        }
-+        to_bc(&hc_path, &hbc)?;
++        // A cache hit may have hard-linked this output on a previous edit.
++        // Never let a compiler truncate the cached copy, even when the next
++        // request disables caching or switches the emission mode.
++        if let Err(e) = std::fs::remove_file(&hbc)
++            && e.kind() != std::io::ErrorKind::NotFound
++        {
++            return Err(format!("cannot replace {}: {e}\n", hbc.display()));
++        }
++        let helpers = cache.filter(|_| {
++            cargo_debug && !debug && merged.is_some() && key.is_some()
++                && !hc.contains("#include") && !hc.contains("LUST_UNIT_KEY")
++        }).map(|cache| (cache, helper_bitcode_key(spec, cflags, &hc_path, &hc)));
++        if !helpers.as_ref().is_some_and(|(cache, digest)| cache.unit_object(digest, &hbc)) {
++            std::fs::write(&hc_path, &hc).map_err(|e| format!("cannot write {}: {e}\n", hc_path.display()))?;
++            if let Some((cache, digest)) = helpers {
++                to_bc(&hc_path, &hbc, &[format!("-DLUST_UNIT_KEY={digest}")])?;
++                cache.store_unit_object(&digest, &hbc);
++            } else {
++                to_bc(&hc_path, &hbc, &key_def)?;
++            }
++        }
      }
 -    to_bc(&hc_path, &hbc)?;
      // A relative compiler path must not resolve against the work dir (PGO compiles there).
@@ -3451,7 +3508,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
      if nopre {
          cmd.args(["-mllvm", "-disable-preinline"]);
      }
-@@ -574,6 +745,11 @@ fn compile_pair(
+@@ -574,6 +782,11 @@ fn compile_pair(
          _ => cmd.arg(&ll_path),
      };
      let abs = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -3463,7 +3520,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
      let mut linked: Vec<&Path> = Vec::new();
      if merged.is_none() {
          cmd.args(["-Xclang", "-mlink-bitcode-file", "-Xclang"]).arg(abs(&bc));
-@@ -665,8 +841,8 @@ fn memo_tag(spec: &CcSpec, debug: bool, work: &Path) -> String {
+@@ -665,8 +878,8 @@ fn memo_tag(spec: &CcSpec, debug: bool, work: &Path) -> String {
              env!("LUST_BUILD_HASH").as_bytes(),
              spec.triple.as_bytes(),
              compiler_id(&spec.cmd).as_bytes(),
@@ -3474,7 +3531,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
              pgo_env.join(" ").as_bytes(),
              profile.as_bytes(),
          ],
-@@ -738,7 +914,7 @@ pub fn memo_misses(units: &[UnitIn], spec: &CcSpec, debug: bool, cache: Option<&
+@@ -738,7 +951,7 @@ pub fn memo_misses(units: &[UnitIn], spec: &CcSpec, debug: bool, cache: Option<&
  /// units to pass again with text (an LLVM unit's three parts come with text or without as
  /// one). Returns a one-line summary, or the compiler's error text.
  pub fn build(units: &[UnitIn], spec: &CcSpec, out: &Path, debug: bool, cache: Option<&crate::driver::cache::Cache>, work: &Path) -> Result<String, CcError> {
@@ -3483,7 +3540,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
  }
  
  /// `build`, with the units a `Stream` took while they assembled: for each, the stream's key,
-@@ -751,14 +927,15 @@ pub fn build_with(
+@@ -751,14 +964,15 @@ pub fn build_with(
      cache: Option<&crate::driver::cache::Cache>,
      work: &Path,
      stream: Option<Stream>,
@@ -3501,7 +3558,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
      let is_cxx = |name: &str| name.ends_with(".cc");
      let rt_max: usize = std::env::var("LUST_LL_RTINL").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
      let instrumented = std::env::var_os("LUST_PGO_GEN").is_some_and(|v| v == "1");
-@@ -816,7 +993,9 @@ pub fn build_with(
+@@ -816,7 +1030,9 @@ pub fn build_with(
      });
      // The text a unit with system headers keys on (`unit_key`), kept for the next build
      // (`preprocessed_kept`); the C++ unit's with its own driver and flags, as `unit_key` makes it.
@@ -3512,7 +3569,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
      let pre: Vec<Option<Vec<u8>>> = crate::pool::par_map(&idx, |&i| {
          let (name, cxx) = (&units[i].name, is_cxx(&units[i].name));
          let (words, flags) = if cxx { (&spec.cxx, &cxxflags_text) } else { (&spec.cmd, &cflags_text) };
-@@ -912,7 +1091,7 @@ pub fn build_with(
+@@ -912,7 +1128,7 @@ pub fn build_with(
              keyed.then(|| match ll_of.get(unit.as_str()) {
                  Some(ll) => {
                      let hc = hc_of.get(unit.as_str()).copied().unwrap_or("");
@@ -3521,7 +3578,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
                  }
                  None => unit_key(c, pre_of(i), spec, debug, part.as_deref(), is_cxx(&names[i])),
              })
-@@ -956,7 +1135,12 @@ pub fn build_with(
+@@ -956,7 +1172,12 @@ pub fn build_with(
      // the link finds them in the page cache: lld page-faults its inputs in with few reads in
      // flight, slow from a cold page cache (a CI job's freshly mounted disk). The link waits for
      // it. LUST_LINK_PREFETCH=0 turns it off.
@@ -3535,7 +3592,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
          let paths: Vec<PathBuf> = keys.iter().flatten().map(|k| c.unit_object_path(k)).collect();
          std::thread::spawn(move || {
              let t = std::time::Instant::now();
-@@ -981,9 +1165,16 @@ pub fn build_with(
+@@ -981,9 +1202,16 @@ pub fn build_with(
      let lost = std::sync::Mutex::new(Vec::new());
      let limit = crate::pool::threads().max(1).min(units.len().max(1));
      let t_compile = std::time::Instant::now();
@@ -3555,7 +3612,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
                  let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                  let Some(&i) = order.get(k) else { return };
                  if Some(i) == rt {
-@@ -1018,6 +1209,15 @@ pub fn build_with(
+@@ -1018,6 +1246,15 @@ pub fn build_with(
                      hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                      continue;
                  }
@@ -3571,16 +3628,16 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
                  if entries[i].is_some() {
                      lost.lock().unwrap_or_else(|e| e.into_inner()).push(units[i].name.clone());
                      continue;
-@@ -1053,7 +1253,7 @@ pub fn build_with(
+@@ -1053,7 +1290,7 @@ pub fn build_with(
                              continue;
                          }
                      };
 -                    match compile_pair(spec, &flags, debug, &src, ll, hc_of.get(units[i].name.as_str()).copied().unwrap_or(""), obj, pf.as_deref(), rt.map(|_| rt_inl.as_path()), nopre, keys[i].as_deref())
-+                    match compile_pair(spec, &flags, debug, &src, c, ll, hc_of.get(units[i].name.as_str()).copied().unwrap_or(""), obj, pf.as_deref(), rt.map(|_| rt_inl.as_path()), nopre, keys[i].as_deref())
++                    match compile_pair(spec, &flags, debug, &src, c, ll, hc_of.get(units[i].name.as_str()).copied().unwrap_or(""), obj, pf.as_deref(), rt.map(|_| rt_inl.as_path()), nopre, keys[i].as_deref(), cache)
                          .and_then(|()| pgo_of(i).map_or(Ok(()), |m| m.after_compile(obj)))
                      {
                          Ok(()) => {
-@@ -1094,9 +1294,18 @@ pub fn build_with(
+@@ -1094,9 +1331,18 @@ pub fn build_with(
                      }
                      Err(e) => fail(format!("cannot run {}: {e}\n", words.join(" "))),
                  }
@@ -3602,7 +3659,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
      // One size-cap eviction after the stores (it keeps this build's objects). It stats every
      // file in the cache dir (~6000 in a warm tsgo chain, more on a long-lived CI disk), so it
      // runs beside the link: the link reads only the work dir's links, and the eviction removes
-@@ -1125,7 +1334,12 @@ pub fn build_with(
+@@ -1125,7 +1371,12 @@ pub fn build_with(
          // A build with a C++ unit links with the C++ driver (its runtime and personality).
          let link = if units.iter().any(|u| is_cxx(&u.name)) { &spec.cxx } else { &spec.cmd };
          let mut cmd = cc_command(&link[0]);
@@ -3616,7 +3673,54 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
          match cmd.output() {
              Ok(o) if o.status.success() => Ok(format!(
                  "{} units ({} from cache, clang {:.2}s, {}link {:.2}s{}), linked {}",
-@@ -1199,6 +1413,8 @@ mod tests {
+@@ -1153,6 +1404,46 @@ mod tests {
+         assert_eq!(super::pgo::defined_externs(&text), vec!["f_aa", "fl_aa", "fl_bb"]);
+     }
+ 
++    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
++    #[test]
++    fn debug_helper_reuse_keeps_ir_and_c_changes_independent() {
++        use std::fs;
++        use std::os::unix::fs::MetadataExt;
++        let Ok(spec) = super::spec_for_native_cargo(crate::protocol::host_triple(), true, false, None) else { return };
++        let root = std::env::temp_dir().join(format!("lust-helper-bitcode-{}", std::process::id()));
++        let _ = fs::remove_dir_all(&root);
++        let cache = crate::driver::cache::Cache::at(&root.join("cache"));
++        let src = root.join("u3.c");
++        let bc = src.with_extension("hc.bc");
++        let obj = root.join("u3.o");
++        let bin = root.join("run");
++        let flags: Vec<_> = super::cflags(false).split_whitespace().map(str::to_owned).collect();
++        let compile = |value, helper: &str, key: &str, store| {
++            let ll = format!("declare i32 @h()\ndefine i32 @main() {{\nentry:\n  %r = call i32 @h()\n  %v = add i32 %r, {value}\n  ret i32 %v\n}}\n");
++            let c = format!("{}{helper}", crate::cgen::ll::BODY_MARK);
++            super::compile_pair(&spec, &flags, false, &src, &c, &ll, "", &obj, None, None, false, Some(key), store)?;
++            assert!(std::process::Command::new("clang").arg(&obj).arg("-o").arg(&bin).status().unwrap().success());
++            Ok::<_, String>(std::process::Command::new(&bin).status().unwrap().code().unwrap())
++        };
++        let helper = "int h(void) { return 3; }\n";
++        assert_eq!(compile(1, helper, "a", Some(&cache)).unwrap(), 4);
++        let key = super::helper_bitcode_key(&spec, &flags, &src.with_extension("hc.c"), &format!("\n{helper}"));
++        let saved = cache.unit_object_path(&key);
++        let bytes = fs::read(&saved).unwrap();
++        assert_eq!(compile(2, helper, "b", Some(&cache)).unwrap(), 5);
++        assert_eq!(fs::metadata(&saved).unwrap().ino(), fs::metadata(&bc).unwrap().ino());
++        assert_eq!(compile(2, "int h(void) { return 7; }\n", "c", Some(&cache)).unwrap(), 9);
++        assert_eq!(fs::read(&saved).unwrap(), bytes);
++        assert_eq!(compile(3, helper, "d", Some(&cache)).unwrap(), 6);
++        assert_eq!(compile(3, "int h(void) { return 8; }\n", "e", None).unwrap(), 11);
++        assert_eq!(fs::read(&saved).unwrap(), bytes);
++        assert!(compile(3, "broken !", "f", Some(&cache)).is_err());
++        assert_eq!(compile(4, helper, "g", Some(&cache)).unwrap(), 7);
++        assert_ne!(key, super::helper_bitcode_key(&spec, &[], &src.with_extension("hc.c"), &format!("\n{helper}")));
++        assert_ne!(key, super::helper_bitcode_key(&spec, &flags, &root.join("u4.hc.c"), &format!("\n{helper}")));
++        fs::remove_dir_all(&root).unwrap();
++    }
++
+     /// A unit passed without text links the object its fingerprint's text made in the last
+     /// build in the work dir; an unknown fingerprint, or an object the cache lost since,
+     /// asks for the text.
+@@ -1199,6 +1490,8 @@ mod tests {
          let units = || vec![UnitIn::text("u0", main.into()), UnitIn::text("u1", f.into()), UnitIn::text("u2", g.into())];
          let plain = crate::driver::cache::Cache::at(&root.join("c1"));
          super::build(&units(), &spec, &root.join("a"), false, Some(&plain), &root.join("w1")).unwrap();
@@ -3625,7 +3729,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
          // The stream's cache already holds g's object (a build of another main and g): u2 is a
          // hit, u1 a miss the stream compiles, u0 a miss build compiles.
          let streamed = crate::driver::cache::Cache::at(&root.join("c2"));
-@@ -1207,10 +1423,13 @@ mod tests {
+@@ -1207,10 +1500,13 @@ mod tests {
          let Some(stream) = super::Stream::start(&spec.triple, false, Some(crate::driver::cache::Cache::at(&root.join("c2"))), root.join("w2")) else { return };
          stream.add("u1", f);
          stream.add("u2", g);
@@ -3642,7 +3746,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
          let _ = std::fs::remove_dir_all(&root);
      }
  
-@@ -1305,7 +1524,7 @@ mod tests {
+@@ -1305,7 +1601,7 @@ mod tests {
  
      fn zig_spec(target: &str) -> super::CcSpec {
          let cmd: Vec<String> = ["zig", "cc", "-target", target].into_iter().map(str::to_string).collect();
@@ -3651,16 +3755,16 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
      }
  
      #[test]
-@@ -1449,7 +1668,7 @@ mod tests {
+@@ -1449,7 +1745,7 @@ mod tests {
          let ll = "declare i32 @h()\ndefine i32 @fl_aa() {\nentry:\n  %r = call i32 @h()\n  ret i32 %r\n}\n";
          let flags: Vec<String> = super::cflags(false).split_whitespace().map(str::to_string).collect();
          let calls = |hc: &str, callee: &str| {
 -            super::compile_pair(&spec, &flags, false, &src, ll, hc, &obj, None, None, false, None).expect("compiles");
-+            super::compile_pair(&spec, &flags, false, &src, "", ll, hc, &obj, None, None, false, None).expect("compiles");
++            super::compile_pair(&spec, &flags, false, &src, "", ll, hc, &obj, None, None, false, None, None).expect("compiles");
              std::fs::read(&obj).unwrap().windows(callee.len()).any(|w| w == callee.as_bytes())
          };
          assert!(calls("int old_fn(void);\nint h(void) { return old_fn(); }\n", "old_fn"));
-@@ -1461,7 +1680,7 @@ mod tests {
+@@ -1461,7 +1757,7 @@ mod tests {
      /// begins (the parts are hashed with their lengths).
      #[test]
      fn an_llvm_unit_key_moves_with_each_text() {
@@ -3669,7 +3773,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..cda5c156f2e62bb3e9d3e98287386a50
          let key = |c: &str, ll: &str, hc: &str, extra: &str| super::ll_unit_key(c, ll, hc, extra, &spec, false, None);
          let base = key("c", "ll", "hc", "x");
          for other in [key("c2", "ll", "hc", "x"), key("c", "ll2", "hc", "x"), key("c", "ll", "hc2", "x"), key("c", "ll", "hc", "y"), key("cl", "l", "hc", "x")] {
-@@ -1474,7 +1693,7 @@ mod tests {
+@@ -1474,7 +1770,7 @@ mod tests {
      fn unit_key_moves_with_every_input() {
          let spec = |triple: &str, cmd: &str| {
              let cmd: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();

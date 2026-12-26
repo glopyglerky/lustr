@@ -649,6 +649,24 @@ fn unit_llflags(spec: &CcSpec, debug: bool) -> String {
     } else if spec.rust_debug { "-O0 -w -fexceptions".into() } else { llflags(debug) }
 }
 
+const BITCODE_FLAGS: [&str; 6] = ["-emit-llvm", "-Xclang", "-disable-llvm-passes", "-Xclang", "-no-enable-noundef-analysis", "-c"];
+
+/// The merged helper translation unit has no dependency on the Rust IR.
+/// Its source path can appear in bitcode. Bind the path, compiler, complete
+/// flags and final generated C, including all ABI adapters and declarations.
+fn helper_bitcode_key(spec: &CcSpec, flags: &[String], src: &Path, text: &str) -> String {
+    let compiler = compiler_id(&spec.cmd);
+    let epoch = std::env::var_os("SOURCE_DATE_EPOCH").unwrap_or_else(|| "0".into());
+    let mut parts: Vec<&[u8]> = vec![
+        b"cargo-helper-bc-v1", spec.triple.as_bytes(), compiler.as_bytes(),
+        src.as_os_str().as_encoded_bytes(), epoch.as_encoded_bytes(), text.as_bytes(),
+    ];
+    parts.extend(flags.iter().map(|s| s.as_bytes()));
+    parts.extend(BITCODE_FLAGS.iter().map(|s| s.as_bytes()));
+    let (a, b) = crate::driver::cache::hash128(&parts, 37);
+    format!("hc-{a:016x}{b:016x}")
+}
+
 /// Compiles one LLVM backend unit into `obj`: the C unit `src` and the helpers' C `hc` to
 /// bitcode with the C flags (no LLVM passes yet), then the IR `ll` with both linked in, so
 /// the optimizer sees one module (cgen/ll.rs: the C helpers inline into the LLVM fns). The
@@ -672,6 +690,7 @@ fn compile_pair(
     rt_inl: Option<&Path>,
     nopre: bool,
     key: Option<&str>,
+    cache: Option<&crate::driver::cache::Cache>,
 ) -> Result<(), String> {
     let key_def: Vec<String> = key.map(|k| format!("-DLUST_UNIT_KEY={k}")).into_iter().collect();
     let bc = src.with_extension("c.bc");
@@ -683,8 +702,9 @@ fn compile_pair(
     // the unit header instead of two. That file links as builtin bitcode too; the IR lists
     // the body's fns (the wrappers and trampolines other units call) in `llvm.used`, which
     // keeps them external.
-    let direct_ir = spec.rust_debug && spec.test_runtime.is_none() && spec.cargo_codegen.is_none()
-        && pgo.is_none() && rt_inl.is_none() && !nopre && c.is_empty() && hc.is_empty();
+    let cargo_debug = spec.rust_debug && spec.test_runtime.is_none() && spec.cargo_codegen.is_none()
+        && pgo.is_none() && rt_inl.is_none() && !nopre;
+    let direct_ir = cargo_debug && c.is_empty() && hc.is_empty();
     let merged = c.split_once(crate::cgen::ll::BODY_MARK).map(|(_, body)| body.to_string());
     let (ll, hc) = match &merged {
         Some(body) => {
@@ -704,9 +724,6 @@ fn compile_pair(
         None => (ll.to_string(), hc.to_string()),
     };
     std::fs::write(&ll_path, &ll).map_err(|e| format!("cannot write {}: {e}\n", ll_path.display()))?;
-    if !direct_ir {
-        std::fs::write(&hc_path, &hc).map_err(|e| format!("cannot write {}: {e}\n", hc_path.display()))?;
-    }
     let run = |cmd: &mut Command| -> Result<(), String> {
         match cmd.output() {
             Ok(o) if o.status.success() => Ok(()),
@@ -717,21 +734,41 @@ fn compile_pair(
     let words = &spec.cmd;
     // No `noundef` on C values: the C halves pass aggregates' bits as integers
     // (cgen/ll.rs `Pass::Bits`, `Pass::Pair`), which may hold uninitialized bytes.
-    let to_bc = |from: &Path, to: &Path| {
+    let to_bc = |from: &Path, to: &Path, defines: &[String]| {
         run(cc_command(&words[0])
             .args(&words[1..])
             .args(cflags)
-            .args(["-emit-llvm", "-Xclang", "-disable-llvm-passes", "-Xclang", "-no-enable-noundef-analysis", "-c"])
-            .args(&key_def)
+            .args(BITCODE_FLAGS)
+            .args(defines)
             .arg(from)
             .arg("-o")
             .arg(to))
     };
     if !direct_ir {
         if merged.is_none() {
-            to_bc(src, &bc)?;
+            to_bc(src, &bc, &key_def)?;
         }
-        to_bc(&hc_path, &hbc)?;
+        // A cache hit may have hard-linked this output on a previous edit.
+        // Never let a compiler truncate the cached copy, even when the next
+        // request disables caching or switches the emission mode.
+        if let Err(e) = std::fs::remove_file(&hbc)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("cannot replace {}: {e}\n", hbc.display()));
+        }
+        let helpers = cache.filter(|_| {
+            cargo_debug && !debug && merged.is_some() && key.is_some()
+                && !hc.contains("#include") && !hc.contains("LUST_UNIT_KEY")
+        }).map(|cache| (cache, helper_bitcode_key(spec, cflags, &hc_path, &hc)));
+        if !helpers.as_ref().is_some_and(|(cache, digest)| cache.unit_object(digest, &hbc)) {
+            std::fs::write(&hc_path, &hc).map_err(|e| format!("cannot write {}: {e}\n", hc_path.display()))?;
+            if let Some((cache, digest)) = helpers {
+                to_bc(&hc_path, &hbc, &[format!("-DLUST_UNIT_KEY={digest}")])?;
+                cache.store_unit_object(&digest, &hbc);
+            } else {
+                to_bc(&hc_path, &hbc, &key_def)?;
+            }
+        }
     }
     // A relative compiler path must not resolve against the work dir (PGO compiles there).
     let prog = if words[0].contains('/') { std::fs::canonicalize(&words[0]).unwrap_or_else(|_| PathBuf::from(&words[0])) } else { PathBuf::from(&words[0]) };
@@ -1253,7 +1290,7 @@ pub fn build_with(
                             continue;
                         }
                     };
-                    match compile_pair(spec, &flags, debug, &src, c, ll, hc_of.get(units[i].name.as_str()).copied().unwrap_or(""), obj, pf.as_deref(), rt.map(|_| rt_inl.as_path()), nopre, keys[i].as_deref())
+                    match compile_pair(spec, &flags, debug, &src, c, ll, hc_of.get(units[i].name.as_str()).copied().unwrap_or(""), obj, pf.as_deref(), rt.map(|_| rt_inl.as_path()), nopre, keys[i].as_deref(), cache)
                         .and_then(|()| pgo_of(i).map_or(Ok(()), |m| m.after_compile(obj)))
                     {
                         Ok(()) => {
@@ -1365,6 +1402,46 @@ mod tests {
         let ll = "define void @fl_aa(ptr %p) uwtable {\nentry:\n  ret void\n}\ndefine available_externally i64 @fl_bb() {\nentry:\n  ret i64 0\n}\ndefine internal void @k() {\nentry:\n  ret void\n}\n";
         let text = super::ll_profile_text(c, ll, "");
         assert_eq!(super::pgo::defined_externs(&text), vec!["f_aa", "fl_aa", "fl_bb"]);
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    #[test]
+    fn debug_helper_reuse_keeps_ir_and_c_changes_independent() {
+        use std::fs;
+        use std::os::unix::fs::MetadataExt;
+        let Ok(spec) = super::spec_for_native_cargo(crate::protocol::host_triple(), true, false, None) else { return };
+        let root = std::env::temp_dir().join(format!("lust-helper-bitcode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let cache = crate::driver::cache::Cache::at(&root.join("cache"));
+        let src = root.join("u3.c");
+        let bc = src.with_extension("hc.bc");
+        let obj = root.join("u3.o");
+        let bin = root.join("run");
+        let flags: Vec<_> = super::cflags(false).split_whitespace().map(str::to_owned).collect();
+        let compile = |value, helper: &str, key: &str, store| {
+            let ll = format!("declare i32 @h()\ndefine i32 @main() {{\nentry:\n  %r = call i32 @h()\n  %v = add i32 %r, {value}\n  ret i32 %v\n}}\n");
+            let c = format!("{}{helper}", crate::cgen::ll::BODY_MARK);
+            super::compile_pair(&spec, &flags, false, &src, &c, &ll, "", &obj, None, None, false, Some(key), store)?;
+            assert!(std::process::Command::new("clang").arg(&obj).arg("-o").arg(&bin).status().unwrap().success());
+            Ok::<_, String>(std::process::Command::new(&bin).status().unwrap().code().unwrap())
+        };
+        let helper = "int h(void) { return 3; }\n";
+        assert_eq!(compile(1, helper, "a", Some(&cache)).unwrap(), 4);
+        let key = super::helper_bitcode_key(&spec, &flags, &src.with_extension("hc.c"), &format!("\n{helper}"));
+        let saved = cache.unit_object_path(&key);
+        let bytes = fs::read(&saved).unwrap();
+        assert_eq!(compile(2, helper, "b", Some(&cache)).unwrap(), 5);
+        assert_eq!(fs::metadata(&saved).unwrap().ino(), fs::metadata(&bc).unwrap().ino());
+        assert_eq!(compile(2, "int h(void) { return 7; }\n", "c", Some(&cache)).unwrap(), 9);
+        assert_eq!(fs::read(&saved).unwrap(), bytes);
+        assert_eq!(compile(3, helper, "d", Some(&cache)).unwrap(), 6);
+        assert_eq!(compile(3, "int h(void) { return 8; }\n", "e", None).unwrap(), 11);
+        assert_eq!(fs::read(&saved).unwrap(), bytes);
+        assert!(compile(3, "broken !", "f", Some(&cache)).is_err());
+        assert_eq!(compile(4, helper, "g", Some(&cache)).unwrap(), 7);
+        assert_ne!(key, super::helper_bitcode_key(&spec, &[], &src.with_extension("hc.c"), &format!("\n{helper}")));
+        assert_ne!(key, super::helper_bitcode_key(&spec, &flags, &root.join("u4.hc.c"), &format!("\n{helper}")));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// A unit passed without text links the object its fingerprint's text made in the last
@@ -1668,7 +1745,7 @@ mod tests {
         let ll = "declare i32 @h()\ndefine i32 @fl_aa() {\nentry:\n  %r = call i32 @h()\n  ret i32 %r\n}\n";
         let flags: Vec<String> = super::cflags(false).split_whitespace().map(str::to_string).collect();
         let calls = |hc: &str, callee: &str| {
-            super::compile_pair(&spec, &flags, false, &src, "", ll, hc, &obj, None, None, false, None).expect("compiles");
+            super::compile_pair(&spec, &flags, false, &src, "", ll, hc, &obj, None, None, false, None, None).expect("compiles");
             std::fs::read(&obj).unwrap().windows(callee.len()).any(|w| w == callee.as_bytes())
         };
         assert!(calls("int old_fn(void);\nint h(void) { return old_fn(); }\n", "old_fn"));
