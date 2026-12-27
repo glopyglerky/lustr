@@ -34,7 +34,7 @@ pub(crate) struct Snapshot {
     pub rust_debug: bool,
     pub source: Arc<str>,
     pub functions: Arc<Vec<Function>>,
-    pub family: Option<Arc<completion::Family>>,
+    pub types: Option<Arc<completion::Types>>,
     pub objects: Vec<(Arc<Object>, bool)>,
     pub extern_symbols: BTreeMap<def::DiskDefId, String>,
     pub checked: Vec<def::DiskDefId>,
@@ -73,7 +73,7 @@ pub(crate) struct State {
 #[derive(Clone)]
 pub(crate) struct Completed {
     pub functions: Arc<Vec<Function>>,
-    family: Option<Arc<completion::Family>>,
+    types: Option<Arc<completion::Types>>,
 }
 
 #[derive(Default)]
@@ -151,10 +151,10 @@ impl State {
         (*generation == self.generation).then_some(definitions.functions.as_slice())
     }
 
-    pub(crate) fn completed_family(&self) -> Option<&completion::Family> {
+    pub(crate) fn completed_types(&self) -> Option<&completion::Types> {
         let (generation, definitions) = self.completed.as_ref()?;
         if *generation != self.generation { return None; }
-        definitions.family.as_deref()
+        definitions.types.as_deref()
     }
 
     pub(crate) fn function_name(&self, id:def::DiskDefId)->Option<&str> {
@@ -427,8 +427,7 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
     if let Some((generation, definitions))=&state.completed && *generation==state.generation {
         return Ok(definitions.clone());
     }
-    let family = if p.gx.generic_associated.is_empty() { None }
-        else { Some(Arc::new(completion::complete_family(p, map, source)?)) };
+    let types = completion::complete_types(p, map, source)?.map(Arc::new);
     // The original parser starts a plain parameter's span at its name token
     // (parser.rs: plain parameter branch), retaining that token's context.
     // Completion excludes patterns, attributes, mutation and non-ASCII source.
@@ -440,8 +439,8 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
             .then_some(diag::Span {hi,..span})
     };
     let functions = completion::complete(completion::View {program:p,source,map,bodies:&bodies,identifier:&identifier},
-        false, family.as_deref())?;
-    Ok(Completed { functions: Arc::new(functions), family })
+        false, types.as_deref())?;
+    Ok(Completed { functions: Arc::new(functions), types })
 }
 
 pub(super) fn remember(caches: &mut Caches, definitions: Completed, standard: bool) {
@@ -453,7 +452,7 @@ pub(super) fn remember(caches: &mut Caches, definitions: Completed, standard: bo
 pub(super) fn finish_declaration_only(caches: &mut Caches, rust_debug: bool) -> bool {
     let Some(state) = &mut caches.library else { return false; };
     let Some((generation, definitions)) = &state.completed else { return false; };
-    if *generation != state.generation || !definitions.functions.is_empty() || definitions.family.is_none() {
+    if *generation != state.generation || !definitions.functions.is_empty() || definitions.types.is_none() {
         return false;
     }
     state.snapshot = Some(Snapshot {
@@ -461,7 +460,7 @@ pub(super) fn finish_declaration_only(caches: &mut Caches, rust_debug: bool) -> 
         rust_debug,
         source: state.source.clone(),
         functions: definitions.functions.clone(),
-        family: definitions.family.clone(),
+        types: definitions.types.clone(),
         objects: Vec::new(),
         extern_symbols: BTreeMap::new(),
         checked: Vec::new(),
@@ -552,10 +551,10 @@ pub(super) fn finish(req: &Request, p: &check::collect::Program, front: &Front, 
             state.objects.insert(text,object.clone()); state.by_definition.insert(f.definition(),(code_generation,object.clone()));
             state.compiled_objects+=1; objects.push((object,false));
         }
-        let family = state.completed.as_ref()
+        let types = state.completed.as_ref()
             .filter(|(generation, _)| *generation == state.generation)
-            .and_then(|(_, definitions)| definitions.family.clone());
-        Ok(Snapshot { generation:state.generation,rust_debug,source:state.source.clone(),functions,family,
+            .and_then(|(_, definitions)| definitions.types.clone());
+        Ok(Snapshot { generation:state.generation,rust_debug,source:state.source.clone(),functions,types,
             objects,extern_symbols,checked:state.checked.clone(),generated:generated.iter().map(|&n|p.disk_id(def::LocalDefId(n as u32))).collect() })
     })();
     match result { Ok(snapshot)=>{state.snapshot=Some(snapshot);prune(front,caches);Response::default()},

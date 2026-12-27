@@ -1,9 +1,5 @@
 // expect: L0405
-async fn one() -> i64 {
-    1
+trait Service {
+    async fn run() -> u32;
 }
-
-fn main() {
-    let _f = one();
-    println!("hi");
-}
+fn main() {}

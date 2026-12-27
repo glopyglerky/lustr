@@ -1036,9 +1036,23 @@ mod tests {
     }
 }
 "#;
+    let block = r#"#[test]
+fn check_local_std() {
+    extern crate std;
+    let storage = std::vec![0u32; 4];
+    assert_eq!(storage.len(), 4);
+    std::println!("local std works");
+}
+"#;
     let oracle = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
     for (label, source, valid) in [
         ("local", module.to_owned(), true),
+        ("block", block.to_owned(), true),
+        ("block-reordered", block.replace("extern crate std;", "").replace("std::println!", "extern crate std; std::println!"), true),
+        ("block-disabled", block.replace("extern crate std;", "#[cfg(any())] extern crate std;"), false),
+        ("block-leak", format!("{block} fn sibling() {{ let _ = std::vec![2]; }}"), false),
+        ("block-inner-leak", block.replace("extern crate std;", "{ extern crate std; }"), false),
+        ("block-absolute", block.replace("std::vec!", "::std::vec!"), false),
         ("missing", module.replace("extern crate std;", ""), false),
         ("disabled", module.replace("extern crate", "#[cfg(any())] extern crate"), false),
         ("alias", module.replace("extern crate std;", "extern crate std as other;"), false),
@@ -5038,4 +5052,446 @@ pub fn enabled(x: u32) -> bool { x < 10 }
     }
     f.source("src/lib.rs", &src.replace("x < 10", "x"));
     assert_eq!(f.invoke("invalid", f.native_cargo().args(["check","--lib","--offline"])).status.code(), Some(101));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_pure_countdowns_require_guarded_descent_on_every_iteration() {
+    let f = Fixture::new("pure-loops");
+    f.source("Cargo.toml", "[package]\nname=\"countdown\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    let record = f.root.join("proofs.jsonl");
+    let binary = f.root.join("target/debug/countdown");
+    let run = |label: &str, op: &str, succeeds: bool| {
+        let out = f.invoke(&format!("{label}-{op}"), f.native_cargo()
+            .env("LUST_DAEMON_IDLE", "120")
+            .env("LUSTR_PROOF_PATH", &record)
+            .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+            .args([op, "--offline"]));
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(if succeeds { 0 } else { 101 }), "{label}-{op}: {errors}");
+        if !succeeds {
+            assert!(errors.contains("verification failed"), "{label}-{op}: {errors}");
+        }
+    };
+    let valid = r#"fn sum(mut n: u8) -> u8 {
+    let mut total = 0u8;
+    while n > 0 {
+        total = total.wrapping_add(n);
+        n -= 1;
+    }
+    total
+}
+fn drain(x: u16, mut y: u32) {
+    let mut n = x;
+    while 0 < n { n = n - 1; }
+    while y != 0 { y = y.wrapping_sub(1); }
+}
+fn main() {
+    let _a = sum(0);
+    let _b = sum(255);
+    drain(4, 0);
+    drain(0, 17);
+}
+"#;
+    f.source("src/main.rs", valid);
+    for op in ["check", "build"] {
+        run("valid", op, true);
+    }
+    f.succeeds("run", &mut Command::new(&binary));
+    let original = std::fs::read(&binary).unwrap();
+    let proofs = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(proofs.lines().count(), 2);
+    for (label, invalid) in [
+        ("zero-only", valid.replace("n > 0", "n == 0")),
+        ("zero-step", valid.replace("y.wrapping_sub(1)", "y.wrapping_sub(0)")),
+        ("overshoot", valid.replace("n -= 1", "n -= 2")),
+        ("signed", valid.replace("mut y: u32", "mut y: i32")),
+        ("other-local", valid.replace("n -= 1", "total -= 1")),
+        ("reset", valid.replace("n -= 1", "n -= 1; n = 1")),
+        ("repeat", valid.replace("n -= 1", "n -= 1; n -= 1")),
+        ("skip", valid.replace("n -= 1", "if n == 1 { continue; } n -= 1")),
+        ("stale-guard", valid.replace("n > 0", "{ let go = n > 0; n = 0; go }")),
+        ("after", valid.replace("n -= 1;\n    }", "n -= 1;\n    } n -= 1;")),
+        ("other-cycle", valid.replace("drain(0, 17);", "loop {}")),
+        ("io", valid.replace("n -= 1", "println!(\"side effect\"); n -= 1")),
+        ("divisor", valid.replace("n = n - 1", "let _q = 42 / y; n = n - 1")),
+        ("recursion", valid.replace("n -= 1", "total = sum(n); n -= 1")),
+    ] {
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            run(label, op, false);
+            assert_eq!(std::fs::read(&binary).unwrap(), original);
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), proofs);
+        }
+    }
+    f.source("src/main.rs", &valid.replace("n -= 1", "n = n.wrapping_sub(1)"));
+    run("repair", "build", true);
+    f.succeeds("run-repaired", &mut Command::new(binary));
+    assert_eq!(std::fs::read_to_string(record).unwrap().lines().count(), 3);
+    let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
+    assert!(!trace.contains("rust-complement") && !trace.contains("pinned-rust"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_named_records_have_typed_fields_in_rust_metadata() {
+    let f = Fixture::new("named-record-metadata");
+    f.source("Cargo.toml", "[package]\nname=\"records\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let records = "pub struct Point { pub x: i32, pub y: i64 }\npub struct Entry { pub enabled: bool, pub tag: char, pub code: u16 }\n";
+    let provider = format!("{records}pub fn scale(n: i32) -> i32 {{ n.wrapping_mul(2) }}\n");
+    let source = f.source("src/lib.rs", &provider);
+    let consumer = r#"use records::{Point, Entry};
+fn main() {
+    let mut point = Point { y: i64::MAX, x: -21 };
+    point.x += 1;
+    let Point { x, y } = point;
+    assert_eq!((x, y), (-20i32, i64::MAX));
+    let entry = Entry { enabled: true, tag: 'λ', code: u16::MAX };
+    assert_eq!((entry.enabled, entry.tag, entry.code), (true, 'λ', u16::MAX));
+    assert_eq!(records::scale(x), -40);
+}
+"#;
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    let compile = |label: &str, operation: &str, reader: &str, error: Option<&str>| {
+        let output = f.succeeds(label, f.native_cargo().args([operation, "--offline", "--lib", "--message-format=json"]));
+        assert_eq!(f.engine(), "lust");
+        let extension = if operation == "check" { ".rmeta" } else { ".rlib" };
+        let artifact = output.stdout.split(|&byte| byte == b'\n').find_map(|line| {
+            let record: serde_json::Value = serde_json::from_slice(line).ok()?;
+            if record["reason"] != "compiler-artifact" || record["target"]["name"] != "records" { return None; }
+            record["filenames"].as_array()?.iter().filter_map(|filename| filename.as_str())
+                .find(|path| path.ends_with(extension)).map(PathBuf::from)
+        }).expect("Cargo reported the native library");
+        let binary = f.root.join(format!("reader-{label}"));
+        let mut command = Command::new(&oracle);
+        command.current_dir(&f.root).env_remove("LD_LIBRARY_PATH").arg("--edition=2024")
+            .arg(f.source("consumer.rs", reader)).arg("--extern").arg(format!("records={}", artifact.display()))
+            .arg("-o").arg(&binary);
+        if operation == "check" {
+            command.arg("--emit=metadata");
+        } else if artifact.with_extension("rmeta").is_file() {
+            command.arg("--extern").arg(format!("records={}", artifact.with_extension("rmeta").display()));
+        }
+        let result = f.invoke(&format!("read-{label}"), &mut command);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        if let Some(code) = error {
+            assert_eq!(result.status.code(), Some(1), "{stderr}");
+            assert!(stderr.contains(code), "{stderr}");
+        } else {
+            assert!(result.status.success(), "{stderr}");
+            if operation == "build" { f.succeeds(&format!("run-{label}"), &mut Command::new(binary)); }
+        }
+    };
+    compile("check", "check", consumer, None);
+    compile("build", "build", consumer, None);
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), provider);
+    f.source("src/lib.rs", &provider.replace("tag: char", "tag: u32"));
+    compile("changed-field", "check", consumer, Some("E0308"));
+    f.source("src/lib.rs", &provider);
+    compile("repair", "check", consumer, None);
+    f.source("src/lib.rs", &format!("#![no_std]\n{records}"));
+    compile("types-only", "build", &consumer.replace("    assert_eq!(records::scale(x), -40);", ""), None);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_named_records_cross_a_renamed_dependency_and_track_field_edits() {
+    let f = Fixture::new("record-imports");
+    f.source("Cargo.toml", "[package]\nname=\"record-app\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[dependencies]\nmodel={package=\"record-model\",path=\"model\"}\n");
+    f.source("model/Cargo.toml", "[package]\nname=\"record-model\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let records = "pub struct Point { pub x: i32, pub y: i32 }\npub struct Label { pub tag: char, pub selected: bool }\n";
+    let code = "pub fn double(x: i32) -> i32 { x.wrapping_mul(2) }\n";
+    let provider = [records, code].concat();
+    f.source("model/src/lib.rs", &provider);
+    let application = r#"use model::{Point, Label};
+fn value(point: &Point, label: Label) -> i32 {
+    if label.selected && label.tag == 't' { point.x + point.y } else { 0 }
+}
+fn main() {
+    let mut point = Point { y: 6, x: 13 };
+    point.y += 2;
+    let label = Label { tag: 't', selected: true };
+    let result = model::double(value(&point, label));
+    println!("{result}");
+}
+"#;
+    f.source("src/main.rs", application);
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    let run = ["run", "--offline", "--quiet"];
+    let expected = f.succeeds("oracle", f.command("cargo").env("RUSTC", oracle)
+        .env("CARGO_TARGET_DIR", f.root.join("oracle")).args(run)).stdout;
+    assert_eq!(expected, b"42\n");
+    let native = || {
+        let mut command = f.native_cargo();
+        command.env_remove("CARGO_PROFILE_DEV_DEBUG");
+        command
+    };
+    let check = ["check", "--offline"];
+    f.succeeds("check", native().args(check));
+    assert_eq!(f.succeeds("run", native().args(run)).stdout, expected);
+    let binary = f.root.join("target/debug/record-app");
+    let valid = std::fs::read(&binary).unwrap();
+    f.source("model/src/lib.rs", &provider.replace("tag: char", "tag: u32"));
+    for (label, args) in [("changed-check", check.as_slice()), ("changed-run", run.as_slice())] {
+        let failed = f.invoke(label, native().args(args));
+        assert_eq!(failed.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("L0110"), "{}", String::from_utf8_lossy(&failed.stderr));
+        assert!(failed.stdout.is_empty());
+        assert_eq!(std::fs::read(&binary).unwrap(), valid);
+    }
+    f.source("model/src/lib.rs", &provider);
+    f.succeeds("repair-check", native().args(check));
+    assert_eq!(f.succeeds("repair-run", native().args(run)).stdout, expected);
+    f.source("model/src/lib.rs", &format!("#![no_std]\n{records}"));
+    f.source("src/main.rs", &application.replace("model::double(value(&point, label))", "value(&point, label)"));
+    assert_eq!(f.succeeds("records-only", native().args(run)).stdout, b"21\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_async_polls_and_cancels_retained_frames() {
+    let f = Fixture::new("async-frames");
+    f.source("Cargo.toml", "[package]\nname=\"frames\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    let binary = f.root.join("target/debug/frames");
+    let run = |label: &str, source: &str, expected: Option<&str>| {
+        f.source("src/main.rs", source);
+        let prior = std::fs::read(&binary).ok();
+        for operation in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{operation}"), f.native_cargo()
+                .env("LUST_DAEMON_IDLE", "120")
+                .args([operation, "--offline"]));
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(if expected.is_some() { 0 } else { 101 }), "{label}-{operation}: {errors}");
+            if expected.is_none() {
+                assert!(errors.contains("error") && !errors.contains("panicked at"), "{errors}");
+                assert_eq!(prior, std::fs::read(&binary).ok());
+            }
+        }
+        if let Some(output) = expected {
+            let exec = f.succeeds(&format!("{label}-run"), &mut Command::new(&binary));
+            assert_eq!(String::from_utf8(exec.stdout).unwrap(), output);
+        }
+    };
+    let direct = r#"fn helper(x: u64) -> u64 { x ^ 13 }
+async fn compute() -> u64 { helper(std::future::ready(7u64).await) }
+fn main() {
+    use std::{future::Future, pin::pin, task::{Context, Poll, Waker}};
+    let mut future = pin!(compute());
+    let mut context = Context::from_waker(Waker::noop());
+    let Poll::Ready(value) = future.as_mut().poll(&mut context) else { unreachable!() };
+    println!("{value}");
+}
+"#;
+    let cancel = r#"use std::{future::{pending, Future}, task::{Context, Waker}};
+struct Guard { number: u32 }
+impl Drop for Guard {
+    fn drop(&mut self) { println!("drop {}", self.number); }
+}
+async fn finish(n: u32) -> u32 {
+    println!("enter");
+    std::future::ready(n + 2).await
+}
+fn main() {
+    let mut ctx = Context::from_waker(Waker::noop());
+    let mut ready = Box::pin(finish(40));
+    println!("created");
+    let std::task::Poll::Ready(value) = ready.as_mut().poll(&mut ctx) else { panic!() };
+    println!("{value}");
+    let guard = Guard { number: 9 };
+    let mut task = Box::pin(async move {
+        pending::<()>().await;
+        drop(guard);
+        println!("resumed");
+    });
+    assert!(task.as_mut().poll(&mut ctx).is_pending());
+    assert!(task.as_mut().poll(&mut ctx).is_pending());
+    println!("suspended");
+    drop(task);
+    println!("cancelled");
+}
+"#;
+    let delay = r#"use std::{future::Future, pin::pin, task::{Context, Waker, Poll}};
+async fn value(n: u64) -> u64 {
+    println!("running");
+    n.wrapping_add(std::future::ready(2u64).await)
+}
+async fn delegate(n: u64) -> u64 { value(n).await }
+fn main() {
+    let mut f = pin!(delegate(40));
+    let mut cx = Context::from_waker(Waker::noop());
+    println!("created");
+    let Poll::Ready(result) = f.as_mut().poll(&mut cx) else { unreachable!() };
+    println!("{result}");
+}
+"#;
+    let unused = r#"struct Marker;
+impl Drop for Marker { fn drop(&mut self) { println!("drop"); } }
+async fn unused(_arg: Marker) { println!("ran"); }
+fn main() {
+    let f = unused(Marker);
+    println!("created");
+    drop(f);
+    println!("end");
+}
+"#;
+    run("ready", direct, Some("10\n"));
+    run("invalid", &direct.replace("7u64", "false"), None);
+    run("repair", &direct.replace("7u64", "3u64"), Some("14\n"));
+    run("cancel", cancel, Some("created\nenter\n42\nsuspended\ndrop 9\ncancelled\n"));
+    run("unpolled", unused, Some("created\ndrop\nend\n"));
+    run("wrong-output", "async fn bad() -> u64 { core::future::ready(false).await } fn main() { let _ = bad(); }", None);
+    run("nested", delay, Some("created\nrunning\n42\n"));
+    run("not-future", &delay.replace("value(n).await", "42u64.await"), None);
+    run("outside-async", "fn main() { std::future::ready(1).await; }", None);
+    run("closure", "fn main() { let _ = async { let f = || std::future::ready(1).await; f() }; }", None);
+    run("private", "fn main() { let mut a = 2u32; let _ = std::pin::Pin { __lustr_pointer: &mut a }; }", None);
+    run("repaired", delay, Some("created\nrunning\n42\n"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_record_identity_and_moves_survive_same_shape_imports() {
+    let f = Fixture::new("record-identity");
+    f.source("Cargo.toml", "[package]\nname=\"record-identity\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[dependencies]\nfirst={path=\"first\"}\nsecond={path=\"second\"}\n");
+    let provider = "pub struct Shared { pub x: i64, pub y: i64, pub flag: bool, pub mark: char }\n";
+    for (name, attrs) in [("first", ""), ("second", "#![no_std]\n")] {
+        f.source(&format!("{name}/Cargo.toml"), &format!("[package]\nname=\"{name}\"\nversion=\"0.1.0\"\nedition=\"2024\"\n"));
+        f.source(&format!("{name}/src/lib.rs"), &format!("{attrs}{provider}"));
+    }
+    let application = r#"use first::Shared;
+use second::Shared as Other;
+struct Pair { left: Shared, right: Other }
+fn value(item: &Shared) -> i64 { if item.flag { item.y } else { item.x } }
+fn main() {
+    let left = Shared { x: 1, y: 20, flag: true, mark: 'a' };
+    let right = Other { x: 22, y: 1, flag: false, mark: 'b' };
+    let mut pair = Pair { left, right };
+    pair.right.x += 1;
+    println!("{} {} {}", value(&pair.left) + pair.right.x, pair.left.mark, pair.right.mark);
+}
+"#;
+    f.source("src/main.rs", application);
+    let rustc = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    let oracle = || {
+        let mut command = f.command("cargo");
+        command.env("RUSTC", &rustc).env("CARGO_TARGET_DIR", f.root.join("oracle"));
+        command
+    };
+    let run = ["run", "--offline", "--quiet"];
+    let expected = f.succeeds("oracle", oracle().args(run)).stdout;
+    assert_eq!(expected, b"43 a b\n");
+    assert_eq!(f.succeeds("run", f.native_cargo().args(run)).stdout, expected);
+    for (label, from, to, native, sdk) in [
+        ("owner", "value(&pair.left)", "value(&pair.right)", "L0110", "E0308"),
+        ("unknown", "pair.right.mark", "pair.right.unknown", "L0103", "E0609"),
+        ("moved", "pair.right.mark", "right.mark", "L0301", "E0382"),
+    ] {
+        f.source("src/main.rs", &application.replace(from, to));
+        for (mut command, code) in [(oracle(), sdk), (f.native_cargo(), native)] {
+            let result = f.invoke(&format!("{label}-{code}"), command.args(["check", "--offline"]));
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(101), "{stderr}");
+            assert!(stderr.contains(code), "{stderr}");
+        }
+    }
+    f.source("src/main.rs", application);
+    f.source("first/src/lib.rs", &provider.replace("pub x: i64, pub y: i64", "pub y: i64, pub x: i64"));
+    assert_eq!(f.succeeds("reorder", f.native_cargo().args(run)).stdout, expected);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_tests_register_only_items_and_compare_sequences_once() {
+    let f = Fixture::new("test-with-closures");
+    f.source("Cargo.toml", "[package]\nname=\"sequences\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    let source = r#"#![no_std]
+#[test]
+fn sequences() {
+    extern crate std;
+    let mut visits = 0;
+    let bytes: &[u8] = b"data";
+    let mut read = || { visits += 1; bytes };
+    assert_eq!(read(), b"data");
+    assert_ne!(&[1, 2], read());
+    assert_ne!(read(), &[1; 4]);
+    assert_eq!(std::vec![100u8, 97, 116, 97], read());
+    assert_eq!(visits, 4);
+}
+#[test]
+#[should_panic(expected = "left: [97, 98, 99]")]
+fn mismatch() {
+    let right: &[u8] = &[2, 3, 5, 7];
+    assert_eq!(b"abc", right);
+}
+#[test]
+#[should_panic(expected = "assertion failed: compare(long_identifier_in_the_first_argument,\n    second_argument_with_a_long_name)")]
+fn wrapping() {
+    fn compare(_: u64, _: u64) -> bool { false }
+    let long_identifier_in_the_first_argument = 1u64;
+    let second_argument_with_a_long_name = 7;
+    assert!(compare(long_identifier_in_the_first_argument, second_argument_with_a_long_name));
+}
+"#;
+    for (case, code, ok) in [
+        ("initial", source.to_string(), true),
+        ("wrong-element", source.replace("&[1, 2]", "&[1u32, 2]"), false),
+        ("repaired", source.replace("&[1, 2]", "&[7u8, 8]"), true),
+    ] {
+        f.source("src/lib.rs", &code);
+        let mut sdk = f.command("cargo");
+        sdk.env("RUSTC", std::env::var_os("LUSTR_TEST_ORACLE").unwrap()).env("CARGO_TARGET_DIR", f.root.join("sdk-target"));
+        for (name, mut cargo) in [("sdk", sdk), ("native", f.native_cargo())] {
+            let out = f.invoke(&format!("{case}-{name}"), cargo.args(["test", "--lib", "--offline"]));
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(if ok { 0 } else { 101 }), "{case}-{name}: {stdout} {stderr}");
+            if ok {
+                assert!(stdout.contains("3 passed; 0 failed"), "{case}-{name}: {stdout}");
+            } else {
+                assert!(stderr.contains("u32") && stderr.contains("u8"), "{case}-{name}: {stderr}");
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and readelf"]
+fn cargo_native_debug_describes_scoped_sync_storage() {
+    let f = Fixture::new("debug-sync");
+    f.source("Cargo.toml", "[package]\nname=\"debug-sync\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    f.source("src/main.rs", r#"use std::sync::{Barrier, Mutex, atomic::{AtomicU64, Ordering}};
+fn main() {
+    let count = AtomicU64::new(1);
+    let gate = Barrier::new(2);
+    let data = Mutex::new(20u64);
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| {
+            count.fetch_add(1, Ordering::Relaxed);
+            gate.wait();
+            *data.lock().unwrap()
+        });
+        gate.wait();
+        let value = other.join().unwrap() + count.load(Ordering::Relaxed);
+        println!("{value}");
+    });
+}
+"#);
+    let mut cargo = f.native_cargo();
+    cargo.env_remove("CARGO_PROFILE_DEV_DEBUG");
+    f.succeeds("build", cargo.args(["build", "--offline"]));
+    let exe = f.root.join("target/debug/debug-sync");
+    let run = f.succeeds("run", &mut Command::new(&exe));
+    assert_eq!(run.stdout, b"22\n");
+    let info = f.succeeds("dwarf", Command::new("readelf").arg("--debug-dump=info").arg(exe));
+    let debug = String::from_utf8_lossy(&info.stdout);
+    for name in ["AtomicU64", "Barrier", "Mutex", "Scope", "panicked"] {
+        assert!(debug.contains(name), "missing {name}");
+    }
 }

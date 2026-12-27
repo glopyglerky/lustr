@@ -2917,7 +2917,7 @@ impl<'p> Lower<'p> {
                 let n = p.adt(a).variants[v as usize].fields.len();
                 let mut ops: Vec<Option<Operand>> = vec![None; n];
                 for &(fname, _, fe) in fields {
-                    let i = p.adt(a).variants[v as usize].fields.iter().position(|f| f.name == fname).unwrap();
+                    let i = p.adt(a).variants[v as usize].fields.iter().position(|f| f.name == fname || p.is_pin_constructor(a, fname)).unwrap();
                     // Field values are evaluated in written order, then moved into the struct.
                     let o = self.operand(fe);
                     let fresh_temp =
@@ -7665,8 +7665,24 @@ impl<'p> Lower<'p> {
                             _ => unreachable!("borrow_of gives a place operand"),
                         };
                         let (pa, pb) = (place_of(&a), place_of(&b));
-                        let (x, y) = (self.str_view_at(pa, t, ld, span), self.str_view_at(pb, tb, rd, span));
-                        Rvalue::StrCmp(if ne { BinOp::Ne } else { BinOp::Eq }, x, y)
+                        if self.ck.is_seq_cmp(e) {
+                            let base = self.peel(t, ld);
+                            let elem = match self.kind(base) {
+                                TyKind::Slice(el) | TyKind::Array(el, _) => el,
+                                _ => self.body.tys.vec_elem(base).unwrap_or(ERROR),
+                            };
+                            let sty = self.body.tys.intern(TyKind::Slice(elem));
+                            let rt = self.ref_ty(false, sty);
+                            let mut view = |place: Place, derefs| {
+                                let tmp = self.temp(rt);
+                                self.assign(Place::local(tmp), Rvalue::SliceOf(Self::derefs(place, derefs)), span);
+                                Operand::Move(Place::local(tmp))
+                            };
+                            Rvalue::Eq { a: view(pa, ld), b: view(pb, rd), ty: sty, ne }
+                        } else {
+                            let (x, y) = (self.str_view_at(pa, t, ld, span), self.str_view_at(pb, tb, rd, span));
+                            Rvalue::StrCmp(if ne { BinOp::Ne } else { BinOp::Eq }, x, y)
+                        }
                     }
                     _ => Rvalue::Eq { a: a.clone(), b: b.clone(), ty: t, ne },
                 };

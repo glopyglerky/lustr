@@ -216,6 +216,10 @@ pub(crate) fn encode(
     } else {
         (Array::EMPTY, Array::EMPTY)
     };
+    if !input.records.is_empty() {
+        let first_record = first_function + input.functions.len() as u32;
+        projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children, first_record, input.records)?;
+    }
     cx.array_fact("module_children_non_reexports", 0, &children, |cx, &id| cx.local_def(id));
     cx.table("def_kind").set(0, &[1]); // FixedSizeEncoding: Mod + 1.
     cx.fact("def_span", 0, |cx| cx.span(input.root_span));

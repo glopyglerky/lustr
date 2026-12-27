@@ -12939,6 +12939,13 @@ impl<'p> Ctx<'p> {
             return Some(Res::Builtin(b));
         }
         if ty_name == k.Box {
+            if self.name(item) == "pin" && segs[segs.len() - 2].type_args().is_empty()
+                && let Some(index) = p.fns.iter().position(|f| {
+                    p.display_name(f.name) == "__lustr_box_pin" && p.shipped_crate_at(f.def(&p.ast).name_span) == Some(lang::ShippedCrate::Core)
+                })
+            {
+                return Some(Res::Fn(LocalDefId(index as u32)));
+            }
             if item == k.new {
                 return Some(Res::Builtin(Builtin::BoxNew));
             }
@@ -19230,11 +19237,21 @@ impl<'p> Ctx<'p> {
     }
 
     /// `assert_eq!`/`assert_ne!` operand types `a` and `b`: one type with
-    /// PartialEq and Debug, or a String against a `&str`.
+    /// PartialEq and Debug, or a supported heterogeneous comparison.
     fn assert_eq_types(&mut self, e: ExprId, a: Ty, b: Ty, span: Span, s: Span) {
         if let Some((ld, rd)) = self.mixed_string_eq(a, b) {
             // String against &str: compared as strings, as Rust's PartialEq impls do.
             self.set_res(e, Res::Bin { ld, rd });
+        } else if {
+            let (ld, lb) = self.autoderef(a);
+            let (rd, rb) = self.autoderef(b);
+            self.seq_cmp(e, BinOp::Eq, a, b, ld, lb, rd, rb, span).is_some()
+        } {
+            // The assertion's failure path formats the original operands.
+            let (a, b) = (self.deep(a), self.deep(b));
+            if !has_debug(self.p, &self.tys, a) || !has_debug(self.p, &self.tys, b) {
+                self.err("L0112", span, "the assertion requires Debug for both operands", "Derive Debug on the element type.");
+            }
         } else if self.unify(a, b) {
             let a = self.deep(a);
             if !has_eq(self.p, &self.tys, a) || !has_debug(self.p, &self.tys, a) {
@@ -19633,13 +19650,18 @@ impl<'p> Ctx<'p> {
         }
         let mut seen = vec![false; variant.fields.len()];
         for &(fname, fspan, fe) in fields {
-            match variant.fields.iter().position(|f| f.name == fname) {
+            // The pin! macro uses a synthetic identifier for its one private
+            // field. Keep all user literals, reads and patterns private.
+            let pin_macro = p.is_pin_constructor(a, fname);
+            match variant.fields.iter().position(|f| f.name == fname || pin_macro) {
                 Some(i) => {
                     if seen[i] {
                         self.err("L0106", fspan, format!("field `{}` is set twice", self.name(fname)), "Remove one of them.");
                     }
                     seen[i] = true;
-                    self.check_field_vis(a, fname, fspan);
+                    if !pin_macro {
+                        self.check_field_vis(a, fname, fspan);
+                    }
                     let want = if gen_args.is_empty() { variant.fields[i].ty } else { self.subst_norm(variant.fields[i].ty, &gen_args, fspan) };
                     self.expect_expr(fe, want);
                     self.reject_unsized_value(fe);

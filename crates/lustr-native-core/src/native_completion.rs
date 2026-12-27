@@ -17,24 +17,44 @@ pub(crate) enum Error {
     Failed(&'static str),
 }
 
-pub(crate) struct FamilyDefinition {
+pub(crate) struct NamedDefinition {
     pub name: String,
     pub name_span: diag::Span,
     pub span: diag::Span,
 }
 
+/// Type declarations whose metadata is fully represented for this generation.
+pub(crate) enum Types {
+    Family(Family),
+    Records(Vec<Record>),
+}
+
+impl Types {
+    fn item_count(&self) -> usize {
+        match self {
+            Self::Family(family) => 2 + usize::from(family.implementation.is_some()),
+            Self::Records(records) => records.len(),
+        }
+    }
+}
+
+pub(crate) struct Record {
+    pub definition: NamedDefinition,
+    pub fields: Vec<(NamedDefinition, ScalarType)>,
+}
+
 pub(crate) struct Family {
-    pub receiver: FamilyDefinition,
-    pub family: FamilyDefinition,
-    pub item: FamilyDefinition,
-    pub lifetime: FamilyDefinition,
+    pub receiver: NamedDefinition,
+    pub family: NamedDefinition,
+    pub item: NamedDefinition,
+    pub lifetime: NamedDefinition,
     pub implementation: Option<FamilyImplementation>,
 }
 
 pub(crate) struct FamilyImplementation {
     pub span: diag::Span,
-    pub item: FamilyDefinition,
-    pub lifetime: FamilyDefinition,
+    pub item: NamedDefinition,
+    pub lifetime: NamedDefinition,
     pub receiver_outlives: Option<diag::Span>,
     pub referent: ProjectionReferent,
 }
@@ -64,7 +84,103 @@ pub(crate) fn standard_library(p: &check::collect::Program) -> Result<bool, Erro
     Ok(standard)
 }
 
-pub(crate) fn complete_family(p: &check::collect::Program, map: &diag::SourceMap, source: &str) -> Result<Family, Error> {
+pub(crate) fn complete_types(
+    p: &check::collect::Program, map: &diag::SourceMap, source: &str,
+) -> Result<Option<Types>, Error> {
+    if !p.gx.generic_associated.is_empty() {
+        return complete_family(p, map, source).map(Types::Family).map(Some);
+    }
+    if p.ast.items.len() == p.fns.len() {
+        return Ok(None);
+    }
+    let mut records = Vec::new();
+    for item in &p.ast.items {
+        if let ast::ItemKind::Struct(record) = &item.kind {
+            records.push(complete_record(p, item, record)?);
+        }
+    }
+    if records.is_empty() { return Ok(None); }
+    // Flattening leaves reexports and modules in the resolver rather than
+    // in the item list. Never publish a record with a missing public alias.
+    use crate::resolve::imports::{BindState, Target, VisKind};
+    let root = ty::defs::ROOT_MODULE;
+    let tables = p.resolved.as_ref().ok_or(Error::Failed("missing record resolver tables"))?;
+    let unsupported = Error::Unintegrated("record library includes modules or reexports");
+    if tables.std_aliases.iter().any(|(&(module, _, _), (vis, _))| module == root && matches!(vis, VisKind::Pub)) {
+        return Err(unsupported);
+    }
+    for bindings in &tables.maps[root.0 as usize] {
+        for (&name, binding) in bindings {
+            let BindState::One(binding) = binding else { return Err(unsupported); };
+            if !matches!(binding.vis, VisKind::Pub) { continue; }
+            let Target::Def(id) = binding.target else { return Err(unsupported); };
+            if id.krate != p.krate || tables.def_info.get(&id).is_none_or(|info| info.module != root || info.flat != name) {
+                return Err(unsupported);
+            }
+        }
+    }
+    Ok(Some(Types::Records(records)))
+}
+
+/// Join the original field tokens and visibility to the exact resolved ADT.
+/// The type always comes from the collected field, never its spelling.
+fn complete_record(p: &check::collect::Program, item: &ast::Item, record: &ast::StructDef) -> Result<Record, Error> {
+    use crate::resolve::imports::VisKind;
+    let unsupported = Error::Unintegrated("struct metadata requires a public named record with public scalar fields");
+    let mismatch = || Error::Failed("native struct identity or fields differ from the checked declaration");
+    let ast::VariantFields::Struct(written) = &record.fields else { return Err(unsupported); };
+    let name = p.interner.get(record.name);
+    if item.vis != ast::Vis::Public || !item.attrs.is_empty() || !record.generics.params.is_empty()
+        || !record.where_clause.preds.is_empty() || !record.derives.is_empty()
+        || !name.starts_with(|c: char| c.is_ascii_uppercase()) || !name.bytes().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Err(unsupported);
+    }
+    let &id = p.type_names.get(&record.name).ok_or_else(mismatch)?;
+    let def = p.def_of_adt(id);
+    let adt = p.adt(id);
+    let [variant] = adt.variants.as_slice() else { return Err(mismatch()); };
+    if def.krate != p.krate || p.adt_by_def(def) != Some(id) || adt.is_enum || adt.name != record.name
+        || variant.name != record.name || variant.shape != check::collect::VariantShape::Named
+        || variant.fields.len() != written.len()
+    {
+        return Err(mismatch());
+    }
+    if adt.non_exhaustive || variant.non_exhaustive || adt.repr != ty::layout::Repr::default()
+        || p.drop_adts.contains(&id)
+    {
+        return Err(unsupported);
+    }
+    let tables = p.resolved.as_ref().ok_or_else(mismatch)?;
+    let info = tables.def_info.get(&def).ok_or_else(mismatch)?;
+    let (module, visibility) = tables.field_vis.get(&def).ok_or_else(mismatch)?;
+    if info.module != ty::defs::ROOT_MODULE { return Err(unsupported); }
+    if !matches!(info.vis, VisKind::Pub) || info.flat != record.name || *module != info.module
+        || visibility.len() != written.len()
+    {
+        return Err(mismatch());
+    }
+    let mut fields = Vec::with_capacity(written.len());
+    for (field, checked) in written.iter().zip(&variant.fields) {
+        let field_name = p.interner.get(field.name);
+        if field.vis != ast::Vis::Public || !field.attrs.is_empty() || !snake_case(field_name) {
+            return Err(unsupported);
+        }
+        if !matches!(visibility.get(&field.name), Some(VisKind::Pub)) || checked.name != field.name
+            || checked.span != p.ast.ty_span(field.ty) || field.span.file != checked.span.file
+            || field.span.ctxt != diag::CtxtId::ROOT || checked.span.ctxt != diag::CtxtId::ROOT
+        {
+            return Err(mismatch());
+        }
+        let field_type = scalar_type(p.tys.kind(checked.ty))?;
+        let span = diag::Span { hi: checked.span.hi, ..field.span };
+        fields.push((NamedDefinition { name: field_name.into(), name_span: field.span, span }, field_type));
+    }
+    let definition = NamedDefinition { name: name.into(), name_span: record.name_span, span: item.span };
+    Ok(Record { definition, fields })
+}
+
+fn complete_family(p: &check::collect::Program, map: &diag::SourceMap, source: &str) -> Result<Family, Error> {
     let unsupported = Error::Unintegrated("projection provider does not have the represented checked declaration inventory");
     let fail = Error::Failed("native projection provider identities do not join checked declarations");
     let items: Vec<_> = p.ast.items.iter().filter(|item| !matches!(item.kind, ast::ItemKind::Fn(_))).collect();
@@ -92,9 +208,9 @@ pub(crate) fn complete_family(p: &check::collect::Program, map: &diag::SourceMap
     }
     let [item] = trait_ast.types.as_slice() else { return Err(unsupported); };
     if !item.attrs.is_empty() || item.default.is_some() { return Err(unsupported); }
-    let named = |name, name_span, span| FamilyDefinition { name: p.interner.get(name).into(), name_span, span };
+    let named = |name, name_span, span| NamedDefinition { name: p.interner.get(name).into(), name_span, span };
     let lifetime = |generics: &ast::Generics| match generics.params.as_slice() {
-        [ast::GenericParam::Lifetime { lt, bounds, .. }] if bounds.is_empty() => Some(FamilyDefinition {
+        [ast::GenericParam::Lifetime { lt, bounds, .. }] if bounds.is_empty() => Some(NamedDefinition {
             name: format!("'{}", p.interner.get(lt.name)), span: lt.span, name_span: lt.span,
         }),
         _ => None,
@@ -304,7 +420,7 @@ impl View<'_> {
     fn identifier_span(&self, name: crate::intern::Sym, span: diag::Span) -> Option<diag::Span> { (self.identifier)(name, span) }
 }
 
-pub(crate) fn complete(prepared: View<'_>, generated: bool, family: Option<&Family>) -> Result<Vec<Function>, Error> {
+pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types>) -> Result<Vec<Function>, Error> {
     let p = prepared.program();
     let syntax = &p.ast;
     if has_bare_carriage_return(prepared.source()) {
@@ -330,7 +446,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, family: Option<&Fami
     if generated && standard_library(p)? {
         return Err(Error::Failed("native root policy differs from its admitted source"));
     }
-    let type_items = family.map_or(0, |family| 2 + usize::from(family.implementation.is_some()));
+    let type_items = types.map_or(0, Types::item_count);
     if syntax.items.len() != p.fns.len() + type_items || p.fns.len() != prepared.accepted_bodies().len() {
         return Err(Error::Unintegrated("the checked functions and type declarations do not cover the complete declaration set"));
     }
@@ -510,7 +626,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, family: Option<&Fami
     if reachable.len() != functions.len() {
         return Err(Error::Unintegrated("unused private definition lint diagnostics"));
     }
-    if functions.is_empty() && family.is_none() {
+    if functions.is_empty() && types.is_none() {
         return Err(Error::Unintegrated("empty exported graph"));
     }
     Ok(functions)

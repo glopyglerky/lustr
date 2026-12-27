@@ -1,9 +1,9 @@
 // Copyright the Rust Project Developers. Licensed under MIT OR Apache-2.0.
 // Checked type-family records in the pinned rustc_metadata v12 schema.
 use super::{Array, Context};
-use crate::identity::{lifetime_path_hash, sole_impl_hash, type_path_hash, unit_constructor_hash};
+use crate::identity::{function_path_hash, lifetime_path_hash, sole_impl_hash, type_path_hash, unit_constructor_hash};
 use crate::upstream::{codec::Encoder, odht_writer::HashTableOwned};
-use crate::{NamedDefinition, ProjectionFamily, ProjectionReferent, Sdk, Span};
+use crate::{NamedDefinition, ProjectionFamily, ProjectionReferent, Record, Sdk, Span};
 use alloc::{string::String, vec::Vec};
 
 const RECEIVER: u32 = 1;
@@ -113,7 +113,7 @@ fn size_bound(cx: &mut Context, target: usize, family: &ProjectionFamily, alias:
     cx.span(if alias { family.item.name_span } else { family.family.name_span });
 }
 
-fn unit_repr(cx: &mut Context, seed: u64) {
+fn default_repr(cx: &mut Context, seed: u64) {
     cx.opaque.emit_raw_bytes(&[0; 5]);
     cx.opaque.emit_raw_bytes(&seed.to_le_bytes());
 }
@@ -127,8 +127,87 @@ fn unit_type(cx: &mut Context, name: &str, seed: u64) {
     cx.def(CONSTRUCTOR);
     cx.symbol(name);
     cx.opaque.emit_raw_bytes(&[1, 0, 0, 0, 0, 12, 0]); // Unit variant/discriminant and AdtFlags.
-    unit_repr(cx, seed);
+    default_repr(cx, seed);
     cx.opaque.emit_usize(0);
+}
+
+/// Rust stores the variant and its fields both inside TyKind::Adt and in
+/// per-definition queries. Use the same ordered field IDs for both views.
+fn record_type(cx: &mut Context, id: u32, record: &Record, fields: &[u32], seed: u64) {
+    cx.opaque.emit_u8(5); // TyKind::Adt
+    cx.def(id);
+    cx.opaque.emit_usize(1);
+    cx.def(id); // A struct is its own sole variant.
+    cx.opaque.emit_u8(0); // Named fields give no value-namespace constructor.
+    cx.symbol(&record.definition.name);
+    cx.opaque.emit_raw_bytes(&[1, 0]); // VariantDiscr::Relative(0)
+    cx.opaque.emit_usize(fields.len());
+    for (&field_id, field) in fields.iter().zip(&record.fields) {
+        cx.def(field_id);
+        cx.symbol(&field.definition.name);
+        // Visibility::Public, unrestricted mutation, Safe, no default.
+        cx.opaque.emit_raw_bytes(&[0, 0, 1, 0]);
+    }
+    cx.opaque.emit_raw_bytes(&[0, 0]); // Untainted, exhaustive.
+    cx.opaque.emit_raw_bytes(&[4, 0]); // AdtFlags::IS_STRUCT
+    default_repr(cx, seed);
+    cx.opaque.emit_usize(0); // No generic arguments.
+}
+
+pub(super) fn encode_records(
+    cx: &mut Context, root: u64, path_map: &mut HashTableOwned, children: &mut Vec<u32>,
+    mut id: u32, records: &[Record],
+) -> Result<(), String> {
+    for record in records {
+        let index = id as usize;
+        let hash = type_path_hash(root, &record.definition.name);
+        if path_map.insert(&hash, &id).is_some() {
+            return Err("metadata struct definition path hash collision".into());
+        }
+        named(id, 0, 2, hash, &record.definition).write(cx);
+        children.push(id);
+        public(cx, id);
+        cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+        cx.fact("generics_of", index, empty_generics);
+        cx.fact("explicit_clauses_of", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+        cx.array_fact::<()>("variances_of", index, &[], |_, _| unreachable!());
+        let seed = root.wrapping_mul(3).wrapping_add(hash);
+        cx.fact("repr_options", index, |cx| default_repr(cx, seed));
+        cx.fact("params_in_repr", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+        // Variant index zero, relative discriminant zero, no ctor, exhaustive.
+        cx.fact("variant_data", index, |cx| cx.opaque.emit_raw_bytes(&[0, 1, 0, 0, 0]));
+        let mut fields = Vec::with_capacity(record.fields.len());
+        for field in &record.fields {
+            let field_id = id + 1 + fields.len() as u32;
+            fields.push(field_id);
+            let field_index = field_id as usize;
+            // Fields share the ValueNs discriminator with functions, with
+            // their owning struct as the parent of the stable path.
+            let field_hash = function_path_hash(hash, &field.definition.name);
+            if path_map.insert(&field_hash, &field_id).is_some() {
+                return Err("metadata field definition path hash collision".into());
+            }
+            Definition { key: 6, ..named(field_id, id, 22, field_hash, &field.definition) }.write(cx);
+            public(cx, field_id);
+            cx.table("safety").set(field_index, &[1]); // Safe
+            cx.fact("mut_restriction", field_index, |cx| cx.opaque.emit_u8(0));
+            cx.fact("generics_of", field_index, |cx| {
+                cx.opaque.emit_u8(1); // Some(parent)
+                cx.def(id);
+                cx.opaque.emit_raw_bytes(&[0; 6]);
+            });
+            cx.fact("explicit_clauses_of", field_index, |cx| {
+                cx.opaque.emit_u8(1);
+                cx.def(id);
+                cx.opaque.emit_usize(0);
+            });
+            cx.fact("type_of", field_index, |cx| cx.opaque.emit_raw_bytes(field.ty.metadata_tags()));
+        }
+        cx.array_fact("associated_item_or_field_def_ids", index, &fields, |cx, &field| cx.local_def(field));
+        cx.fact("type_of", index, |cx| record_type(cx, id, record, &fields, seed));
+        id += 1 + fields.len() as u32;
+    }
+    Ok(())
 }
 
 pub(super) fn encode_family(
@@ -182,7 +261,7 @@ pub(super) fn encode_family(
         cx.fact("type_of", index as usize, |cx| unit_type(cx, &family.receiver.name, seed));
         cx.array_fact::<()>("variances_of", index as usize, &[], |_, _| unreachable!());
     }
-    cx.fact("repr_options", RECEIVER as usize, |cx| unit_repr(cx, seed));
+    cx.fact("repr_options", RECEIVER as usize, |cx| default_repr(cx, seed));
     cx.fact("params_in_repr", RECEIVER as usize, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
     cx.fact("variant_data", RECEIVER as usize, |cx| {
         cx.opaque.emit_raw_bytes(&[0, 1, 0, 1, 1]);

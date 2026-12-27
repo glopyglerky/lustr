@@ -63,6 +63,20 @@ pub struct Parameter {
     pub ty: ScalarType,
 }
 
+/// A public named struct with default Rust representation and no generics.
+#[derive(Clone, Debug)]
+pub struct Record {
+    pub definition: NamedDefinition,
+    pub fields: Vec<RecordField>,
+}
+
+/// An unrestricted, safe, public field in declaration order.
+#[derive(Clone, Debug)]
+pub struct RecordField {
+    pub definition: NamedDefinition,
+    pub ty: ScalarType,
+}
+
 /// Declarations from one native-checked projection provider.
 #[derive(Clone, Debug)]
 pub struct ProjectionFamily {
@@ -240,6 +254,7 @@ pub struct Input<'a> {
     pub root_span: Span,
     pub profile: Profile,
     pub functions: &'a [Function],
+    pub records: &'a [Record],
     pub emitted: &'a [EmittedFunction],
     pub backend_helpers: &'a [String],
     /// Canonically ordered producer objects; definitions partition `emitted`.
@@ -357,17 +372,17 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     {
         return Err(failure("source normalization/span context is unrepresented"));
     }
+    let named = |item: &NamedDefinition| {
+        identifier(&item.name)
+            && item.span.lo <= item.name_span.lo
+            && item.name_span.hi <= item.span.hi
+            && input.source.get(item.span.lo as usize..item.span.hi as usize).is_some()
+            && input.source.get(item.name_span.lo as usize..item.name_span.hi as usize) == Some(item.name.as_str())
+    };
     if let Some(family) = projection {
-        let named = |item: &NamedDefinition| {
-            identifier(&item.name)
-                && item.span.lo <= item.name_span.lo
-                && item.name_span.hi <= item.span.hi
-                && input.source.get(item.span.lo as usize..item.span.hi as usize).is_some()
-                && input.source.get(item.name_span.lo as usize..item.name_span.hi as usize) == Some(item.name.as_str())
-        };
         let lifetime = |name: &str, span: Span| name.strip_prefix('\'').is_some_and(identifier)
             && input.source.get(span.lo as usize..span.hi as usize) == Some(name);
-        if sdk.standard || sdk.dependencies.len() != 2 || sdk.core_size_traits.is_none()
+        if !input.records.is_empty() || sdk.standard || sdk.dependencies.len() != 2 || sdk.core_size_traits.is_none()
             || family.receiver.name == family.family.name
             || ![&family.receiver, &family.family, &family.item].into_iter().all(named)
             || !lifetime(&family.lifetime, family.lifetime_span)
@@ -384,7 +399,29 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             return Err(failure("unrepresented projection declaration inventory"));
         }
     }
-    if input.functions.len() > 65_535 || input.functions.is_empty() && projection.is_none() {
+    let mut record_names = BTreeSet::new();
+    let mut end = 0;
+    let mut count = input.functions.len();
+    for record in input.records {
+        count = count.saturating_add(1).saturating_add(record.fields.len());
+        let item = &record.definition;
+        if !named(item) || !record_names.insert(&item.name) || item.span.lo < end {
+            return Err(failure("struct identity, span or order differs from completed source"));
+        }
+        let mut field_names = BTreeSet::new();
+        let mut previous = item.name_span.hi;
+        for field in &record.fields {
+            let field = &field.definition;
+            if !named(field) || !field_names.insert(&field.name)
+                || field.span.lo < previous || field.span.hi > item.span.hi
+            {
+                return Err(failure("field identity, span or order differs from its struct"));
+            }
+            previous = field.span.hi;
+        }
+        end = item.span.hi;
+    }
+    if count > 65_535 || count == 0 && projection.is_none() {
         return Err(failure("a bounded completed declaration inventory is required"));
     }
     let mut definitions = BTreeMap::new();

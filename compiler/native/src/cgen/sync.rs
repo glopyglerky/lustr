@@ -64,7 +64,9 @@ pub(super) fn sync_layout(k: SyncTy) -> Option<Layout> {
         return Some(layout::ptr_layout());
     }
     match k {
-        SyncTy::Scope | SyncTy::Condvar => return Some(plain_layout(4, 4)),
+        // lust_Scope contains two adjacent uint32_t words (runtime/sync.c).
+        SyncTy::Scope => return Some(plain_layout(8, 4)),
+        SyncTy::Condvar => return Some(plain_layout(4, 4)),
         SyncTy::Barrier => return Some(plain_layout(32, 8)),
         SyncTy::Duration => return Some(plain_layout(16, 8)),
         SyncTy::BarrierWaitResult => return Some(plain_layout(1, 1)),

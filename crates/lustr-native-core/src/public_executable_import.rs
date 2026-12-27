@@ -166,6 +166,10 @@ impl ExecutableImports {
         &self.crates[..self.direct]
     }
 
+    pub(super) fn has_library_externs(&self) -> bool {
+        !self.direct_crates().is_empty()
+    }
+
     pub(super) fn has_procedural_macros(&self) -> bool {
         self.macros.is_some()
     }

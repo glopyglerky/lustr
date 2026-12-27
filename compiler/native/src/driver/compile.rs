@@ -512,7 +512,7 @@ fn bodies_mode_ok(ast: &Ast, fn_loc: &[(usize, Option<usize>)], changed: &[usize
         let starts_in_body = |(first, end): (u32, u32), spans: &[diag::Span]| {
             first == end || spans.get(first as usize).is_some_and(|s| s.file == body.file && body.lo <= s.lo && s.hi <= body.hi)
         };
-        def.params.iter().all(|p| p.pat.is_none()) && starts_in_body(def.exprs, &ast.expr_spans) && starts_in_body(def.pats, &ast.pat_spans)
+        !def.qual.is_async && def.params.iter().all(|p| p.pat.is_none()) && starts_in_body(def.exprs, &ast.expr_spans) && starts_in_body(def.pats, &ast.pat_spans)
     })
 }
 
@@ -2944,6 +2944,7 @@ impl PreparedRequest<'_> {
         let program = self.program();
         if program.ast.items.iter().chain(&program.ast.stmt_items).any(|item| {
             matches!(item.kind, crate::ast::ItemKind::Use(_) | crate::ast::ItemKind::ExternCrate(_))
+                && !program.std_source_span(item.span)
         }) { return None; }
         let mut used = program.resolved.as_ref()?.executable_import_uses.clone()?;
         let caches = &self.session.caches;

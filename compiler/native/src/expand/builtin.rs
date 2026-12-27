@@ -715,8 +715,15 @@ pub fn expand_builtin(st: &mut Expander, name: &str, call: &Call, depth: u32) ->
         "dbg" => dbg_macro(st, call),
         "thread_local" => thread_local_macro(st, call, depth),
         "pin" => {
-            let mut tpl = st.lex_template("::std::pin::Pin::new_unchecked(&mut (__lust_e))", span);
-            tpl = splice_placeholders(tpl, "__lust_e", &call.inner, st.ctx.interner);
+            let args = split_args(&call.inner);
+            let [value] = args.as_slice() else {
+                return Err(err(C_CALL, span, "pin! takes one argument", "Supply a single value to pin."));
+            };
+            let mut tpl = st.lex_template("::core::pin::Pin { __lustr_pointer: &mut { (__lust_e) } }", span);
+            // Give only this expansion access to Pin's private constructor.
+            // This identifier cannot be produced by a source token.
+            tpl = splice_placeholders(tpl, "__lustr_pointer", &[st.ident_tree("$pin_pointer", span)], st.ctx.interner);
+            tpl = splice_placeholders(tpl, "__lust_e", value, st.ctx.interner);
             Ok(tpl)
         }
         _ => Err(err(C_UNSUPPORTED, span, format!("`{name}!` is not supported yet"), "Rewrite this part with the supported subset.")),

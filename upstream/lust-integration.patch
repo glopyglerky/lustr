@@ -612,6 +612,48 @@ index 302f9cb99f823cf7dac098971267b8e99e997188..c0b39ab326efaf5a7edf3995a41b18bd
      hash_tree(&mut h, &tcc.join("bin"));
      hash_tree(&mut h, &lib);
      println!("cargo:rustc-env=LUST_BUILD_HASH={:016x}", h.finish());
+diff --git a/docs/errors/L0405.md b/docs/errors/L0405.md
+index 156efcad7383dc7ff740a05bba58feffa93509d2..1e389430460e1c1ed88b165f18784e8442f7988b 100644
+--- a/docs/errors/L0405.md
++++ b/docs/errors/L0405.md
+@@ -1,16 +1,17 @@
+-# L0405: `async` is not supported
++# L0405: unsupported async context
+ 
+ <!-- rustc-wrong: pass -->
+ 
+-Lust has no async functions, futures, or executors. Write plain functions. For
+-concurrent work, split the program into processes. Rust accepts the wrong example;
+-lust does not.
++Lustr has native frames for free async functions and blocks. Async methods
++and async closures still require additional lowering. An ordinary closure
++inside an async block also cannot use the outer block's await context.
+ 
+ ## Wrong
+ 
+ ```rust
+-async fn later() -> i64 {
+-    1
++struct Source;
++impl Source {
++    async fn later() -> i64 { 1 }
+ }
+ 
+ fn main() {}
+@@ -19,11 +20,9 @@ fn main() {}
+ ## Fixed
+ 
+ ```rust
+-fn later() -> i64 {
+-    1
+-}
++async fn later() -> i64 { 1 }
+ 
+ fn main() {
+-    println!("{}", later());
++    let _future = later();
+ }
+ ```
 diff --git a/library/alloc/src/collections.rs b/library/alloc/src/collections.rs
 index 05e797ecd9199d6f5407734478a1f0df5f032f00..e3633179760bde037dd532a0fe8f082596565d86 100644
 --- a/library/alloc/src/collections.rs
@@ -712,6 +754,113 @@ index dff67488d43aedeb037ae494b66fac9fad286d3a..69eee66ae926da4b89f92d934fc0277d
              }
          }
          match &mut this.cell.inner {
+diff --git a/library/core/src/future.rs b/library/core/src/future.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..46bf6ecc7c5c233550920e3464711cf31ad2acb8
+--- /dev/null
++++ b/library/core/src/future.rs
+@@ -0,0 +1,101 @@
++// Ready and Pending adapted from Rust 5b7b37aefcb5b2fba3c2392bc9065b9e4602d494,
++// library/core/src/future/{future,ready,pending}.rs (MIT OR Apache-2.0).
++use core::task::{Poll, Context};
++use core::marker::PhantomData;
++
++// Native pin adapters call this internal method through a unique borrow.
++// No saved pointer into a moved frame or foreign Future ABI is assumed.
++pub trait Future {
++    type Output;
++    fn __lustr_resume(&mut self, cx: &mut Context<'_>) -> Poll<Self::Output>;
++}
++
++pub struct Ready<T>(Option<T>);
++pub fn ready<T>(t: T) -> Ready<T> { Ready(Some(t)) }
++impl<T> Ready<T> {
++    pub fn into_inner(self) -> T {
++        self.0.expect("`into_inner()` called on `Ready` after completion")
++    }
++}
++impl<T> Future for Ready<T> {
++    type Output = T;
++    fn __lustr_resume(&mut self, _cx: &mut Context<'_>) -> Poll<T> {
++        Poll::Ready(self.0.take().expect("`Ready` should not be polled after completion"))
++    }
++}
++
++pub struct Pending<T> { marker: PhantomData<T> }
++pub fn pending<T>() -> Pending<T> { Pending { marker: PhantomData } }
++impl<T> Future for Pending<T> {
++    type Output = T;
++    fn __lustr_resume(&mut self, _cx: &mut Context<'_>) -> Poll<T> { Poll::Pending }
++}
++
++// Inline awaits use the concrete Ready contract. An arbitrary future
++// cannot be unwrapped by guessing that it is always immediately ready.
++pub fn __lustr_ready<T>(r: Ready<T>) -> T { r.into_inner() }
++
++pub struct Deferred<F,T> { run: Option<F>, output: PhantomData<T> }
++pub fn __lustr_defer<F: FnOnce() -> T,T>(f: F) -> Deferred<F,T> {
++    Deferred { run: Some(f), output: PhantomData }
++}
++impl<T,F: FnOnce() -> T> Future for Deferred<F,T> {
++    type Output = T;
++    fn __lustr_resume(&mut self, _cx: &mut Context<'_>) -> Poll<T> {
++        let run = self.run.take().expect("async block resumed after completion");
++        Poll::Ready(run())
++    }
++}
++
++// The first poll creates the child. A pending poll leaves both the
++// child and the continuation in the frame. Dropping that frame drops
++// the initialized captures without invoking the continuation.
++pub struct Then<S,A,F,T> {
++    start: Option<S>,
++    child: Option<A>,
++    run: Option<F>,
++    output: PhantomData<T>,
++}
++pub fn __lustr_then<S: FnOnce() -> A,A: Future,F: FnOnce() -> T,T>(s:S,f:F) -> Then<S,A,F,T> {
++    Then { start: Some(s), child: None, run: Some(f), output: PhantomData }
++}
++impl<S: FnOnce() -> A,A: Future,F: FnOnce() -> T,T> Future for Then<S,A,F,T> {
++    type Output = T;
++    fn __lustr_resume(&mut self, cx: &mut Context<'_>) -> Poll<T> {
++        if let Some(start) = self.start.take() {
++            self.child = Some(start());
++        }
++        let state = self.child.as_mut().expect("async block resumed after completion").__lustr_resume(cx);
++        match state {
++            Poll::Pending => Poll::Pending,
++            Poll::Ready(value) => {
++                drop(value);
++                self.child = None;
++                let run = self.run.take().unwrap();
++                Poll::Ready(run())
++            }
++        }
++    }
++}
++// A tail await forwards the actual child output. Keep the child alive
++// between polls and release it when it completes, before returning Ready.
++pub struct Forward<S,A> { start: Option<S>, child: Option<A> }
++pub fn __lustr_forward<S: FnOnce() -> A,A: Future>(s: S) -> Forward<S,A> {
++    Forward { start: Some(s), child: None }
++}
++impl<S: FnOnce() -> A,A: Future> Future for Forward<S,A> {
++    type Output = A::Output;
++    fn __lustr_resume(&mut self, cx: &mut Context<'_>) -> Poll<A::Output> {
++        if let Some(start) = self.start.take() {
++            self.child = Some(start());
++        }
++        let state = self.child.as_mut().expect("async block resumed after completion").__lustr_resume(cx);
++        match state {
++            Poll::Pending => Poll::Pending,
++            Poll::Ready(value) => {
++                self.child = None;
++                Poll::Ready(value)
++            }
++        }
++    }
++}
 diff --git a/library/core/src/mem.rs b/library/core/src/mem.rs
 index a6a132aacae8de85fb992ea2ac88bd3c33f0d8a5..c6296f626544ff4f104c256137eb91c33b9ea9bb 100644
 --- a/library/core/src/mem.rs
@@ -781,6 +930,67 @@ index a6a132aacae8de85fb992ea2ac88bd3c33f0d8a5..c6296f626544ff4f104c256137eb91c3
      }
  }
  
+diff --git a/library/core/src/pin.rs b/library/core/src/pin.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d849e4f50cd6ca906f5c570a836f4d6dcbe07934
+--- /dev/null
++++ b/library/core/src/pin.rs
+@@ -0,0 +1,24 @@
++// Pin reborrowing adapted from Rust 5b7b37aefcb5b2fba3c2392bc9065b9e4602d494,
++// library/core/src/pin.rs (MIT OR Apache-2.0).
++use core::future::Future;
++use core::task::{Context, Poll};
++pub struct Pin<P> { __lustr_pointer: P }
++
++// The checker resolves the canonical Box::pin associated function to
++// this definition, preserving Box allocation and ordinary drop glue.
++pub fn __lustr_box_pin<T>(value: T) -> Pin<Box<T>> {
++    Pin { __lustr_pointer: Box::new(value) }
++}
++impl<'a,T> Pin<&'a mut T> {
++    pub fn as_mut(&mut self) -> Pin<&mut T> {
++        Pin { __lustr_pointer: &mut *self.__lustr_pointer }
++    }
++    pub fn poll(mut self, cx: &mut Context<'_>) -> Poll<T::Output> where T: Future {
++        self.__lustr_pointer.__lustr_resume(cx)
++    }
++}
++impl<T> Pin<Box<T>> {
++    pub fn as_mut(&mut self) -> Pin<&mut T> {
++        Pin { __lustr_pointer: &mut *self.__lustr_pointer }
++    }
++}
+diff --git a/library/core/src/task.rs b/library/core/src/task.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c74f168f771ba2d7b3b0a19a2edeaf9bacd1540
+--- /dev/null
++++ b/library/core/src/task.rs
+@@ -0,0 +1,25 @@
++// Adapted from Rust 5b7b37aefcb5b2fba3c2392bc9065b9e4602d494,
++// library/core/src/task/{poll,wake}.rs (MIT OR Apache-2.0).
++// Only the no-op waker is constructed in this native implementation.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Poll<T> {
++    Ready(T),
++    Pending,
++}
++impl<T> Poll<T> {
++    pub fn is_pending(&self) -> bool { matches!(self, Poll::Pending) }
++    pub fn is_ready(&self) -> bool { matches!(self, Poll::Ready(_)) }
++}
++
++#[derive(Clone)]
++pub struct Waker { private: () }
++impl Waker {
++    pub fn noop() -> &'static Waker { &Waker { private: () } }
++    pub fn wake_by_ref(&self) {}
++    pub fn wake(self) {}
++}
++pub struct Context<'a> { waker: &'a Waker }
++impl<'a> Context<'a> {
++    pub fn from_waker(waker: &'a Waker) -> Context<'a> { Context { waker } }
++    pub fn waker(&self) -> &'a Waker { self.waker }
++}
 diff --git a/library/core/src/time.rs b/library/core/src/time.rs
 index cd61fe84548c147bbcaaee56010bd896815df26f..20d6fc70e81070a1f9a9ef352f5b600f7c639155 100644
 --- a/library/core/src/time.rs
@@ -3148,6 +3358,19 @@ index 019e079ad31611c7eba4ad0fe3a7a4d60b71cc17..155b2a5ce50e86f428703c7ae797c73b
              }
              match fit {
                  Fit::Yes => {
+diff --git a/src/capabilities.rs b/src/capabilities.rs
+index 660ee1402ee0c03209348a0315eb6ab2e82ce012..20a98fe5af9240c87afc75dc72982e93c1c0dfeb 100644
+--- a/src/capabilities.rs
++++ b/src/capabilities.rs
+@@ -1625,7 +1625,7 @@ const REJECTED: &[(&str, &str)] = &[
+     ("`deny` and `forbid` of a lint lust does not check (named in the message)", "L0531"),
+     ("deriving traits other than Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, and Default (named in the message)", "L0403"),
+     ("`unsafe` blocks and functions", "L0404"),
+-    ("`async` functions and blocks", "L0405"),
++    ("`async` methods and closures", "L0405"),
+     ("moving a field out of a struct or enum (a fallback that no known program reaches)", "L9001"),
+     ("`extend` with items of type `&T` into a VecDeque, BTreeSet, BTreeMap, IndexMap, or IndexSet whose element a later use fixes to `T` (their `Extend<&T>`)", "L9001"),
+     ("destructuring in `let` without an initializer", "L9001"),
 diff --git a/src/cc.rs b/src/cc.rs
 index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..3865f5612801200551b4209a67406a32a9a87f68 100644
 --- a/src/cc.rs
@@ -3942,7 +4165,7 @@ index dcf8c8e922873b5f8c8d8c3c7ebe5299f9b246e2..1ba7cc3683554ef5f9e6e736fc274cb5
  
  /// The LLVM major version of a clang command; an error for another compiler (gcc writes
 diff --git a/src/cgen.rs b/src/cgen.rs
-index ac6965592d3f4cc6ea1969df299fe33c974056b0..6a52dd88d9bc83e5f3e7f5a56ebc9f1cf875760e 100644
+index ac6965592d3f4cc6ea1969df299fe33c974056b0..131fb5a7f4c870605a8aa1dbeff6d4ec34feec3c 100644
 --- a/src/cgen.rs
 +++ b/src/cgen.rs
 @@ -26,6 +26,8 @@ pub mod record;
@@ -4152,7 +4375,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..6a52dd88d9bc83e5f3e7f5a56ebc9f1c
 +    // A main or Cargo test returning Result needs the error's Debug
 +    // glue and the Result's own drop glue for its Termination entry.
 +    let test_termination = names::release()
-+        && p.fn_def(body.fn_id).is_test
++        && rust_tests::is_test(p, body.fn_id)
 +        && p.fn_info(body.fn_id).ret != UNIT
 +        && has_native_termination(p, p.fn_info(body.fn_id).ret);
 +    if (Some(body.fn_id) == p.main || test_termination)
@@ -5825,10 +6048,10 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..87bd0405d0e64652174fb8bc845fe771
      #[test]
 diff --git a/src/cgen/ll_debug.rs b/src/cgen/ll_debug.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a69bf9c1cc2d21c032c7f52b96653bfcff5dd3d6
+index 0000000000000000000000000000000000000000..6f48cf4de4f583b56da639902d8a4c997437568d
 --- /dev/null
 +++ b/src/cgen/ll_debug.rs
-@@ -0,0 +1,850 @@
+@@ -0,0 +1,923 @@
 +// Rust source debug records for the LLVM emitter. The native checker and
 +// lowerer supply bindings and types; LLVM resolves instruction and frame
 +// locations to the addresses in the emitted object.
@@ -6094,6 +6317,9 @@ index 0000000000000000000000000000000000000000..a69bf9c1cc2d21c032c7f52b96653bfc
 +                ]);
 +            }
 +            TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::BoxDyn) => return self.trait_pointer(function, ty),
++            TyKind::Adt(..) if let CTy::Sync(kind, _) = cty(&function.body.tys, ty) => {
++                return self.sync_type(function, ty, kind);
++            }
 +            TyKind::Adt(..) if function.body.tys.is_exit_code(ty) => {
 +                let shape = debug_layout(function, ty)?;
 +                let word = debug_layout(function, int(IntTy::U8))?;
@@ -6172,6 +6398,76 @@ index 0000000000000000000000000000000000000000..a69bf9c1cc2d21c032c7f52b96653bfc
 +            members.push(self.field(id, name, base, field.size, field.align.min(shape.align), offset));
 +        }
 +        self.structure(id, &name, &shape, &members);
++        Ok(id)
++    }
++
++    // Follow the native storage used by cgen/sync.rs. In particular,
++    // guard and channel values are pointers, not copies of their payload.
++    fn sync_type(&mut self, function: &FnGen<'_, '_>, ty: Ty, kind: crate::ty::sync::SyncTy) -> Result<usize, String> {
++        use crate::ty::sync::SyncTy;
++        let name = ty_name(function.p, &function.body.tys, ty);
++        let shape = debug_layout(function, ty)?;
++        let element = || function.body.tys.adt_first_ty_arg(ty).ok_or_else(|| format!("missing debug payload in {name}"));
++        if kind.is_cell_struct() {
++            let words = super::sync::cell_words(kind);
++            let labels: &[&str] = match kind {
++                SyncTy::Mutex => &["st", "poison"],
++                SyncTy::RwLock => &["st", "wn", "poison"],
++                _ => &["st"],
++            };
++            let mut fields = labels.iter().zip(words).map(|(n, t)| ((*n).to_string(), int(*t))).collect::<Vec<_>>();
++            fields.push(("value".into(), element()?));
++            return self.aggregate(function, ty, name, &fields, shape);
++        }
++        // Runtime records have C field order. Reconstruct offsets from
++        // their word types, then check the complete representation.
++        let (u32_ty, u64_ty) = (int(IntTy::U32), int(IntTy::U64));
++        let runtime: &[(&str, Ty)] = match kind {
++            SyncTy::Scope => &[("live", u32_ty), ("panicked", u32_ty)],
++            SyncTy::Barrier => &[("lock", u32_ty), ("seq", u32_ty), ("count", u64_ty), ("gen", u64_ty), ("n", u64_ty)],
++            SyncTy::Duration => &[("secs", u64_ty), ("nanos", u32_ty)],
++            SyncTy::ThreadBuilder => &[("name", crate::ty::STRING), ("stack", u64_ty), ("has_name", crate::ty::BOOL), ("has_stack", crate::ty::BOOL)],
++            _ => &[],
++        };
++        if !runtime.is_empty() {
++            let layouts = runtime.iter().map(|(_, t)| debug_layout(function, *t)).collect::<Result<Vec<_>, _>>()?;
++            let record = layout::struct_layout(&layouts, Repr { kind: ReprKind::C, ..Repr::default() })
++                .map_err(|_| format!("invalid native debug fields for {name}"))?;
++            if shape.size != record.size || shape.align != record.align {
++                return Err(format!("unexpected native record layout for {name}"));
++            }
++            let fields = runtime.iter().map(|&(label, value)| (label.to_string(), value)).collect::<Vec<_>>();
++            return self.aggregate(function, ty, name, &fields, record);
++        }
++        let id = self.reserve_type(ty, &name);
++        if kind.guard().is_some() || matches!(kind, SyncTy::Sender | SyncTy::SyncSender | SyncTy::Receiver
++            | SyncTy::Thread | SyncTy::JoinHandle | SyncTy::ScopedJoinHandle | SyncTy::Arc | SyncTy::ArcWeak)
++        {
++            if shape.size != layout::ptr_layout().size || shape.align != layout::ptr_layout().align {
++                return Err(format!("unexpected native pointer layout for {name}"));
++            }
++            self.entries[id] = format!("!DIDerivedType(tag: DW_TAG_pointer_type, name: {}, baseType: null, size: {})",
++                quote(&name), shape.size * 8);
++            return Ok(id);
++        }
++        let (label, value) = match kind {
++            SyncTy::PoisonError | SyncTy::SendError => ("__0", element()?),
++            SyncTy::Condvar => ("state", int(IntTy::U32)),
++            SyncTy::ThreadId => ("id", int(IntTy::U64)),
++            SyncTy::BarrierWaitResult => ("leader", crate::ty::BOOL),
++            SyncTy::JoinError if shape.size == 0 => {
++                self.structure(id, &name, &shape, &[]);
++                return Ok(id);
++            }
++            _ => ("value", kind.atomic_value().ok_or_else(|| format!("unrepresented synchronization debug type {name}"))?.ty()),
++        };
++        let word = debug_layout(function, value)?;
++        if shape.size != word.size || shape.align != word.align {
++            return Err(format!("Rust debug payload layout differs from {name}"));
++        }
++        let base = self.ty(function, value)?;
++        let field = self.field(id, label, base, word.size, word.align, 0);
++        self.structure(id, &name, &shape, &[field]);
 +        Ok(id)
 +    }
 +
@@ -6764,10 +7060,10 @@ index 9af753d072e083f9d1f669abc64d3bf898b0a44d..773988cb611c3317ec3370fd8266e291
  /// The byte offset of the value inside a `Mutex` whose value's vtable is
 diff --git a/src/cgen/rust_tests.rs b/src/cgen/rust_tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..31da0be34a144527a9debc2a7dd8f0dc9d377311
+index 0000000000000000000000000000000000000000..89544c8aadbc6bff1b0e77df13016d2ed6818ccf
 --- /dev/null
 +++ b/src/cgen/rust_tests.rs
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,173 @@
 +// Cargo test descriptors and native entry thunks. The installed Rust libtest
 +// adapter owns scheduling, filtering, reporting and result classification.
 +use super::{Program, SourceMap, c_string_lit, names};
@@ -6791,6 +7087,12 @@ index 0000000000000000000000000000000000000000..31da0be34a144527a9debc2a7dd8f0dc
 +    kind: u8,
 +}
 +
++// Closure bodies share the enclosing item's source FnDef. Attributes
++// belong to the original function only, including for async frames.
++pub(crate) fn is_test(program: &Program, id: LocalDefId) -> bool {
++    program.fn_def(id).is_test && !program.gx.closure_fns.contains_key(&id)
++}
++
 +pub(crate) fn collect(program: &Program, map: &SourceMap, cwd: &Path, source: &Path) -> Result<Vec<NativeTest>, String> {
 +    // Pinned rustc_builtin_macros/src/test.rs classifies by the source
 +    // root's final directory component, including custom Cargo target paths.
@@ -6802,7 +7104,7 @@ index 0000000000000000000000000000000000000000..31da0be34a144527a9debc2a7dd8f0dc
 +    let mut tests = Vec::new();
 +    for (index, function) in program.fns.iter().enumerate() {
 +        let def = function.def(&program.ast);
-+        if !def.is_test {
++        if !is_test(program, LocalDefId(index as u32)) {
 +            continue;
 +        }
 +        if !matches!(function.loc, FnLoc::Item(_))
@@ -6979,10 +7281,21 @@ index 3322cdcf0d6cb0fb4a61c0787c32bf9372e734f1..8856ca905bbe38fc2df208e11f6ae117
                  );
                  if is_copy_c(self.p, &e) {
 diff --git a/src/cgen/sync.rs b/src/cgen/sync.rs
-index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf4243a71282 100644
+index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..b4205ad4feba857e88a0297694d437aad0067dad 100644
 --- a/src/cgen/sync.rs
 +++ b/src/cgen/sync.rs
-@@ -184,15 +184,15 @@ pub(super) fn sync_glue_def(
+@@ -64,7 +64,9 @@ pub(super) fn sync_layout(k: SyncTy) -> Option<Layout> {
+         return Some(layout::ptr_layout());
+     }
+     match k {
+-        SyncTy::Scope | SyncTy::Condvar => return Some(plain_layout(4, 4)),
++        // lust_Scope contains two adjacent uint32_t words (runtime/sync.c).
++        SyncTy::Scope => return Some(plain_layout(8, 4)),
++        SyncTy::Condvar => return Some(plain_layout(4, 4)),
+         SyncTy::Barrier => return Some(plain_layout(32, 8)),
+         SyncTy::Duration => return Some(plain_layout(16, 8)),
+         SyncTy::BarrierWaitResult => return Some(plain_layout(1, 1)),
+@@ -184,15 +186,15 @@ pub(super) fn sync_glue_def(
              } else {
                  String::new()
              };
@@ -7002,7 +7315,7 @@ index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf42
          }
          (Glue::Clone, SyncTy::Arc) => {
              let _ = writeln!(protos, "{ct} clone_{m}({ct} *p);");
-@@ -232,16 +232,16 @@ pub(super) fn sync_glue_def(
+@@ -232,16 +234,16 @@ pub(super) fn sync_glue_def(
              let _ = writeln!(defs, "{ct} default_{m}(void) {{\n  {ct} r = {{0, 0}}; return r;\n}}\n");
          }
          (Glue::Drop, SyncTy::Duration) => {
@@ -7023,7 +7336,7 @@ index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf42
          }
          _ => unreachable!("internal: no {g:?} glue for `{}`", k.name()),
      }
-@@ -255,8 +255,8 @@ fn builder_glue_def(p: &Program, g: Glue, m: &str, ct: &str, protos: &mut String
+@@ -255,8 +257,8 @@ fn builder_glue_def(p: &Program, g: Glue, m: &str, ct: &str, protos: &mut String
      match g {
          Glue::Drop => {
              need(Glue::Drop, &CTy::String);
@@ -7034,7 +7347,7 @@ index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf42
          }
          Glue::Debug => {
              // `Builder { name: Some("x"), stack_size: None }` over
-@@ -302,9 +302,9 @@ fn once_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
+@@ -302,9 +304,9 @@ fn once_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
              } else {
                  "(void)p;".into()
              };
@@ -7046,7 +7359,7 @@ index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf42
          (Glue::Default, _) => (format!("{ct} default_{m}(void)"), format!("{ct} r; {} return r;", zero_c("r"))),
          // `OnceLock(5)` or `OnceLock(<uninit>)` (a `format_args!`).
          (Glue::Debug, SyncTy::OnceLock) => {
-@@ -333,7 +333,8 @@ fn once_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
+@@ -333,7 +335,8 @@ fn once_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
          _ => unreachable!("internal: no {g:?} glue for `{}`", k.name()),
      };
      let _ = writeln!(protos, "{proto};");
@@ -7056,7 +7369,7 @@ index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf42
  }
  
  /// Glue of the channel ends and `SendError` (std's impls).
-@@ -341,8 +342,8 @@ fn once_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
+@@ -341,8 +344,8 @@ fn once_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
  fn chan_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, protos: &mut String, defs: &mut String, need: &mut dyn FnMut(Glue, &CTy)) {
      let lit = |s: &str| format!("(lust_str){{(uint8_t*)\"{s}\", {}}}", s.len());
      let (proto, body) = match (g, k) {
@@ -7067,7 +7380,7 @@ index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf42
          (Glue::Drop, _) => {
              let body = if needs_drop_c(p, e) {
                  need(Glue::Drop, e);
-@@ -350,7 +351,7 @@ fn chan_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
+@@ -350,7 +353,7 @@ fn chan_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
              } else {
                  "(void)p;".into()
              };
@@ -7076,7 +7389,7 @@ index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf42
          }
          (Glue::Clone, SyncTy::Sender | SyncTy::SyncSender) => (format!("{ct} clone_{m}({ct} *p)"), "return lust_chan_clone_sender(*p);".to_string()),
          // `Sender { .. }`, `SyncSender { .. }`, `Receiver { .. }`, and
-@@ -365,7 +366,8 @@ fn chan_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
+@@ -365,7 +368,8 @@ fn chan_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
          _ => unreachable!("internal: no {g:?} glue for `{}`", k.name()),
      };
      let _ = writeln!(protos, "{proto};");
@@ -7086,7 +7399,7 @@ index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf42
  }
  
  /// Glue of the thread types (std's impls): a `JoinHandle` drop detaches
-@@ -374,9 +376,9 @@ fn thread_glue_def(g: Glue, k: SyncTy, m: &str, ct: &str, protos: &mut String, d
+@@ -374,9 +378,9 @@ fn thread_glue_def(g: Glue, k: SyncTy, m: &str, ct: &str, protos: &mut String, d
      let lit = |s: &str| format!("(lust_str){{(uint8_t*)\"{s}\", {}}}", s.len());
      let dbg = format!("int dbg_{m}(lust_Formatter *f, {ct} *p)");
      let (proto, body) = match (g, k) {
@@ -7099,7 +7412,7 @@ index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf42
          (Glue::Clone, SyncTy::Thread) => (format!("{ct} clone_{m}({ct} *p)"), "return lust_thread_clone(*p);".to_string()),
          (Glue::Clone, SyncTy::ThreadId) => (format!("{ct} clone_{m}({ct} *p)"), "return *p;".to_string()),
          (Glue::Eq, SyncTy::ThreadId) => (format!("uint8_t eq_{m}({ct} *a, {ct} *b)"), "return *a == *b;".to_string()),
-@@ -414,7 +416,8 @@ return lust_dstruct_finish_ne(&b);",
+@@ -414,7 +418,8 @@ return lust_dstruct_finish_ne(&b);",
          _ => unreachable!("internal: no {g:?} glue for `{}`", k.name()),
      };
      let _ = writeln!(protos, "{proto};");
@@ -7109,7 +7422,7 @@ index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf42
  }
  
  /// Glue of the locks, their guards, and `PoisonError` (std's impls).
-@@ -430,15 +433,15 @@ fn lock_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
+@@ -430,15 +435,15 @@ fn lock_glue_def(p: &Program, g: Glue, k: SyncTy, e: &CTy, m: &str, ct: &str, pr
              } else {
                  "(void)p;".into()
              };
@@ -7129,7 +7442,7 @@ index 3df4ecd4611ff90e20e6adb5ab4eafda0690417d..51c5997bd23210cbba239bca0d5caf42
          }
          (Glue::Default, SyncTy::Mutex | SyncTy::RwLock) => {
              need(Glue::Default, e);
-@@ -485,7 +488,8 @@ if ((w = lust_dstruct_field(&b, &s, {}))) lust_dstruct_field_end(&b, &s, lust_f_
+@@ -485,7 +490,8 @@ if ((w = lust_dstruct_field(&b, &s, {}))) lust_dstruct_field_end(&b, &s, lust_f_
          _ => unreachable!("internal: no {g:?} glue for `{}`", k.name()),
      };
      let _ = writeln!(protos, "{proto};");
@@ -7317,7 +7630,7 @@ index b345e1ed639e2ee95c51087067b2cda839893c6b..6138dc1153b080c82941d059232dbc0d
          }
          let mut t = self.resolve(ct);
 diff --git a/src/check/collect.rs b/src/check/collect.rs
-index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde63b37952b 100644
+index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..437d6d81cb12f1a0bcb9198bc982d789560824e4 100644
 --- a/src/check/collect.rs
 +++ b/src/check/collect.rs
 @@ -398,6 +398,9 @@ pub struct Program {
@@ -7365,7 +7678,22 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
      /// A user Adt's stable identity, as carried by `TyKind::Adt(DefId, ArgsId)`.
      #[allow(dead_code)] // First production readers are generic collect and mono; the store form is used now.
      pub fn def_of_adt(&self, id: AdtId) -> DefId {
-@@ -2113,7 +2137,7 @@ pub(crate) fn disc_want_ty(interner: &Interner, attrs: &[ast::Attr]) -> IntTy {
+@@ -627,6 +651,14 @@ impl Program {
+     pub fn is_std_adt(&self, a: AdtId) -> bool {
+         self.adts.get(a.0 as usize).is_some_and(|adt| self.std_source_span(adt.span))
+     }
++    /// The private field introduced by the compiler's pin! template.
++    /// An ordinary identifier cannot contain the leading dollar sign.
++    pub fn is_pin_constructor(&self, a: AdtId, field: Sym) -> bool {
++        self.name(field) == "$pin_pointer" && self.is_std_adt(a)
++            && self.display_name(self.adt(a).name) == "Pin"
++            && self.adt(a).variants[0].fields.len() == 1
++    }
++
+     /// True for BTree `range`/`range_mut` iterators: std gives them the
+     /// default `size_hint` of `(0, None)`, while their inner slice
+     /// iterator is exact. Paths that would hint them as the inner
+@@ -2113,7 +2145,7 @@ pub(crate) fn disc_want_ty(interner: &Interner, attrs: &[ast::Attr]) -> IntTy {
          let ast::AttrInput::List(_, trees) = &attr.input else { continue };
          for t in trees {
              let TokenTree::Token(t) = t else { continue };
@@ -7374,7 +7702,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
              let it = match interner.get(name) {
                  "u8" => IntTy::U8,
                  "u16" => IntTy::U16,
-@@ -3190,7 +3214,7 @@ fn parse_repr(interner: &Interner, attrs: &[ast::Attr]) -> Result<crate::ty::lay
+@@ -3190,7 +3222,7 @@ fn parse_repr(interner: &Interner, attrs: &[ast::Attr]) -> Result<crate::ty::lay
              match &trees[i] {
                  TokenTree::Token(t) if t.tok == Tok::Comma => i += 1,
                  TokenTree::Token(t) => {
@@ -7383,7 +7711,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
                          return Err(bad(".."));
                      };
                      let text = interner.get(name);
-@@ -3450,11 +3474,59 @@ pub fn collect_reuse(
+@@ -3450,11 +3482,59 @@ pub fn collect_reuse(
      reuse: &mut crate::driver::gen_reuse::GenReuse,
      std_routes: &[&'static crate::ty::lang::StdFnDef],
  ) -> Result<Program, Vec<Diag>> {
@@ -7444,7 +7772,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
          defs: Defs::new(),
          adts: Vec::new(),
          fns: Vec::new(),
-@@ -3484,6 +3556,7 @@ pub fn collect_reuse(
+@@ -3484,6 +3564,7 @@ pub fn collect_reuse(
          main: None,
          krate: crate_ids.local,
          stable_crate: crate_ids.stable,
@@ -7452,7 +7780,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
          fn_defs: Vec::new(),
          def_by_hash: Default::default(),
          std_fns: Vec::new(),
-@@ -3493,6 +3566,7 @@ pub fn collect_reuse(
+@@ -3493,6 +3574,7 @@ pub fn collect_reuse(
          record_reads: true,
          unwind: false,
          overflow_checks: true,
@@ -7460,7 +7788,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
          debug_assertions: true,
          unwind_tables: false,
          regions: Default::default(),
-@@ -3571,6 +3645,7 @@ pub fn collect_reuse(
+@@ -3571,6 +3653,7 @@ pub fn collect_reuse(
      }
      let mut errs = Vec::new();
      let dup = |span: Span, n: &str| Diag::new("L0106", span, format!("`{n}` is defined more than once"), "Rename one of the definitions.");
@@ -7468,7 +7796,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
      // Without resolver tables the file has no `use` at all (any `use`
      // routes to the resolver), so a non-prelude std type lust knows by
      // name cannot be in scope (W-STD-A; the resolver checks its paths).
-@@ -5057,7 +5132,18 @@ pub fn collect_reuse(
+@@ -5057,7 +5140,18 @@ pub fn collect_reuse(
      // The trait of each trait impl, by item index, for the trait-system
      // key (`gen_reuse::trait_key`).
      let mut impl_traits: HashMap<usize, (DefId, bool, DefId)> = HashMap::default();
@@ -7488,7 +7816,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
          match &item.kind {
              ItemKind::Fn(def) => {
                  let hash = crate::def::free_fn_hash(p.stable_crate, &[], interner.get(def.name));
-@@ -5086,7 +5172,7 @@ pub fn collect_reuse(
+@@ -5086,7 +5180,7 @@ pub fn collect_reuse(
                      errs.push(not_yet("L0614", imp.span, "negative impls"));
                      continue;
                  }
@@ -7497,7 +7825,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
                  let parent = ids.path.0;
                  for (k, def) in imp.fns.iter().enumerate() {
                      if let Some(b) = def.body {
-@@ -5165,7 +5251,12 @@ pub fn collect_reuse(
+@@ -5165,7 +5259,12 @@ pub fn collect_reuse(
                              p.regions.impl_regions.insert(impl_def, head);
                          }
                      }
@@ -7511,7 +7839,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
                      let item = crate::check::outlives::Item {
                          implied: impl_scope.header_regioned.clone(),
                          required,
-@@ -5266,8 +5357,11 @@ pub fn collect_reuse(
+@@ -5266,8 +5365,11 @@ pub fn collect_reuse(
                  // Rustc E0116: no inherent impl on a std type (W-STD-C).
                  if trait_ref.is_none()
                      && let Some(a) = owner
@@ -7525,7 +7853,17 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
                  {
                      errs.push(Diag::new(
                          "L0616",
-@@ -5645,9 +5739,7 @@ pub fn collect_reuse(
+@@ -5493,6 +5595,9 @@ pub fn collect_reuse(
+                 }
+             }
+             ItemKind::Use(_) => {}
++            // Resolution installed the lexical std binding on the frame.
++            // It contributes no local type or body to collect.
++            ItemKind::ExternCrate(e) if interner.get(e.name) == "std" && p.resolved.is_some() => {}
+             ItemKind::Const(_) | ItemKind::Static(_) => {}
+             ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Type(_) => {}
+             _ => {
+@@ -5645,9 +5750,7 @@ pub fn collect_reuse(
  pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
      let Some(main) = p.main else { return };
      let f = p.fn_info(main);
@@ -7536,7 +7874,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
          errs.push(Diag::new(
              "L0110",
              f.def(&p.ast).name_span,
-@@ -5657,6 +5749,11 @@ pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
+@@ -5657,6 +5760,11 @@ pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
      }
  }
  
@@ -7548,7 +7886,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
  /// The parts of field type `fty` of Adt `id` that rustc's derive bounds
  /// on top of `T: Trait` per type param: every path type whose first
  /// segment names a type param, with more segments (`T::Item`, also inside
-@@ -6661,7 +6758,7 @@ pub(crate) fn top_fn_hashes(ast: &Ast, interner: &Interner, stable: crate::def::
+@@ -6661,7 +6769,7 @@ pub(crate) fn top_fn_hashes(ast: &Ast, interner: &Interner, stable: crate::def::
                  if imp.is_negative {
                      continue;
                  }
@@ -7557,7 +7895,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
                  for (k, def) in imp.fns.iter().enumerate() {
                      if let Some(b) = def.body {
                          out.insert(b, ids.methods[k].0);
-@@ -7124,14 +7221,17 @@ fn register_assoc_consts(
+@@ -7124,14 +7232,17 @@ fn register_assoc_consts(
      let ast_arc = p.ast.clone();
      let ast = &*ast_arc;
      // The impl paths the fn pass gave each impl (`def::impl_ids`).
@@ -7577,7 +7915,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
          let impl_def = DefId { krate: p.krate, hash: parent_hash };
          let owner = match ast.ty(imp.self_ty) {
              _ if imp.in_body => body_impl_owner(p, impl_def),
-@@ -8394,7 +8494,10 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
+@@ -8394,7 +8505,10 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,
@@ -7589,7 +7927,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..68280e5920e7a792175867b8ad76bde6
              }
          } else if segs.len() == 2 {
              // `Self::f(..)` names the impl type `Self` means here.
-@@ -10514,13 +10617,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
+@@ -10514,13 +10628,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
          // `OnceCell<T>` is std's `UnsafeCell<Option<T>>`: its source
          // fields (the `Option<T>` and a `PhantomData`) with the niche
          // hidden.
@@ -9024,7 +9362,7 @@ index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..704232efe84a66e8dc2a5a6df93bdd26
      // method call by name (`1i32.add(2)`, `s.deref()`) needs the trait
      // imported, by name or by a glob of `std::ops`. Operator syntax does
 diff --git a/src/check/mod.rs b/src/check/mod.rs
-index 87ea220eacbf1765bd853a0afe6c1deb3a405988..88b7b0df08c9aabe8787914f4e3e6d9dd3afb7bf 100644
+index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8fb5aaa106f7996210b0101247eaa7a5d1f35a85 100644
 --- a/src/check/mod.rs
 +++ b/src/check/mod.rs
 @@ -1367,6 +1367,8 @@ pub enum Res {
@@ -9174,7 +9512,21 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..88b7b0df08c9aabe8787914f4e3e6d9d
                  let u8t = int(IntTy::U8);
                  let ts = self.tys.intern_tys(&[u8t, u8t, u8t]);
                  let ty = self.tys.intern(TyKind::Tuple(ts));
-@@ -14195,7 +14230,8 @@ impl<'p> Ctx<'p> {
+@@ -12904,6 +12939,13 @@ impl<'p> Ctx<'p> {
+             return Some(Res::Builtin(b));
+         }
+         if ty_name == k.Box {
++            if self.name(item) == "pin" && segs[segs.len() - 2].type_args().is_empty()
++                && let Some(index) = p.fns.iter().position(|f| {
++                    p.display_name(f.name) == "__lustr_box_pin" && p.shipped_crate_at(f.def(&p.ast).name_span) == Some(lang::ShippedCrate::Core)
++                })
++            {
++                return Some(Res::Fn(LocalDefId(index as u32)));
++            }
+             if item == k.new {
+                 return Some(Res::Builtin(Builtin::BoxNew));
+             }
+@@ -14195,7 +14237,8 @@ impl<'p> Ctx<'p> {
                      .builtin_item_res(def, cargs)
                      .or_else(|| self.prim_item_res(def, cargs))
                      .map(|(r, _, _)| r)
@@ -9184,7 +9536,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..88b7b0df08c9aabe8787914f4e3e6d9d
              },
              _ => None,
          }
-@@ -14464,6 +14500,23 @@ impl<'p> Ctx<'p> {
+@@ -14464,6 +14507,23 @@ impl<'p> Ctx<'p> {
          if is_value {
              return self.value_call(e, callee, args, span);
          }
@@ -9208,7 +9560,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..88b7b0df08c9aabe8787914f4e3e6d9d
          // `std::mem::drop(value)`: move the value and drop it now.
          // A user fn or body item named `drop` shadows the prelude
          // name, so the one-segment form checks those first.
-@@ -17542,7 +17595,7 @@ impl<'p> Ctx<'p> {
+@@ -17542,7 +17602,7 @@ impl<'p> Ctx<'p> {
              (_, TyKind::Error) => return ERROR,
              _ => None,
          };
@@ -9217,7 +9569,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..88b7b0df08c9aabe8787914f4e3e6d9d
              Some((b, autoref, params, ret)) => {
                  if autoref != Autoref::None {
                      self.check_packed_borrow(recv, name_span);
-@@ -17635,6 +17688,20 @@ impl<'p> Ctx<'p> {
+@@ -17635,6 +17695,20 @@ impl<'p> Ctx<'p> {
      /// predicates, encoding; TRIAGE T8/T12). The receiver form
      /// follows std: ASCII predicates and case maps take `&self`,
      /// the Unicode predicates take `self`.
@@ -9238,7 +9590,51 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..88b7b0df08c9aabe8787914f4e3e6d9d
      fn char_method(&mut self, name: Sym) -> Option<(Builtin, Autoref, Vec<Ty>, Ty)> {
          use Builtin as B;
          let k = &*self.p.known;
-@@ -24947,8 +25014,8 @@ impl<'p> Ctx<'p> {
+@@ -19163,11 +19237,21 @@ impl<'p> Ctx<'p> {
+     }
+ 
+     /// `assert_eq!`/`assert_ne!` operand types `a` and `b`: one type with
+-    /// PartialEq and Debug, or a String against a `&str`.
++    /// PartialEq and Debug, or a supported heterogeneous comparison.
+     fn assert_eq_types(&mut self, e: ExprId, a: Ty, b: Ty, span: Span, s: Span) {
+         if let Some((ld, rd)) = self.mixed_string_eq(a, b) {
+             // String against &str: compared as strings, as Rust's PartialEq impls do.
+             self.set_res(e, Res::Bin { ld, rd });
++        } else if {
++            let (ld, lb) = self.autoderef(a);
++            let (rd, rb) = self.autoderef(b);
++            self.seq_cmp(e, BinOp::Eq, a, b, ld, lb, rd, rb, span).is_some()
++        } {
++            // The assertion's failure path formats the original operands.
++            let (a, b) = (self.deep(a), self.deep(b));
++            if !has_debug(self.p, &self.tys, a) || !has_debug(self.p, &self.tys, b) {
++                self.err("L0112", span, "the assertion requires Debug for both operands", "Derive Debug on the element type.");
++            }
+         } else if self.unify(a, b) {
+             let a = self.deep(a);
+             if !has_eq(self.p, &self.tys, a) || !has_debug(self.p, &self.tys, a) {
+@@ -19566,13 +19650,18 @@ impl<'p> Ctx<'p> {
+         }
+         let mut seen = vec![false; variant.fields.len()];
+         for &(fname, fspan, fe) in fields {
+-            match variant.fields.iter().position(|f| f.name == fname) {
++            // The pin! macro uses a synthetic identifier for its one private
++            // field. Keep all user literals, reads and patterns private.
++            let pin_macro = p.is_pin_constructor(a, fname);
++            match variant.fields.iter().position(|f| f.name == fname || pin_macro) {
+                 Some(i) => {
+                     if seen[i] {
+                         self.err("L0106", fspan, format!("field `{}` is set twice", self.name(fname)), "Remove one of them.");
+                     }
+                     seen[i] = true;
+-                    self.check_field_vis(a, fname, fspan);
++                    if !pin_macro {
++                        self.check_field_vis(a, fname, fspan);
++                    }
+                     let want = if gen_args.is_empty() { variant.fields[i].ty } else { self.subst_norm(variant.fields[i].ty, &gen_args, fspan) };
+                     self.expect_expr(fe, want);
+                     self.reject_unsized_value(fe);
+@@ -24947,8 +25036,8 @@ impl<'p> Ctx<'p> {
                  self.err(
                      "L0640",
                      span,
@@ -9249,7 +9645,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..88b7b0df08c9aabe8787914f4e3e6d9d
                  );
              }
          }
-@@ -25536,7 +25603,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
+@@ -25536,7 +25625,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,
@@ -12055,7 +12451,7 @@ index da28835400f894866adb85f436e2cbdf109797d7..c2a8d6a10a776fba1df984670ff8b994
          assert_eq!((back.stdout.as_str(), back.stderr.as_str(), back.code), (r.stdout.as_str(), r.stderr.as_str(), 1));
          assert!(decode_response(b"short").is_none());
 diff --git a/src/driver/compile.rs b/src/driver/compile.rs
-index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4af9f89be 100644
+index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..e518693424db23f96e8d5fdc6a5e385e59099691 100644
 --- a/src/driver/compile.rs
 +++ b/src/driver/compile.rs
 @@ -30,7 +30,7 @@ use crate::check::collect::{self, LocalDefId};
@@ -12186,6 +12582,15 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
  /// Arena nodes of one Ast (expressions, patterns, types, blocks).
  pub(super) fn ast_nodes(ast: &Ast) -> usize {
      ast.exprs.len() + ast.pats.len() + ast.tys.len() + ast.blocks.len()
+@@ -465,7 +512,7 @@ fn bodies_mode_ok(ast: &Ast, fn_loc: &[(usize, Option<usize>)], changed: &[usize
+         let starts_in_body = |(first, end): (u32, u32), spans: &[diag::Span]| {
+             first == end || spans.get(first as usize).is_some_and(|s| s.file == body.file && body.lo <= s.lo && s.hi <= body.hi)
+         };
+-        def.params.iter().all(|p| p.pat.is_none()) && starts_in_body(def.exprs, &ast.expr_spans) && starts_in_body(def.pats, &ast.pat_spans)
++        !def.qual.is_async && def.params.iter().all(|p| p.pat.is_none()) && starts_in_body(def.exprs, &ast.expr_spans) && starts_in_body(def.pats, &ast.pat_spans)
+     })
+ }
+ 
 @@ -559,6 +606,43 @@ fn base_tmp_seq() -> u64 {
      SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
  }
@@ -12599,7 +13004,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      front.fresh_exprs = front.ast.exprs.len();
      if (old_ast.exprs.len() > 20_000 || old_kept.iter().any(Option::is_some)) && caches.persistent {
          // Nested token trees in the Ast drop recursively; use the
-@@ -2552,10 +2778,406 @@ fn location_path(p: &str, library: &Path, display_root: Option<&Path>, client: &
+@@ -2552,10 +2778,407 @@ fn location_path(p: &str, library: &Path, display_root: Option<&Path>, client: &
  }
  
  pub fn compile(req: &Request, session: &mut Session) -> Response {
@@ -12769,6 +13174,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
 +        let program = self.program();
 +        if program.ast.items.iter().chain(&program.ast.stmt_items).any(|item| {
 +            matches!(item.kind, crate::ast::ItemKind::Use(_) | crate::ast::ItemKind::ExternCrate(_))
++                && !program.std_source_span(item.span)
 +        }) { return None; }
 +        let mut used = program.resolved.as_ref()?.executable_import_uses.clone()?;
 +        let caches = &self.session.caches;
@@ -13007,7 +13413,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              stderr: format!(
                  "error: internal: request routed to the wrong session\n  request: {}\n  session: {}\n",
                  req.session.describe(),
-@@ -2563,16 +3185,26 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2563,16 +3186,26 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              ),
              code: 3,
              ..Default::default()
@@ -13038,7 +13444,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      }
      // Lust links for the host target only (tcc). A named non-host triple
      // is a clear error for a link, not a host binary under a foreign
-@@ -2591,23 +3223,29 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2591,23 +3224,29 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // product; no link runs).
      let cc_build = req.cc && (triple.is_empty() || crate::resolve::cfg::CfgEnv::is_release_target(triple));
      if foreign && !foreign_check && !cc_build && req.emit_c.is_none() {
@@ -13074,7 +13480,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      let crate_ids = session.crate_ids();
      // Open the disk cache once per session and seed slot assignment from
      // the stored manifest, so a restarted daemon gives every fn the slot
-@@ -2643,11 +3281,16 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2643,11 +3282,16 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      }
      let session_key = session.key.clone();
      session.front.client = client_view(req);
@@ -13092,7 +13498,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      t.lap("read");
  
      // Resolver routing (W-RESOLVE): a manifest-selected crate, or a root
-@@ -2670,7 +3313,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2670,7 +3314,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      } else {
          crate::resolve::worklist::route_root_std(&src, &front.interner, true)
      };
@@ -13101,7 +13507,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      let route_std_mods = req.session.krate.manifest_path.is_none().then_some(std_mods);
      if front.resolved_crate && !wants_resolver {
          front.ast = Arc::default();
-@@ -2719,16 +3362,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2719,16 +3363,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      if needs.any() {
          match splice_std(&mut src, std_cache, needs) {
              Ok(sp) => (std_ranges, std_routes, std_methods) = (sp.ranges, sp.routes, sp.methods),
@@ -13123,7 +13529,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          }
      } else {
      // Lex and scan in chunks of whole items, in parallel. Only the region an edit touched is
-@@ -2849,6 +3494,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2849,6 +3495,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              if old_len == 0 { LineIndex::new(&src) } else { map.lines(ROOT_FILE).splice(&src, region_start, region_end_old, region_end) };
          map.set_file(ROOT_FILE, &path, lines, &src);
      }
@@ -13133,7 +13539,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      let mut ranges: Vec<(usize, usize)> = kept_front.iter().map(|c| (c.start, c.start + c.text.len())).collect();
      let headers = if region_start == 0 && region_end == src.len() { fresh_headers.as_deref() } else { None };
      let middle =
-@@ -2873,7 +3521,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2873,7 +3522,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // A macro error in a chunk is the answer, not a lexing fallback.
      if let Some(Err(d)) = fresh.iter().find(|l| matches!(l, Err(d) if d.code.starts_with("L08"))) {
          let mut d = d.clone();
@@ -13142,7 +13548,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      }
      let split_inner_attr = ranges.len() > 1
          && (reused.iter().flatten().any(|c| c.inner_attr) || fresh.iter().flatten().any(|&(_, _, _, inner_attr)| inner_attr));
-@@ -2889,7 +3537,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2889,7 +3538,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          // file has an inner attribute (`has_inner_attr`): lex the whole file. Its error is the
          // answer; if it lexes, compile as one chunk. Never panic.
          match lexer::lex(&src, ROOT_FILE, 0, &front.interner).and_then(|l| expand_tokens(front, l, &req.file, &src, test_mode, req.session.profile, &req.session)) {
@@ -13151,7 +13557,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              Ok((whole, deps)) => {
                  let mut sc = scan::scan(&whole);
                  fold_fn_text(&mut sc, &whole, &src);
-@@ -3072,7 +3720,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3072,7 +3721,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                      front.chunks[fn_at[i].0].items = None;
                  }
                  front.chunks_blanked = true;
@@ -13160,7 +13566,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              }
              for (&i, (body_ast, body, exprs, pats)) in changed.iter().zip(parsed) {
                  let before = (front.ast.exprs.len() as u32, front.ast.pats.len() as u32, front.ast.blocks.len() as u32);
-@@ -3145,7 +3793,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3145,7 +3794,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          if let Some(Err(d)) = parsed.iter().find(|p| p.is_err()) {
              let d = d.clone();
              front.chunks_blanked = old_len > 0;
@@ -13169,7 +13575,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          }
          let mut new_asts: FxMap<usize, Ast> = todo.iter().copied().zip(parsed.into_iter().map(|p| p.unwrap())).collect();
          // Splice every per-chunk list in chunk order: a re-parsed chunk
-@@ -3221,7 +3869,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3221,7 +3870,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              Ok(c) => c,
              Err(e) => {
                  front.env_hash = None;
@@ -13178,7 +13584,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              }
          }
      } else {
-@@ -3255,14 +3903,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3255,14 +3904,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                      Ok((w, _deps)) => w,
                      Err(mut d) => {
                          front.env_hash = None;
@@ -13195,7 +13601,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
                  }
              }
          };
-@@ -3273,7 +3921,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3273,7 +3922,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              Ok(c) => c,
              Err(e) => {
                  front.env_hash = None;
@@ -13204,7 +13610,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              }
          }
      };
-@@ -3567,6 +4215,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3567,6 +4216,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Template check errors from the kept program are collect's errors
      // (`gen_reuse.template_errors` counts them).
      let collect = |front: &mut Front, caches: &mut Caches| {
@@ -13219,7 +13625,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          collect::collect_reuse(
              front.ast.clone(),
              front.interner.clone(),
-@@ -3666,7 +4322,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3666,7 +4323,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              front.last_visits.clear();
              visits.render(&mut front.last_visits);
              log_visits(&front.last_visits);
@@ -13228,7 +13634,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          }
      };
      // Every body of a generic program rechecks when the trait system
-@@ -3726,6 +4382,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3726,6 +4383,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      program.record_reads = caches.persistent;
      program.unwind = !session_key.profile.panic_abort;
      program.overflow_checks = session_key.profile.overflow_checks;
@@ -13238,7 +13644,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      program.debug_assertions = session_key.profile.debug_assertions;
      // Unwind tables need a C compiler with -fexceptions and a C++ driver, never tcc: a
      // release driver build uses them, one-shot or from a persistent session such as a
-@@ -3735,7 +4394,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3735,7 +4395,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // catch_unwind would return Ok after a panic (rel-opt).
      let tables_env = std::env::var("LUST_UNWIND_TABLES").ok();
      program.unwind_tables = program.unwind
@@ -13249,7 +13655,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              tables_env.as_deref() != Some("0")
          } else {
              !caches.persistent && req.emit_c.is_some() && tables_env.as_deref() == Some("1")
-@@ -3757,11 +4418,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3757,11 +4419,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
                  None => {
                      front.env_hash = None;
@@ -13263,7 +13669,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
                  }
              }
          }
-@@ -3772,7 +4433,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3772,7 +4434,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      if program.fns.len() < fn_count {
          // The scanner and the parser disagree (only possible with unusual syntax). Start over.
          front.env_hash = None;
@@ -13272,7 +13678,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      }
      // Mono instance slots (docs/ARCH.md section 4.2; W-TRAITS-CORE
      // through W-DRIVER): collect appends materialized instances
-@@ -3790,7 +4451,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3790,7 +4452,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              let disk = program.disk_id(LocalDefId(i as u32));
              if let Err(c) = def::insert_path(&mut front.slot_paths, disk, &format!("instance#{}", disk.hash.0)) {
                  front.env_hash = None;
@@ -13281,7 +13687,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              }
              let slot = match front.slot_of.get(&disk) {
                  Some(&slot) => slot,
-@@ -4040,7 +4701,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4040,7 +4702,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  continue;
              }
              let s = slot(i);
@@ -13292,7 +13698,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
                  continue;
              }
              let Some(Some(cached)) = caches.slot_ir.get(s) else {
-@@ -4054,12 +4717,15 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4054,12 +4718,15 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              };
              let moved = cached.slot_at_gen != s as u32
                  || cached.used_at_gen.iter().any(|(disk, at_gen)| front.slot_of.get(disk) != Some(at_gen));
@@ -13311,7 +13717,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
                  super::ir_cache::rebuild(&program, cached, LocalDefId(i as u32))
              } else {
                  None
-@@ -4068,6 +4734,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4068,6 +4735,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  Some(body) if super::ir_cache::ir_fingerprint(&program, &body, &map, scan_of(front, i).1) == cached.ir_fp => {
                      reemit.push((i, body))
                  }
@@ -13322,7 +13728,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
                  _ => reemit_failed.push(i),
              }
          }
-@@ -4081,9 +4751,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4081,9 +4752,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // switches, debug info, unwind tables) makes every slot's C again, as a one-shot build
      // does: its slot cache holds C of the other form (a front image saved by a tcc build,
      // then a release driver build). A check makes no C and keeps the key.
@@ -13338,7 +13744,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          if caches.codegen_key != key {
              caches.codegen_key = key;
              caches.has_out.iter_mut().for_each(|h| *h = false);
-@@ -4091,12 +4765,26 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4091,12 +4766,26 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              caches.glue = GlueSet::default();
              caches.objects = None;
          }
@@ -13366,7 +13772,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      }
      // The instance Adt ids this build generates C under, and whether one
      // names another instance than in the C made since the last full
-@@ -4285,28 +4973,69 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4285,28 +4974,69 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // A one-shot check needs no IR after borrowck: dropping each body on
      // its worker lets the allocator reuse the memory for the next body,
      // instead of touching fresh pages for every function.
@@ -13437,7 +13843,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              (Some(body), errs)
          });
          let body = body.filter(|_| keep_bodies).map(|mut b| {
-@@ -4315,6 +5044,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4315,6 +5045,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          });
          (body, errs)
      });
@@ -13448,7 +13854,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      let mut diags: Vec<Diag> = Vec::new();
      for (k, &i) in work.iter().enumerate() {
          caches.ok[slot(i)] = results[k].1.is_empty();
-@@ -4350,6 +5083,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4350,6 +5084,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              stored.verified[mode_at] = verified;
              caches.slot_reads[slot(i)] = Some(stored);
          }
@@ -13462,7 +13868,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          diags.extend(results[k].1.iter().cloned());
      }
      // rustc stops before monomorphization once a pre-mono check fails, so an
-@@ -4366,14 +5106,40 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4366,14 +5107,40 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // A lust file is a bin crate, so check needs `main` too, as `rustc --emit=metadata`
      // does. `lust test` sets `harness`: it adds a generated `main` after this check.
      // A Cargo lib target (`--lib`) is a lib crate: rustc needs no `main` there.
@@ -13504,7 +13910,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      let leak_at_exit = caches.leak_at_exit;
      if !diags.is_empty() {
          // The visits line for tests and logs only: an error answer must
-@@ -4396,10 +5162,171 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4396,10 +5163,171 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
              }
          }
@@ -13677,7 +14083,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          // The answer, before the timing and stats lines, for a no-op
          // check of the same request to reuse.
          if let Some(fp) = check_fp {
-@@ -4446,10 +5373,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4446,10 +5374,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          return resp;
      }
  
@@ -13712,7 +14118,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      // Each fn's base line: cgen stores its line numbers relative to it
      // and the main unit adds each slot's base back, so a reused body's
      // C stays right when its source text moves. An instance's base is
-@@ -4471,7 +5422,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4471,7 +5423,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      let line_base_of = |_: &Front, i: usize| -> u32 { line_bases.get(i).copied().unwrap_or(0) };
      // Release C (driver/release_c.rs): content-addressed names, set as cgen's naming
      // context around every step that prints C.
@@ -13721,7 +14127,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      let rn = rnames.as_ref();
      // A release C build to the release driver streams its cc step (`cc::Stream`): each unit the
      // assembly makes compiles from the time its text exists. Not with --emit-c nor LLVM units.
-@@ -4495,10 +5446,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4495,10 +5447,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // FnOuts share their extern declarations.
      let layout_tag = cgen::layout_phase();
      cgen::clear_extern_pool();
@@ -13748,7 +14154,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              })
          })
      })
-@@ -4519,7 +5485,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4519,7 +5486,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Cached IR serves only the slot-moved re-emit, which runs only in a
      // program with no generics: a generic program caches none (on tsgo it
      // was 1.5 GB of a daemon session, made serially per generated body).
@@ -13757,7 +14163,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      // The stable id of each fn whose slot the new C prints (`FnOut::used`),
      // by slot: the pairs below are the next renumber's re-emit trigger.
      let mut wanted = vec![false; if keep_ir { front.slot_of.len() } else { 0 }];
-@@ -4552,10 +5518,22 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4552,10 +5519,22 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          caches.out[s] = out;
          caches.has_out[s] = true;
          dirty_slots.push(s);
@@ -13781,7 +14187,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      // LUST_CHECK_GENREUSE=1 (genreuse_oracle.rs): every concrete body a release C build keeps
      // is checked, lowered and generated again without reuse (nothing stored), and its C must
      // equal the kept C. Release C names are content-addressed; dev C names a vtable by a
-@@ -4602,7 +5580,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4602,7 +5581,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // a daemon keeps units smaller, about four per core, so a warm
      // edit recompiles little code.
      let covered = caches.groups.last().map_or(0, |g| g.end);
@@ -13793,7 +14199,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          let sizes: Vec<usize> = caches.out.iter().map(FnOut::code_len).collect();
          if caches.unit_bytes == 0 {
              let cores = crate::pool::threads().max(1);
-@@ -4681,6 +5662,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4681,6 +5663,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      }
      let glue_changed = shared_changed || regenerated || statics_changed;
      t.lap("codegen (par)");
@@ -13808,7 +14214,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      // Nothing reads the IR after codegen. A one-shot build leaks it at exit
      // (`leak_at_exit`), but on a large program it is the largest block
      // alive at the peak (ts-rust's bins: about 2.4 GB of 9.4 GB, through
-@@ -4718,7 +5707,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4718,7 +5708,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      const SHARD_RECORD: &str = "glue shard ";
      let fn_units: Vec<usize> = (0..groups.len()).map(|g| g + FIRST_FN_UNIT).collect();
      let dirty_fn_units: Vec<usize> = (0..groups.len()).filter(|&g| dirty_groups[g]).map(|g| g + FIRST_FN_UNIT).collect();
@@ -13822,7 +14228,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      // Instance slots take their template's line: cgen stores an
      // instance's panic lines relative to it (see `line_base_of`).
      let mut slot_lines = vec![0u32; n_slots];
-@@ -4751,7 +5745,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4751,7 +5746,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // rebuilds and the base
      // relinks over the existing unit objects. Unrelated units keep
      // their objects, in the session and in the disk unit cache.
@@ -13838,7 +14244,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      let cap_grown = n_slots > caches.table_cap;
      if fresh_base || cap_grown {
          caches.table_cap = n_slots * 2 + 64;
-@@ -4760,7 +5761,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4760,7 +5762,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          caches.base_units = groups.len();
      }
      let table_dirty = cap_grown || groups.len() != caches.base_units;
@@ -13849,7 +14255,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      let dir = caches.obj_dir.clone();
      let base_obj = |u: usize| dir.join(format!("u{u}.o"));
      let overlay_obj = |u: usize| dir.join(format!("o{u}.o"));
-@@ -4829,6 +5832,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4829,6 +5833,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Release C's fn units, cut beside the statics unit, the glue shard cut and B1's
      // fingerprints (below); `rgroups` after the assembly.
      let rg_cell: std::sync::OnceLock<Vec<(String, Vec<usize>)>> = std::sync::OnceLock::new();
@@ -13858,7 +14264,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      let cut_fn_units = |names: &cgen::names::Names| {
          let mut file = vec![String::new(); caches.out.len()];
          let mut line = vec![0u32; caches.out.len()];
-@@ -4839,12 +5844,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4839,12 +5845,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  *l = line_base_of(front, i);
              }
          }
@@ -13874,7 +14280,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          3 => cgen::table_unit(caches.table_cap, &fn_units),
          LOC_UNIT => cgen::loc_unit(&files, &slot_lines),
          g => {
-@@ -4853,7 +5858,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4853,7 +5859,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      };
      // Release C: whether fn bodies are LLVM IR (cgen/ll.rs), and B1's switches.
@@ -13889,7 +14295,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      // B1 (`cgen::record`): each C fn unit records the pieces it is made of and what it
      // read, and the next build sets the record against its program
      // (`Caches::unit_records`). A session that keeps its caches (a daemon, a front
-@@ -5007,7 +6018,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5007,7 +6019,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              let assemble = |u: usize, inl: &[Vec<usize>], c_refs: Option<&cgen::ll::CRefs>, copy_hot: Option<&cgen::CopyHot>| {
                  let t = Instant::now();
                  let (c, helpers) = cgen::in_layout_phase(asm_tag, || cgen::names::with(rn, || match u {
@@ -13898,7 +14304,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
                      1 => match super::release_c::statics_bytes() {
                          0 => (adapt(cgen::names::statics_unit(&program, &caches.glue), &Default::default()), String::new()),
                          target => {
-@@ -5023,7 +6034,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5023,7 +6035,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                              (adapt(index, &Default::default()), String::new())
                          }
                      },
@@ -13907,7 +14313,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
                      3 => {
                          let rg = rg_cell.get().expect("the fn units are cut before unit 3");
                          (super::release_c::table_unit(&rg.iter().filter(|(_, s)| s.contains(&(main_slot as usize))).map(|(r, _)| r.clone()).collect::<Vec<_>>()), String::new())
-@@ -5037,7 +6048,20 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5037,7 +6049,20 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                          if b1_record {
                              cgen::record::open();
                          }
@@ -13929,7 +14335,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
                          if b1_record {
                              let rec = cgen::record::close(&c);
                              b1_records.lock().unwrap_or_else(|e| e.into_inner()).push((g - FIRST_FN_UNIT, rec));
-@@ -5291,7 +6315,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5291,7 +6316,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                          if k < n_early {
                              Ok(assemble(first[k], &[], None, None))
                          } else {
@@ -13940,7 +14346,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
                          }
                      })
                      .into_iter()
-@@ -5329,7 +6355,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5329,7 +6356,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  b1_skipped.extend(shard_made.iter().map(|&(_, skipped)| skipped));
                  b1_ms[3] = t_clean.elapsed().as_secs_f64() * 1e3 - b1_ms[2];
                  asm_ms[2] = t_asm.elapsed().as_secs_f64() * 1e3;
@@ -13949,7 +14355,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
                      // The C units, glue shards and statics parts are made this build; each fn's C was read when
                      // its FnOut was made (`FnOut::ll_c_refs`; a C body's `text` is read here).
                      let statics_now = statics_out.lock().unwrap_or_else(|e| e.into_inner());
-@@ -5617,7 +6643,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5617,7 +6644,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      };
      let rgroups = rg_cell.into_inner();
      // The LLVM backend (cgen/ll.rs) wrote `.ll` companions: only cc.rs builds them.
@@ -13958,7 +14364,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      // The units the link takes after 1..4: release C has its own fn units, glue shards and
      // statics parts.
      let link_fn_units: Vec<usize> = match &rgroups {
-@@ -5656,7 +6682,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5656,7 +6683,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              return Response { code: 0, ..Default::default() };
          }
      }
@@ -13967,7 +14373,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          return Response {
              stderr: "error: LUST_RELEASE_BACKEND=llvm builds through the release driver (`lust build --release --target <triple>`) or with --emit-c\n".into(),
              code: 2,
-@@ -5671,7 +6697,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5671,7 +6698,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // frozen, so a clean unit's C is the same as last time and its object
      // comes from the cache. Overlays do not exist here: every build emits
      // the base form of each unit.
@@ -13976,7 +14382,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          // The release driver returns before the visits line at the end: its log line is here
          // (front-check's path coverage).
          front.last_visits.clear();
-@@ -5688,7 +6714,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5688,7 +6715,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
              }
          }
@@ -13988,7 +14394,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              // Release C (`LUST_RELEASE_C=1`) already holds the content-addressed units.
              let mut all: Vec<(String, String)> = if rgroups.is_some() {
                  // An LLVM companion keeps its `.ll` name (cc.rs pairs it with its C unit). The
-@@ -5749,8 +6778,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5749,8 +6779,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          {
              let _ = writeln!(resp.stderr, "b1: {l}");
          }
@@ -14002,7 +14408,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              // A build that leaks at exit leaks the unit texts too (they moved out of `units`).
              if leak_at_exit {
                  std::mem::forget(all);
-@@ -5807,6 +6840,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5807,6 +6841,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // this check keeps that a pin, not a hope.
      if let Some(run_args) = &req.run_args
          && !caches.persistent
@@ -14010,7 +14416,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          && fresh_base
          && groups.len() == 1
          && !req.debug
-@@ -5837,7 +6871,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5837,7 +6872,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      }
      // Disk unit objects key on each unit's full C text (see cache.rs):
@@ -14019,7 +14425,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      // compiler, so a hit can never serve an object whose C differs. The
      // C is already built here for every unit in `todo`, so the key costs
      // one hash per unit.
-@@ -5847,7 +6881,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5847,7 +6882,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
      let keys: Vec<Option<String>> = match &disk_cache {
@@ -14028,7 +14434,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          None => vec![None; units.len()],
      };
      // The units move into the miss list, and their C is freed before the
-@@ -5866,7 +6900,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5866,7 +6901,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              miss_keys.push(key);
          }
      }
@@ -14037,7 +14443,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          caches.objects = None;
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
-@@ -5883,10 +6917,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5883,10 +6918,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      caches.objects = Some(req.debug);
      t.lap("tcc compile");
      let all_base: Vec<PathBuf> = [1, 2, 3, LOC_UNIT].into_iter().chain(link_fn_units.iter().copied()).map(base_obj).collect();
@@ -14058,7 +14464,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      } else {
          // The base library lives in a persistent dir under a content name
          // (see `resolve_base_dir`): the executable loads it by absolute
-@@ -5901,18 +6943,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5901,18 +6944,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
          let base = if rebuild_base {
              caches.base_gen += 1;
@@ -14099,7 +14505,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
                      install_base(&tmp, &base_dir.join(&soname))?;
                      if !caches.base_files.contains(&soname) {
                          caches.base_files.push_back(soname);
-@@ -5922,24 +6977,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5922,24 +6978,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              if built.is_err() {
                  let _ = std::fs::remove_file(&tmp);
              }
@@ -14131,7 +14537,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
              built
          } else {
              Ok(())
-@@ -5958,8 +7014,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5958,8 +7015,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // a small grace count while no known output file still references them. A binary the user
      // kept keeps its base; one that was overwritten or deleted does not. A running program
      // keeps its mapped copy after unlink.
@@ -14142,7 +14548,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          if let Some(base_dir) = caches.base_dir.clone() {
              record_base_user(&base_dir, &soname, &req.out);
          }
-@@ -6034,7 +7090,7 @@ mod tests {
+@@ -6034,7 +7091,7 @@ mod tests {
      /// is installed, and a workspace file relative to the workspace root.
      #[test]
      fn location_paths_do_not_hold_the_install_path() {
@@ -14151,7 +14557,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
          let at = |lust: &str, p: &str| location_path(&format!("{lust}{p}"), &Path::new(lust).join("library"), Some(Path::new("/ws")), &client);
          for lust in ["/opt/lust", "/home/u/tools/lust-0.2"] {
              assert_eq!(at(lust, "/library/deps/bumpalo/src/lib.rs"), "library/deps/bumpalo/src/lib.rs");
-@@ -6058,6 +7114,66 @@ mod tests {
+@@ -6058,6 +7115,66 @@ mod tests {
          panic!("{}: still busy", bin.display())
      }
  
@@ -14218,7 +14624,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..51609ddabab03022785aee2891128ed4
      /// The base sweep never deletes a live owner's base (it may be a live
      /// session's current base, found by fuzz seed 7 multi when a guard
      /// session's first-build sweep deleted the warm session's base), but
-@@ -6417,10 +7533,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
+@@ -6417,10 +7534,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
              max_errors: 20,
              run_args: None,
              harness: false, cc: false,
@@ -14939,10 +15345,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..8e8b82887f98f91af2e5d696eff62b10
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..93f868ff90d08c908e19f788949691f5febd8599
+index 0000000000000000000000000000000000000000..892ca9af15b6e4a5855ab59a57e73ae5ccdc040e
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,137 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -14971,7 +15377,17 @@ index 0000000000000000000000000000000000000000..93f868ff90d08c908e19f788949691f5
 +    pub stable: def::StableCrateHash,
 +    pub index: def::CrateId,
 +    pub functions: Vec<ScalarFunction>,
++    pub records: Vec<RecordDefinition>,
 +    pub projection: Option<ProjectionDefinition>,
++}
++
++/// A nominal type with default representation. Order, names and exact
++/// scalar identities all participate in the retained declaration generation.
++#[derive(PartialEq, Eq)]
++pub struct RecordDefinition {
++    pub name: String,
++    pub hash: def::DefPathHash,
++    pub fields: Vec<(String, ScalarType)>,
 +}
 +
 +/// A validated nongeneric receiver and an associated lifetime mapped to a
@@ -15522,7 +15938,7 @@ index 0000000000000000000000000000000000000000..a74b7756089c143d4b6f65bf6a27589f
 +    if negative { less != reversed } else { inclusive }
 +}
 diff --git a/src/driver/patch.rs b/src/driver/patch.rs
-index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61de63caa6 100644
+index a42971cf10bbbdd13511f51c07aef68556044221..cbd0d91baf91629b2711122da019455dfcde83df 100644
 --- a/src/driver/patch.rs
 +++ b/src/driver/patch.rs
 @@ -447,6 +447,13 @@ pub(super) struct Patched {
@@ -15558,7 +15974,16 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
      if out.is_err() {
          front.patch = None;
      } else {
-@@ -984,7 +992,7 @@ fn find_body_edit(front: &Front, text: &str, edit: Edit) -> Result<NewBody, &'st
+@@ -980,11 +988,16 @@ fn find_body_edit(front: &Front, text: &str, edit: Edit) -> Result<NewBody, &'st
+     // scopes' `allow`s: for a top-level fn, its attributes after its
+     // item's own. A method's own attributes are not kept apart, so a
+     // method with attributes and a nested fn resolves in full.
++    // An async fn has a synthetic return type and wrapper block. Reparse
++    // the complete item so both are rebuilt together on edits.
++    if def.qual.is_async {
++        return Err("async fn body");
++    }
+     let seed: &[crate::ast::Attr] = match sub {
          None => def.attrs.get(ast.items[item].attrs.len()..).unwrap_or(&[]),
          Some(_) => &[],
      };
@@ -15567,7 +15992,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
      if sub.is_some() && !def.attrs.is_empty() && (nested_fn(&old_body.tokens) || nested_fn(&new_body.tokens)) {
          return Err("body items");
      }
-@@ -1104,13 +1112,13 @@ fn find_derive_edit(front: &Front, text: &str, edit: Edit) -> Result<NewDerive,
+@@ -1104,13 +1117,13 @@ fn find_derive_edit(front: &Front, text: &str, edit: Edit) -> Result<NewDerive,
              out.push(t.get(tok.span.lo as usize..tok.span.hi as usize)?.to_owned());
              let opens = i >= 2
                  && toks[i - 2].tok == Tok::LBracket
@@ -15583,7 +16008,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
                          return None;
                      }
                      i += 1;
-@@ -1273,7 +1281,7 @@ fn find_item_edit(front: &Front, text: &str, edit: Edit) -> Result<NewItem, Opti
+@@ -1273,7 +1286,7 @@ fn find_item_edit(front: &Front, text: &str, edit: Edit) -> Result<NewItem, Opti
      let edge = crate::diag::Span { file, lo, hi: lo, ctxt: CtxtId::ROOT };
      let placeholder = front.interner.intern("__LustItemPatch");
      if sub.is_some() {
@@ -15592,7 +16017,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
              toks.push(lexer::Token { tok, span: edge });
          }
      }
-@@ -1626,7 +1634,7 @@ fn find_inactive_edit(front: &Front, text: &str, edit: Edit) -> Result<(), Optio
+@@ -1626,7 +1639,7 @@ fn find_inactive_edit(front: &Front, text: &str, edit: Edit) -> Result<(), Optio
                  | Tok::Static
                  | Tok::Const
                  | Tok::Type
@@ -15601,7 +16026,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
      };
      // A construct those passes read starts with one of those tokens: one
      // that starts just before the window (`#` + `[cfg_attr(..)]`, `cfg` +
-@@ -1642,7 +1650,7 @@ fn find_inactive_edit(front: &Front, text: &str, edit: Edit) -> Result<(), Optio
+@@ -1642,7 +1655,7 @@ fn find_inactive_edit(front: &Front, text: &str, edit: Edit) -> Result<(), Optio
      let before = |i: usize, k: usize| i.checked_sub(k).map(|j| ot[j].tok);
      if chain.iter().any(|&i| {
          matches!(before(i, 1), Some(Tok::Pound))
@@ -15610,7 +16035,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
      }) {
          return Err(Some("inactive macro"));
      }
-@@ -1693,7 +1701,7 @@ fn outside_fn_reason(ast: &Ast, file: FileId, a: usize, b: usize) -> &'static st
+@@ -1693,7 +1706,7 @@ fn outside_fn_reason(ast: &Ast, file: FileId, a: usize, b: usize) -> &'static st
  fn plain_body(lexed: &lexer::Lexed, interner: &crate::intern::Interner) -> bool {
      lexed.tokens.iter().all(|t| match t.tok {
          Tok::Dyn => false,
@@ -15619,7 +16044,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
          _ => true,
      })
  }
-@@ -1726,11 +1734,13 @@ fn expand_pure(
+@@ -1726,11 +1739,13 @@ fn expand_pure(
          // an include) records a non-`Dropped` dep and the patch gives up.
          cargo_env: Vec::new(),
          src: text,
@@ -15633,7 +16058,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
          client: &front.client,
      };
      // Unknown cfg names reject before expansion, as in the resolver.
-@@ -1919,15 +1929,15 @@ fn body_tokens_ok(lexed: &lexer::Lexed, lo: usize, hi: usize, interner: &crate::
+@@ -1919,15 +1934,15 @@ fn body_tokens_ok(lexed: &lexer::Lexed, lo: usize, hi: usize, interner: &crate::
              // Attributes go through the expander (cfg stripping).
              Tok::Pound | Tok::DocStr(_) => pure = true,
              Tok::Dollar => return Err("body attr"),
@@ -15654,7 +16079,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
                  _ => {}
              },
              _ => {}
-@@ -1952,7 +1962,7 @@ const PURE_MACROS: &[&str] =
+@@ -1952,7 +1967,7 @@ const PURE_MACROS: &[&str] =
  
  /// Applies the proven edits to the front state and runs the slot update.
  /// `ctxts` gets each edit's fresh expansion contexts, in edit order.
@@ -15663,7 +16088,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
      let mut base = front.patch.take().ok_or("no base")?;
      let (mut spans, files) = (0usize, edits.len());
      let nodes_before = super::compile::ast_nodes(&front.ast);
-@@ -2333,6 +2343,16 @@ fn apply(front: &mut Front, caches: &mut Caches, mut edits: Vec<BodyEdit>, reads
+@@ -2333,6 +2348,16 @@ fn apply(front: &mut Front, caches: &mut Caches, mut edits: Vec<BodyEdit>, reads
      // signatures mode (`Patched::item_scans`).
      let item_level = !item_fns.is_empty() || derive_edit;
      let changed = if item_level { Vec::new() } else { slot_update(front, caches, &base.body_hashes, &edited, &base.live_slots) };
@@ -15680,7 +16105,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
      let item_scans = item_level.then(|| front.chunks[0].scan.items.clone());
      let edits_len = edits.iter().filter(|e| e.body.is_some() || e.item.is_some() || e.derive.is_some()).count();
      let out = Patched {
-@@ -2360,7 +2380,7 @@ fn apply(front: &mut Front, caches: &mut Caches, mut edits: Vec<BodyEdit>, reads
+@@ -2360,7 +2385,7 @@ fn apply(front: &mut Front, caches: &mut Caches, mut edits: Vec<BodyEdit>, reads
          reads,
      };
      front.patch = Some(base);
@@ -15689,7 +16114,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
  }
  
  /// Rescans the edited fn's item after its new body landed: the item
-@@ -3101,6 +3121,7 @@ pub fn run() -> i64 {
+@@ -3101,6 +3126,7 @@ pub fn run() -> i64 {
              max_errors: 0,
              run_args: None,
              harness: false, cc: false,
@@ -15697,7 +16122,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
              client: Default::default(),
          };
          let resp = compile(&req, session);
-@@ -3396,6 +3417,119 @@ pub fn run() -> i64 {
+@@ -3396,6 +3422,119 @@ pub fn run() -> i64 {
          warm.front.last_visits.clone()
      }
  
@@ -15819,15 +16244,15 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
      /// as collect does (before mono, so no concrete vtable is asked for).
 diff --git a/src/driver/purity.rs b/src/driver/purity.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..484cd06521276285db6cc995681c7262b3eeb875
+index 0000000000000000000000000000000000000000..c8df41b3594a78060442c5575297916f3d086a49
 --- /dev/null
 +++ b/src/driver/purity.rs
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,560 @@
 +//! An opt-in proof over the checked, borrow-checked IR. The only effects
 +//! admitted by this contract are local scalar operations and calls whose
 +//! callees have the same contract. Every normal path must terminate.
-+//! Acyclicity is a sufficient termination argument. Loops need a different
-+//! witness, even if their concrete execution would terminate.
++//! Rank the normal graph after certifying guarded countdowns. The call
++//! graph must still be acyclic.
 +use crate::{
 +    ast::{BinOp, UnOp},
 +    check::collect::Program,
@@ -16066,6 +16491,169 @@ index 0000000000000000000000000000000000000000..484cd06521276285db6cc995681c7262
 +    false
 +}
 +
++// A Keep preserves the counter, but may replace any temporary. A Sub
++// writes counter - 1 to its destination. A Copy writes a local to the
++// counter. Other counter writes and kills are rejected during extraction.
++// proof: countdown start
++enum Change {
++    Keep,
++    Sub(u32),
++    Copy(u32),
++}
++
++fn descends(changes: &[Change], counter: u32) -> bool
++// proof: descends
++{
++    let mut first = 0;
++    while first < changes.len()
++    // proof: prefix
++    {
++        if !matches!(changes[first], Change::Keep) {
++            break;
++        }
++        first += 1;
++    }
++    if first == changes.len() {
++        return false;
++    }
++    let destination = match changes[first] {
++        Change::Sub(dst) => dst,
++        _ => return false,
++    };
++    let mut i = first + 1;
++    if destination != counter {
++        if i == changes.len() {
++            return false;
++        }
++        match changes[i] {
++            Change::Copy(src) if src == destination => {}
++            _ => return false,
++        }
++        i += 1;
++    }
++    while i < changes.len()
++    // proof: suffix
++    {
++        if !matches!(changes[i], Change::Keep) {
++            return false;
++        }
++        i += 1;
++    }
++    // proof: witness
++    true
++}
++// proof: countdown end
++
++// Only use a direct comparison in the header. Neither a stale boolean
++// from another block nor a counter replaced after the test can guard a
++// subtraction. The result names the nonzero successor by edge index.
++fn countdown_guard(body: &Body<'_>, header: &crate::ir::BlockData) -> Option<(u32, usize)> {
++    let Terminator::If(test, ..) = &header.term else { return None };
++    let test = scalar(test)?;
++    for stmt in header.stmts.iter().rev() {
++        match &stmt.kind {
++            StmtKind::StorageDead(id) | StmtKind::Drop(id) if *id == test => return None,
++            StmtKind::Assign(place, value) if place.local == test => {
++                let Rvalue::Bin(op, a, b) = value else { return None };
++                let (counter, reversed) = match (a, b) {
++                    (o, Operand::Const(Const::Int(0, _))) => (scalar(o)?, false),
++                    (Operand::Const(Const::Int(0, _)), o) => (scalar(o)?, true),
++                    _ => return None,
++                };
++                let decl = body.locals.get(counter as usize)?;
++                if !matches!(body.tys.kind(decl.ty), TyKind::Int(ty) if !ty.signed()) {
++                    return None;
++                }
++                if header.stmts.iter().any(|s| match &s.kind {
++                    StmtKind::Assign(p, _) => p.local == counter,
++                    StmtKind::StorageDead(id) | StmtKind::Drop(id) => *id == counter,
++                    _ => false,
++                }) {
++                    return None;
++                }
++                let edge = match op {
++                    BinOp::Ne => 0,
++                    BinOp::Eq => 1,
++                    BinOp::Gt if !reversed => 0,
++                    BinOp::Lt if reversed => 0,
++                    _ => return None,
++                };
++                return Some((counter, edge));
++            }
++            _ => {}
++        }
++    }
++    None
++}
++
++fn unit_sub(x: &Operand, y: &Operand, counter: u32) -> bool {
++    scalar(x) == Some(counter) && matches!(y, Operand::Const(Const::Int(1, _)))
++}
++
++// Extract a single-entry path back to the same test. Every step has a
++// unique predecessor (no bypass of the guard) and one normal successor
++// (no branch around the decrement). Account for every checked subtraction,
++// even those targeting temporaries or unrelated locals.
++fn countdown(
++    body: &Body<'_>, graph: &[Vec<usize>], incoming: &[usize], head: usize, mut i: usize, counter: u32,
++) -> Option<Vec<usize>> {
++    let mut path = Vec::new();
++    let mut changes = Vec::new();
++    while i != head {
++        if i == 0 || incoming[i] != 1 || graph[i].len() != 1 || path.len() >= graph.len() {
++            return None;
++        }
++        path.push(i);
++        let block = &body.blocks[i];
++        for stmt in &block.stmts {
++            changes.push(match &stmt.kind {
++                StmtKind::Assign(p, Rvalue::Bin(BinOp::Sub, x, y)) => {
++                    if !unit_sub(x, y, counter) { return None; }
++                    Change::Sub(p.local)
++                }
++                StmtKind::Assign(p, Rvalue::Use(o)) if p.local == counter => Change::Copy(scalar(o)?),
++                StmtKind::Assign(p, _) if p.local == counter => return None,
++                StmtKind::StorageDead(id) | StmtKind::Drop(id) if *id == counter => return None,
++                _ => Change::Keep,
++            });
++        }
++        if let Terminator::Call { target, args, dest, .. } = &block.term {
++            changes.push(match (target, args.as_slice()) {
++                (CallTarget::Builtin(crate::check::Builtin::WrappingSub), [x, y])
++                    if unit_sub(x, y, counter) => Change::Sub(dest.local),
++                _ if dest.local == counter => return None,
++                _ => Change::Keep,
++            });
++        }
++        i = graph[i][0];
++    }
++    descends(&changes, counter).then_some(path)
++}
++
++// A certified nonzero edge returns to the header with a strictly smaller
++// unsigned counter, so only finitely many consecutive traversals are
++// possible. Contract those traversals for ranking only. Assertions, calls
++// and divisor checks still see the original graph, including all loop edges.
++fn terminates(body: &Body<'_>, graph: &[Vec<usize>], mut subtractions: BTreeSet<usize>) -> bool {
++    if ranked(graph) { return subtractions.is_empty(); }
++    let mut incoming = vec![0usize; graph.len()];
++    for &i in graph.iter().flatten() {
++        incoming[i] += 1;
++    }
++    let mut residual = graph.to_vec();
++    for (head, edges) in graph.iter().enumerate() {
++        if edges.len() != 2 { continue; }
++        let Some((counter, edge)) = countdown_guard(body, &body.blocks[head]) else { continue };
++        if let Some(path) = countdown(body, graph, &incoming, head, edges[edge], counter) {
++            residual[head].remove(edge);
++            for i in path {
++                subtractions.remove(&i);
++            }
++        }
++    }
++    subtractions.is_empty() && ranked(&residual)
++}
++
 +fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> {
 +    if body.locals.iter().any(|l| !matches!(body.tys.kind(l.ty), TyKind::Unit | TyKind::Bool | TyKind::Char | TyKind::Int(_))) {
 +        return Err("a local requires a non-scalar ownership or drop proof");
@@ -16074,6 +16662,7 @@ index 0000000000000000000000000000000000000000..484cd06521276285db6cc995681c7262
 +    let mut edges = vec![Vec::new(); body.blocks.len()];
 +    let mut calls = BTreeSet::new();
 +    let mut failures = Vec::new();
++    let mut subtractions = BTreeSet::new();
 +    let mut divisors = BTreeMap::<u32, Vec<usize>>::new();
 +    // Start at the actual entry. Lowering also emits disconnected
 +    // cleanup blocks ending in Unreachable, even after scalar operations.
@@ -16103,6 +16692,13 @@ index 0000000000000000000000000000000000000000..484cd06521276285db6cc995681c7262
 +                        let id = scalar(y).ok_or("divisor has no scalar proof")?;
 +                        divisors.entry(id).or_default().push(i);
 +                    }
++                }
++                StmtKind::Assign(place, Rvalue::Bin(BinOp::Sub, x, y))
++                    if local(place) && operand(x) && operand(y) =>
++                {
++                    // Pending until every subtraction in this block is
++                    // covered by a single-entry countdown witness.
++                    subtractions.insert(i);
 +                }
 +                // All locals above are primitive and have no destructors.
 +                StmtKind::Drop(_) | StmtKind::StorageDead(_) | StmtKind::FakeRead(_) => {}
@@ -16138,7 +16734,7 @@ index 0000000000000000000000000000000000000000..484cd06521276285db6cc995681c7262
 +        }
 +        pending.extend(next.iter().copied());
 +    }
-+    if !ranked(&edges) { return Err("control flow requires a termination proof"); }
++    if !terminates(body, &edges, subtractions) { return Err("control flow requires a termination proof and checked subtraction must be guarded"); }
 +    if !excludes_panics(body, &edges, &failures) {
 +        return Err("an assertion or panic is reachable or lacks a proof");
 +    }
@@ -16189,6 +16785,21 @@ index 0000000000000000000000000000000000000000..484cd06521276285db6cc995681c7262
 +
 +#[cfg(test)]
 +mod tests {
++    #[test]
++    fn countdown_requires_exactly_one_guarded_update() {
++        use super::{descends, Change::*};
++        assert!(descends(&[Keep, Sub(1), Keep], 1));
++        assert!(descends(&[Sub(2), Copy(2)], 1));
++        assert!(!descends(&[], 1));
++        assert!(!descends(&[Keep], 1));
++        assert!(!descends(&[Sub(2)], 1));
++        assert!(!descends(&[Sub(2), Copy(3)], 1));
++        assert!(!descends(&[Sub(2), Keep, Copy(2)], 1));
++        assert!(!descends(&[Sub(1), Copy(2)], 1));
++        assert!(!descends(&[Sub(1), Sub(1)], 1));
++        assert!(!descends(&[Copy(2), Sub(1)], 1));
++    }
++
 +    #[test]
 +    fn ranking_requires_a_well_formed_dag() {
 +        assert!(super::ranked(&[vec![1, 2], vec![2], vec![]]));
@@ -16407,10 +17018,22 @@ index 8eabf97640455036f5f7c895cd034b98f4c5b9d3..2429eaf91dc0b30954c8bf10e2cf203f
      /// threads, so the image holds no handle of a thread that ends with
      /// this process.
 diff --git a/src/expand/assert_msg.rs b/src/expand/assert_msg.rs
-index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa68c55d14 100644
+index b375f1074e9c6af71d7f579fe355c581e93f4c9c..806f13a733a770566abace3536fd24ff8287e5f6 100644
 --- a/src/expand/assert_msg.rs
 +++ b/src/expand/assert_msg.rs
-@@ -69,9 +69,6 @@ pub fn cond_text(flat: Vec<(String, Tok, Span)>) -> Option<String> {
+@@ -11,9 +11,8 @@
+ // `a.b`, `#[`, `m!`.
+ //
+ // `cond_text` gives None for a form this printer does not model, and for
+-// a text rustc breaks over several lines (more than 78 bytes; lust has
+-// no line breaker): the caller rejects those with L0809, so lust never
+-// prints a text that differs from rustc's.
++// line breaks outside the supported call layout. The caller rejects
++// those with L0809 to avoid inventing panic text.
+ use super::*;
+ use crate::diag::CtxtId;
+ use crate::lexer::Tok;
+@@ -69,9 +68,6 @@ pub fn cond_text(flat: Vec<(String, Tok, Span)>) -> Option<String> {
          .map(|(i, (text, tok, span))| {
              // A gap before the next token is whitespace or a comment.
              let alone = spans.get(i + 1).is_none_or(|n| n.lo > span.hi || n.file != span.file);
@@ -16420,7 +17043,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
              T { text, k: kind_of(tok), span, alone: Some(alone), subst: false }
          })
          .collect();
-@@ -127,7 +124,7 @@ fn flatten(st: &Expander, trees: &[Tt], group: Option<CtxtId>, out: &mut Vec<T>)
+@@ -127,7 +123,7 @@ fn flatten(st: &Expander, trees: &[Tt], group: Option<CtxtId>, out: &mut Vec<T>)
                  // A token this file wrote keeps its source spacing; one a
                  // macro body wrote is `Alone` (rustc's transcriber).
                  let alone = if t.span.ctxt == CtxtId::ROOT { src_alone(&st.cur_src, t.span.hi) } else { true };
@@ -16429,7 +17052,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                  // `>>` and `>>=` are one tree here; the parser sees `>` first.
                  let second = match t.tok {
                      Tok::Shr => Some((">", Tok::Gt)),
-@@ -178,7 +175,7 @@ fn ident_like(t: Tok) -> bool {
+@@ -178,7 +174,7 @@ fn ident_like(t: Tok) -> bool {
      use Tok::*;
      matches!(
          t,
@@ -16438,7 +17061,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
              | Reserved(_)
              | As
              | Break
-@@ -233,7 +230,7 @@ fn is_punct(t: Tok) -> bool {
+@@ -233,14 +229,23 @@ fn is_punct(t: Tok) -> bool {
                  | Tok::ByteStr(_)
                  | Tok::ByteChar(_)
                  | Tok::Char(..)
@@ -16447,7 +17070,40 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
          )
  }
  
-@@ -408,7 +405,11 @@ impl P {
+ fn print(toks: Vec<T>) -> Option<String> {
+     let mut p = P { t: toks, i: 0 };
+     let e = p.expr(R::default())?;
+-    (p.i == p.t.len() && e.s.len() <= MARGIN).then_some(e.s)
++    if p.i != p.t.len() { return None; }
++    if e.s.len() <= MARGIN { return Some(e.s); }
++    // Pinned rustc_ast_pretty (5b7b37aef), pprust/state/expr.rs:
++    // argument lists use inconsistent breaks. For a single overflowing
++    // last argument keep earlier arguments together and indent by one
++    // INDENT_UNIT per enclosing call. Use parsed argument boundaries,
++    // never search the rendered text for commas (literals, nested calls).
++    let (at, indent) = e.call_break?;
++    if at > MARGIN || e.s.len() - at - 1 + indent > MARGIN || e.s.contains('\n') { return None; }
++    Some(format!("{}\n{}{}", &e.s[..at], " ".repeat(indent), &e.s[at + 1..]))
+ }
+ 
+ /// rustc's `ExprPrecedence`, lowest first.
+@@ -310,11 +315,14 @@ struct Ex {
+     /// A `$x:expr` fragment: its parentheses depend on pprust's precedence
+     /// fixups, which this printer follows only for plain operands.
+     frag: bool,
++    // Byte offset of the space after the last argument separator and
++    // the indentation of that call in a postfix chain.
++    call_break: Option<(usize, usize)>,
+ }
+ 
+ impl Ex {
+     fn new(s: String, prec: Prec, kind: EK) -> Ex {
+-        Ex { s, prec, kind, frag: false }
++        Ex { s, prec, kind, frag: false, call_break: None }
+     }
+     fn block_like(&self) -> bool {
+         matches!(self.kind, EK::Block | EK::BlockLike)
+@@ -408,7 +416,11 @@ impl P {
      /// The current token's text, consumed.
      fn bump(&mut self) -> String {
          self.i += 1;
@@ -16460,7 +17116,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
      }
      /// True when the token at `i` touches the one after it (`>` `>`).
      fn joint(&self, i: usize) -> bool {
-@@ -558,14 +559,14 @@ impl P {
+@@ -558,14 +570,14 @@ impl P {
              Some(K::FragOpen(k)) => matches!(k, FragKind::Expr | FragKind::Expr2021 | FragKind::Literal | FragKind::Block | FragKind::Path),
              Some(K::Tok(t)) => matches!(
                  t,
@@ -16477,7 +17133,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                      | True
                      | False
                      | SelfLower
-@@ -642,7 +643,7 @@ impl P {
+@@ -642,7 +654,7 @@ impl P {
      /// `&` of a `&&` token.
      fn addr_of(&mut self, r: R, outer: &str) -> Option<Ex> {
          self.i += 1;
@@ -16486,8 +17142,11 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
              && self.t[self.i].text == "raw"
              && matches!(self.tok_at(self.i + 1), Some(Tok::Const | Tok::Mut));
          let m = if raw {
-@@ -674,7 +675,7 @@ impl P {
+@@ -672,9 +684,10 @@ impl P {
+                 self.i += 1;
+                 let p = e.prec < Prec::Unambiguous;
                  let dot = if !p && e.kind == EK::DotLit { " ." } else { "." };
++                let inner_break = e.call_break.filter(|_| !p);
                  let base = wrap(e, p)?;
                  match self.tok()? {
 -                    Tok::Ident(_) | Tok::Reserved(_) => {
@@ -16495,7 +17154,47 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                          if matches!(self.tok(), Some(Tok::Reserved(_))) {
                              return None;
                          }
-@@ -786,7 +787,7 @@ impl P {
+@@ -686,8 +699,13 @@ impl P {
+                             String::new()
+                         };
+                         if self.open(Delim::Paren) {
+-                            let args = self.call_args()?;
++                            let (args, last) = self.call_args()?;
+                             e = Ex::new(format!("{base}{dot}{name}{generics}({args})"), Prec::Unambiguous, EK::Other);
++                            e.call_break = if args.is_empty() {
++                                inner_break.map(|(at, indent)| (at, indent + 4))
++                            } else {
++                                last.map(|len| (e.s.len() - len - 2, 4))
++                            };
+                         } else if generics.is_empty() {
+                             e = Ex::new(format!("{base}{dot}{name}"), Prec::Unambiguous, EK::Field);
+                         } else {
+@@ -703,8 +721,9 @@ impl P {
+             } else if self.open(Delim::Paren) && !(r.stmt && e.block_like()) {
+                 let p = e.kind == EK::Field || e.prec < Prec::Unambiguous || e.block_like();
+                 let f = wrap(e, p)?;
+-                let args = self.call_args()?;
++                let (args, last) = self.call_args()?;
+                 e = Ex::new(format!("{f}({args})"), Prec::Unambiguous, EK::Other);
++                e.call_break = last.map(|len| (e.s.len() - len - 2, 4));
+             } else if self.open(Delim::Bracket) && !(r.stmt && e.block_like()) {
+                 let p = e.prec < Prec::Unambiguous || e.block_like();
+                 let b = wrap(e, p)?;
+@@ -719,10 +738,11 @@ impl P {
+     }
+ 
+     /// `(a, b)` of a call: the text inside the parentheses.
+-    fn call_args(&mut self) -> Option<String> {
++    fn call_args(&mut self) -> Option<(String, Option<usize>)> {
+         self.i += 1;
+         let (args, _) = self.list(Delim::Paren, |p| p.expr(R::default()).map(|e| e.s))?;
+-        Some(args.join(", "))
++        let last = if args.len() > 1 { args.last().map(String::len) } else { None };
++        Some((args.join(", "), last))
+     }
+ 
+     fn primary(&mut self, r: R) -> Option<Ex> {
+@@ -786,7 +806,7 @@ impl P {
                      self.i += 1;
                      Some(Ex::new(format!("unsafe {}", self.block()?), Prec::Unambiguous, EK::BlockLike))
                  }
@@ -16504,7 +17203,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                      let label = self.bump();
                      self.i += 1;
                      let e = match self.peek()? {
-@@ -833,13 +834,13 @@ impl P {
+@@ -833,13 +853,13 @@ impl P {
                  Break => {
                      self.i += 1;
                      let mut s = "break".to_string();
@@ -16520,7 +17219,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                              return None;
                          }
                          let v = self.expr(R { stmt: false, ..r })?;
-@@ -852,7 +853,7 @@ impl P {
+@@ -852,7 +872,7 @@ impl P {
                  Continue => {
                      self.i += 1;
                      let mut s = "continue".to_string();
@@ -16529,7 +17228,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                          s.push(' ');
                          s.push_str(&self.bump());
                      }
-@@ -878,7 +879,7 @@ impl P {
+@@ -878,7 +898,7 @@ impl P {
                      self.i += 1;
                      Some(Ex::new("_".into(), Prec::Unambiguous, EK::Other))
                  }
@@ -16538,7 +17237,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                  _ => None,
              },
          }
-@@ -909,7 +910,7 @@ impl P {
+@@ -909,7 +929,7 @@ impl P {
                  break;
              }
              let name = match self.tok()? {
@@ -16547,7 +17246,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                  _ => return None,
              };
              if self.eat(Tok::Colon) {
-@@ -1038,7 +1039,7 @@ impl P {
+@@ -1038,7 +1058,7 @@ impl P {
          }
          // A macro call statement: `m! { .. }` and `m!(..);` stay statements.
          let start = self.i;
@@ -16556,7 +17255,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
              let (path, generics) = self.path(true)?;
              if !generics && self.is(Bang) && matches!(self.kind(self.i + 1), Some(K::Open(_))) {
                  let brace = self.kind(self.i + 1) == Some(K::Open(Delim::Brace));
-@@ -1107,7 +1108,7 @@ impl P {
+@@ -1107,7 +1127,7 @@ impl P {
      /// `X<T>` / `Fn(A) -> B` (types).
      fn segment(&mut self, colons: bool, s: &mut String) -> Option<bool> {
          match self.tok()? {
@@ -16565,7 +17264,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
              _ => return None,
          }
          if s.ends_with("$crate") {
-@@ -1154,13 +1155,13 @@ impl P {
+@@ -1154,13 +1174,13 @@ impl P {
          let mut args = Vec::new();
          while !self.is(Tok::Gt) {
              let arg = match self.tok() {
@@ -16582,7 +17281,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                  Some(Tok::Int(..) | Tok::Minus | Tok::True | Tok::False | Tok::Char(..) | Tok::Str(..)) => self.unary(R::default())?.s,
                  _ if self.open(Delim::Brace) => self.block()?,
                  _ => self.ty()?,
-@@ -1207,7 +1208,7 @@ impl P {
+@@ -1207,7 +1227,7 @@ impl P {
              K::Tok(Amp | AndAnd) => {
                  let outer = if self.is(AndAnd) { "&" } else { "" };
                  self.i += 1;
@@ -16591,7 +17290,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                  let m = if self.eat(Mut) { "mut " } else { "" };
                  Some(format!("{outer}&{lt}{m}{}", self.ty()?))
              }
-@@ -1236,7 +1237,7 @@ impl P {
+@@ -1236,7 +1256,7 @@ impl P {
                  }
                  self.i += 1;
                  let (params, _) = self.list(Delim::Paren, |p| {
@@ -16600,7 +17299,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                      if named {
                          let name = p.bump();
                          p.i += 1;
-@@ -1256,7 +1257,7 @@ impl P {
+@@ -1256,7 +1276,7 @@ impl P {
                  self.i += 1;
                  Some(format!("impl {}", self.bounds()?))
              }
@@ -16609,7 +17308,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                  let (p, generics) = self.path(false)?;
                  if self.is(Bang) && !generics && matches!(self.kind(self.i + 1), Some(K::Open(_))) {
                      self.i += 1;
-@@ -1273,7 +1274,7 @@ impl P {
+@@ -1273,7 +1293,7 @@ impl P {
          let mut out = Vec::new();
          loop {
              let b = match self.tok()? {
@@ -16618,7 +17317,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                  Tok::Question => {
                      self.i += 1;
                      format!("?{}", self.path(false)?.0)
-@@ -1360,12 +1361,12 @@ impl P {
+@@ -1360,12 +1380,12 @@ impl P {
                      return None;
                  }
                  match self.tok()? {
@@ -16633,7 +17332,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                  if !matches!(
                      self.kind(self.i + 1),
                      Some(K::Tok(PathSep | Bang | DotDot | DotDotEq | Ellipsis)) | Some(K::Open(Delim::Paren | Delim::Brace))
-@@ -1379,7 +1380,7 @@ impl P {
+@@ -1379,7 +1399,7 @@ impl P {
                  self.i += 1;
                  format!("-{}", self.bump())
              }
@@ -16642,7 +17341,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                  let (path, generics) = self.path(true)?;
                  if self.is(Bang) && !generics && matches!(self.kind(self.i + 1), Some(K::Open(_))) {
                      self.i += 1;
-@@ -1425,7 +1426,7 @@ impl P {
+@@ -1425,7 +1445,7 @@ impl P {
                      _ => None,
                  }
              }
@@ -16651,7 +17350,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
              _ => None,
          }
      }
-@@ -1449,12 +1450,12 @@ impl P {
+@@ -1449,12 +1469,12 @@ impl P {
                  break;
              }
              let field = match self.tok()? {
@@ -16666,7 +17365,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
                  _ => return None,
              };
              fields.push(field);
-@@ -1592,7 +1593,7 @@ impl P {
+@@ -1592,7 +1612,7 @@ impl P {
          let punct = |t: Option<Tok>| t.is_some_and(is_punct);
          let raw = self.t[a].text.starts_with("r#");
          // A non-reserved identifier: a plain name or a raw one.
@@ -16676,7 +17375,7 @@ index b375f1074e9c6af71d7f579fe355c581e93f4c9c..511f99c057b197cdd85a8c361ade78fa
              (Some(Tok::Dot), _) if !punct(next) => false,
              (Some(Tok::Dollar), Some(t)) if ident_like(t) && !next_nt => false,
 diff --git a/src/expand/builtin.rs b/src/expand/builtin.rs
-index 397c31b7e94269e9ad303414dabe115fbb3cd42c..9092d493a78f8a455ab7e05957d126c7d3e3e179 100644
+index 397c31b7e94269e9ad303414dabe115fbb3cd42c..53314fe1040218eafc1d6e6d2e3997bed2cacd70 100644
 --- a/src/expand/builtin.rs
 +++ b/src/expand/builtin.rs
 @@ -86,6 +86,13 @@ pub fn is_prelude_macro(name: &str) -> bool {
@@ -16769,7 +17468,25 @@ index 397c31b7e94269e9ad303414dabe115fbb3cd42c..9092d493a78f8a455ab7e05957d126c7
                                  | Tok::Reserved(_)
                                  | Tok::SelfUpper
                                  | Tok::SelfLower
-@@ -814,10 +809,12 @@ fn include_macro(st: &mut Expander, name: &str, call: &Call, depth: u32) -> Resu
+@@ -720,8 +715,15 @@ pub fn expand_builtin(st: &mut Expander, name: &str, call: &Call, depth: u32) ->
+         "dbg" => dbg_macro(st, call),
+         "thread_local" => thread_local_macro(st, call, depth),
+         "pin" => {
+-            let mut tpl = st.lex_template("::std::pin::Pin::new_unchecked(&mut (__lust_e))", span);
+-            tpl = splice_placeholders(tpl, "__lust_e", &call.inner, st.ctx.interner);
++            let args = split_args(&call.inner);
++            let [value] = args.as_slice() else {
++                return Err(err(C_CALL, span, "pin! takes one argument", "Supply a single value to pin."));
++            };
++            let mut tpl = st.lex_template("::core::pin::Pin { __lustr_pointer: &mut { (__lust_e) } }", span);
++            // Give only this expansion access to Pin's private constructor.
++            // This identifier cannot be produced by a source token.
++            tpl = splice_placeholders(tpl, "__lustr_pointer", &[st.ident_tree("$pin_pointer", span)], st.ctx.interner);
++            tpl = splice_placeholders(tpl, "__lust_e", value, st.ctx.interner);
+             Ok(tpl)
+         }
+         _ => Err(err(C_UNSUPPORTED, span, format!("`{name}!` is not supported yet"), "Rewrite this part with the supported subset.")),
+@@ -814,10 +816,12 @@ fn include_macro(st: &mut Expander, name: &str, call: &Call, depth: u32) -> Resu
              }
              let old_file = std::mem::replace(&mut st.cur_file, path.to_string_lossy().to_string());
              let old_real = std::mem::replace(&mut st.cur_real, path.clone());
@@ -16782,7 +17499,7 @@ index 397c31b7e94269e9ad303414dabe115fbb3cd42c..9092d493a78f8a455ab7e05957d126c7
              st.cur_src = old_src;
              expanded
          }
-@@ -981,10 +978,10 @@ fn thread_local_macro(st: &mut Expander, call: &Call, depth: u32) -> Result<Vec<
+@@ -981,10 +985,10 @@ fn thread_local_macro(st: &mut Expander, call: &Call, depth: u32) -> Result<Vec<
          }
          i += 1;
          let name_tok = match trees.get(i).map(|t| unwrap_frag(std::slice::from_ref(t))) {
@@ -16795,7 +17512,7 @@ index 397c31b7e94269e9ad303414dabe115fbb3cd42c..9092d493a78f8a455ab7e05957d126c7
          i += 1;
          if tok_at(trees, i).map(|t| t.tok) != Some(Tok::Colon) {
              return Err(shape("statics need a type"));
-@@ -1033,7 +1030,7 @@ fn thread_local_macro(st: &mut Expander, call: &Call, depth: u32) -> Result<Vec<
+@@ -1033,7 +1037,7 @@ fn thread_local_macro(st: &mut Expander, call: &Call, depth: u32) -> Result<Vec<
          }
          let marker = if const_block.is_some() { crate::parser::TLS_CONST_ATTR } else { crate::parser::TLS_ATTR };
          let init_name = format!("{}#init", st.ctx.interner.get(name));
@@ -17144,7 +17861,7 @@ index eca21eee99e20a7497754158516c42a8ed50ef06..1bcfa9836f71eff0998f871c3165447e
                      Some(Tok::Plus) => {
                          out.pop();
 diff --git a/src/expand/mod.rs b/src/expand/mod.rs
-index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b626f5797 100644
+index 618adcd9383382846b7ac027b4f257a55c3d1d37..ac8e0a1f799255f0bbcc4f86104397f4771bb386 100644
 --- a/src/expand/mod.rs
 +++ b/src/expand/mod.rs
 @@ -226,7 +226,8 @@ pub fn hash_token(h: &mut impl Hasher, tok: &Token, strings: &[String]) {
@@ -17839,7 +18556,41 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
                      if operand && block_like_start(trees, j) =>
                  {
                      let Some(end) = block_like_end(trees, j) else { return true };
-@@ -3954,7 +4125,7 @@ impl<'a> Expander<'a> {
+@@ -3935,6 +4106,23 @@ impl<'a> Expander<'a> {
+         if nest > 1000 {
+             return Ok(trees);
+         }
++        // A block extern binds here and in nested expressions, without
++        // entering the crate's extern prelude or the surrounding module.
++        let local_std = |trees: &[Tt], i: usize, interner: &Interner| {
++            trees[i].is_tok(Tok::Extern)
++                && trees.get(i + 1).is_some_and(|t| t.is_tok(Tok::Crate))
++                && matches!(tok_at(trees, i + 2).map(|t| t.tok), Some(Tok::Ident(s, _)) if interner.get(s) == "std")
++                && trees.get(i + 3).is_some_and(|t| t.is_tok(Tok::Semi))
++        };
++        let block_std = stmt_list && self.ctx.cfg.core_prelude && !self.ctx.cfg.explicit_std;
++        // Attribute-free items are visible even before their declaration.
++        // Attributed items are handled after cfg stripping below.
++        if block_std && (0..trees.len()).any(|i| {
++            (i == 0 || trees[i - 1].is_tok(Tok::Semi) || matches!(trees[i - 1], Tt::Delim(Delim::Brace, _, _)))
++                && local_std(&trees, i, self.ctx.interner)
++        }) {
++            self.local_std_modules.push(self.module.clone());
++        }
+         let mut out: Vec<Tt> = Vec::with_capacity(trees.len());
+         let mut pending_macro_use = false;
+         let mut i = 0;
+@@ -3945,6 +4133,9 @@ impl<'a> Expander<'a> {
+                 i = self.attr_run(&mut trees, i, first, &mut pending_macro_use, &mut out, item_list, depth)?;
+                 continue;
+             }
++            if block_std && local_std(&trees, i, self.ctx.interner) && !self.std_in_scope(&self.module, false) {
++                self.local_std_modules.push(self.module.clone());
++            }
+             // A macro definition never reaches the parser.
+             if let Some(def) = macro_rules_at(&trees, i, self.ctx.interner) {
+                 self.define_macro(&trees, &def, false, !item_list)?;
+@@ -3954,7 +4145,7 @@ impl<'a> Expander<'a> {
              }
              // An inline module: its body is its own macro scope and path.
              if tok_at(&trees, i).map(|t| t.tok) == Some(Tok::Mod)
@@ -17848,7 +18599,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
                  && matches!(trees.get(i + 2), Some(Tt::Delim(Delim::Brace, _, _)))
              {
                  let (name_sym, name_ok) = match tok_at(&trees, i + 1) {
-@@ -4006,7 +4177,7 @@ impl<'a> Expander<'a> {
+@@ -4006,7 +4197,7 @@ impl<'a> Expander<'a> {
              // the worklist passes it written definitions only.
              if item_list
                  && tok_at(&trees, i).map(|t| t.tok) == Some(Tok::Mod)
@@ -17857,7 +18608,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
                  && tok_at(&trees, i + 2).map(|t| t.tok) == Some(Tok::Semi)
                  && let Some(span) = self.expanded_textual_span()
              {
-@@ -4034,8 +4205,7 @@ impl<'a> Expander<'a> {
+@@ -4034,8 +4225,7 @@ impl<'a> Expander<'a> {
              if let Some((segs, leading_colon, group_idx)) = path_call_at(&trees, i, self.ctx.interner)
                  && self.lookup_macro(&segs, leading_colon).is_none()
                  && !(segs.len() == 1 && !leading_colon && self.plain_call_ambiguous(&segs[0]))
@@ -17867,7 +18618,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
              {
                  let (delim, inner, group_span) = match &trees[group_idx] {
                      Tt::Delim(d, inner, span) => (*d, inner.clone(), *span),
-@@ -4057,9 +4227,12 @@ impl<'a> Expander<'a> {
+@@ -4057,9 +4247,12 @@ impl<'a> Expander<'a> {
                  {
                      t.span = start.to(t.span);
                  }
@@ -17881,7 +18632,17 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
                  let written_lit = is_str_lit_arg(&inner);
                  // A passthrough builtin counts depth as rustc's expansion
                  // of it does (see `builtin::rustc_depth`).
-@@ -4637,11 +4810,31 @@ impl<'a> Expander<'a> {
+@@ -4246,7 +4439,9 @@ impl<'a> Expander<'a> {
+                 let outer_enum = std::mem::replace(&mut self.enum_body, enum_body);
+                 let outer_assoc = std::mem::replace(&mut self.assoc_body, assoc_body);
+                 let scope_calls = std::mem::replace(&mut self.scope_calls, self.plain_calls.len());
++                let std_depth = self.local_std_modules.len();
+                 let expanded = self.expand_list(inner, depth, false, d == Delim::Brace, nest + 1);
++                self.local_std_modules.truncate(std_depth);
+                 self.scope_calls = scope_calls;
+                 self.enum_body = outer_enum;
+                 self.assoc_body = outer_assoc;
+@@ -4637,11 +4832,31 @@ impl<'a> Expander<'a> {
          Some(end)
      }
  
@@ -17914,7 +18675,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
          if crate::ty::lang::std_path_kind(&path) != Some(crate::ty::lang::StdPathKind::Macro) {
              return None;
          }
-@@ -4787,7 +4980,7 @@ impl<'a> Expander<'a> {
+@@ -4787,7 +5002,7 @@ impl<'a> Expander<'a> {
                  self.by_path.insert((self.module.clone(), alias), idx);
              }
          } else if self.ctx.interner.get(alias) != "_"
@@ -17923,7 +18684,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
          {
              self.builtin_imports.push((alias, canon));
          }
-@@ -4832,6 +5025,23 @@ impl<'a> Expander<'a> {
+@@ -4832,6 +5047,23 @@ impl<'a> Expander<'a> {
              let def = self.defs[idx as usize].clone();
              return self.transcribe_call(&def, call, depth);
          }
@@ -17947,7 +18708,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
          // A plain name bound by a std macro import rename expands
          // exactly as the canonical builtin name.
          let alias = if call.segs.len() == 1 && !call.leading_colon { self.builtin_alias_of(call.segs[0].sym) } else { None };
-@@ -4839,7 +5049,7 @@ impl<'a> Expander<'a> {
+@@ -4839,7 +5071,7 @@ impl<'a> Expander<'a> {
              Some(canon) => self.ctx.interner.get(canon).to_string(),
              None => call.name_text().to_string(),
          };
@@ -17956,7 +18717,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
              // A builtin counts depth as rustc's expansion of it does (see
              // `builtin::rustc_depth`): its arguments expand `args` levels
              // down, so a token builtin's own one-level-down expansions
-@@ -4866,9 +5076,9 @@ impl<'a> Expander<'a> {
+@@ -4866,9 +5098,9 @@ impl<'a> Expander<'a> {
                  // the parser owns only the plain builtin spellings.
                  if let Some(canon) = alias
                      && let Some(Tt::Tok(tok)) = out.first_mut()
@@ -17968,7 +18729,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
                  }
                  let written_lit = is_str_lit_arg(&call.inner);
                  let msg = if name == "assert" { builtin::assert_message(self, &call.inner, call.span)? } else { Vec::new() };
-@@ -5195,7 +5405,9 @@ fn collect_use_sites(trees: &[Tt], prefix: &[Seg], interner: &Interner) -> Vec<(
+@@ -5195,7 +5427,9 @@ fn collect_use_sites(trees: &[Tt], prefix: &[Seg], interner: &Interner) -> Vec<(
                  for k in 0..=group.len() {
                      if k == group.len() || matches!(&group[k], Tt::Tok(t) if t.tok == Tok::Comma) {
                          if start < k {
@@ -17979,7 +18740,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
                          }
                          start = k + 1;
                      }
-@@ -5229,6 +5441,16 @@ fn collect_use_sites(trees: &[Tt], prefix: &[Seg], interner: &Interner) -> Vec<(
+@@ -5229,6 +5463,16 @@ fn collect_use_sites(trees: &[Tt], prefix: &[Seg], interner: &Interner) -> Vec<(
      out
  }
  
@@ -17996,7 +18757,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -5319,7 +5541,7 @@ mod tests {
+@@ -5319,7 +5563,7 @@ mod tests {
          let ctx = ExpandCtx::for_file(&interner, &known, std::path::Path::new("test.rs"), src, false);
          let out = expand_lexed(lexed, &ctx).expect("expansion");
          let tmps: Vec<CtxtId> =
@@ -18964,7 +19725,7 @@ index fcafe901776537f1806d71104b397fb537a3cf27..db18ede410105a8af63bfc8af5f38a6c
      /// letter, out-of-order marks, and Hangul jamo are not.
      #[test]
 diff --git a/src/lower.rs b/src/lower.rs
-index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..a0239e27eac4680d56d5cf41cf825f4b7d1d7732 100644
+index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..3194f0bd5aeabced0387cf6756e4d4cc6bacee3f 100644
 --- a/src/lower.rs
 +++ b/src/lower.rs
 @@ -236,6 +236,14 @@ pub fn lower<'p>(p: &'p Program, fid: LocalDefId, mut ck: Checked<'p>) -> Body<'
@@ -19095,6 +19856,15 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..a0239e27eac4680d56d5cf41cf825f4b
                      Res::Fn(f) => {
                          let f = self.resolve_generic_fn(e, f);
                          let d = self.call_dest(dest, ty);
+@@ -2879,7 +2917,7 @@ impl<'p> Lower<'p> {
+                 let n = p.adt(a).variants[v as usize].fields.len();
+                 let mut ops: Vec<Option<Operand>> = vec![None; n];
+                 for &(fname, _, fe) in fields {
+-                    let i = p.adt(a).variants[v as usize].fields.iter().position(|f| f.name == fname).unwrap();
++                    let i = p.adt(a).variants[v as usize].fields.iter().position(|f| f.name == fname || p.is_pin_constructor(a, fname)).unwrap();
+                     // Field values are evaluated in written order, then moved into the struct.
+                     let o = self.operand(fe);
+                     let fresh_temp =
 @@ -4353,7 +4391,7 @@ impl<'p> Lower<'p> {
                  // bounds in the text; `Ord::clamp` and bool's own `clamp`
                  // assert inside core's cmp.rs.
@@ -19104,6 +19874,33 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..a0239e27eac4680d56d5cf41cf825f4b
                  let parts = if prim {
                      // A format argument is a reference to the value.
                      let dbg = FmtSpec { kind: FmtKind::Debug, ..FmtSpec::default() };
+@@ -7627,8 +7665,24 @@ impl<'p> Lower<'p> {
+                             _ => unreachable!("borrow_of gives a place operand"),
+                         };
+                         let (pa, pb) = (place_of(&a), place_of(&b));
+-                        let (x, y) = (self.str_view_at(pa, t, ld, span), self.str_view_at(pb, tb, rd, span));
+-                        Rvalue::StrCmp(if ne { BinOp::Ne } else { BinOp::Eq }, x, y)
++                        if self.ck.is_seq_cmp(e) {
++                            let base = self.peel(t, ld);
++                            let elem = match self.kind(base) {
++                                TyKind::Slice(el) | TyKind::Array(el, _) => el,
++                                _ => self.body.tys.vec_elem(base).unwrap_or(ERROR),
++                            };
++                            let sty = self.body.tys.intern(TyKind::Slice(elem));
++                            let rt = self.ref_ty(false, sty);
++                            let mut view = |place: Place, derefs| {
++                                let tmp = self.temp(rt);
++                                self.assign(Place::local(tmp), Rvalue::SliceOf(Self::derefs(place, derefs)), span);
++                                Operand::Move(Place::local(tmp))
++                            };
++                            Rvalue::Eq { a: view(pa, ld), b: view(pb, rd), ty: sty, ne }
++                        } else {
++                            let (x, y) = (self.str_view_at(pa, t, ld, span), self.str_view_at(pb, tb, rd, span));
++                            Rvalue::StrCmp(if ne { BinOp::Ne } else { BinOp::Eq }, x, y)
++                        }
+                     }
+                     _ => Rvalue::Eq { a: a.clone(), b: b.clone(), ty: t, ne },
+                 };
 diff --git a/src/lower/closure.rs b/src/lower/closure.rs
 index 777ac517920c120d986ee275601a6ec270468708..26e9132d01416b047c8a9846f6c9b1ba2e9f122d 100644
 --- a/src/lower/closure.rs
@@ -19575,7 +20372,7 @@ index 20f43a0f0b85fac8b27e4569d433f3cf101f05eb..8ddcb8d417d43921a731c2fe3a7ba346
 +    protocol::finish(result, false, &req.out, &run_args)
 +}
 diff --git a/src/parser.rs b/src/parser.rs
-index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f852bcfa51 100644
+index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af5149993d8b546 100644
 --- a/src/parser.rs
 +++ b/src/parser.rs
 @@ -5,7 +5,7 @@
@@ -19601,7 +20398,8 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
  }
  
  fn async_error(span: Span) -> Diag {
-     Diag::new("L0405", span, "`async` is not supported", "Use std::thread and channels.")
+-    Diag::new("L0405", span, "`async` is not supported", "Use std::thread and channels.")
++    Diag::new("L0405", span, "unsupported async context", "Use an async block or a free async function for this await.")
 +        .requiring_rust_complement()
  }
  
@@ -19682,7 +20480,15 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
      /// True while a cfg syntax check parses one foreign item of an
      /// extern block, where a variadic `...` parameter is grammar.
      cfg_foreign: bool,
-@@ -126,7 +197,7 @@ const MAX_AST_DEPTH: u32 = 16384;
+@@ -107,6 +178,7 @@ pub struct Parser<'a> {
+     /// True inside a fn body or a const value: an anonymous const there
+     /// is checked with its body, so it gets no `Ast::anon_consts` entry.
+     in_body: bool,
++    async_body: bool,
+ }
+ 
+ /// The deepest nesting lust parses (parentheses, prefix operators, blocks, types,
+@@ -126,7 +198,7 @@ const MAX_AST_DEPTH: u32 = 16384;
  
  /// Parses a whole file (or chunk) into an `Ast`. Stops at the first error.
  pub fn parse(lexed: &Lexed, interner: &Interner, known: &Known) -> PResult<Ast> {
@@ -19691,7 +20497,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
  }
  
  /// The file-level `allow` inner attributes a whole parse of `lexed`
-@@ -152,6 +223,7 @@ pub fn leading_allows(lexed: &Lexed, interner: &Interner, known: &Known) -> Vec<
+@@ -152,9 +224,11 @@ pub fn leading_allows(lexed: &Lexed, interner: &Interner, known: &Known) -> Vec<
          block_inner_ok: false,
          depths: Depths::default(),
          cfg_syntax: false,
@@ -19699,7 +20505,11 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
          cfg_foreign: false,
          split: None,
          in_body: false,
-@@ -167,7 +239,7 @@ pub fn leading_allows(lexed: &Lexed, interner: &Interner, known: &Known) -> Vec<
++        async_body: false,
+     };
+     match p.inner_attributes() {
+         Ok(inner) => inner.attrs.iter().filter(|a| is_allow(a, known)).cloned().collect(),
+@@ -167,7 +241,7 @@ pub fn leading_allows(lexed: &Lexed, interner: &Interner, known: &Known) -> Vec<
  /// whole parse scopes the file's inner allows over them. A leading
  /// inner run in the piece itself still wins, as in `parse`.
  pub fn parse_seeded(lexed: &Lexed, interner: &Interner, known: &Known, seed_allows: &[Attr]) -> PResult<Ast> {
@@ -19708,7 +20518,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
  }
  
  /// Parses the whole items in `lexed.tokens[range]` into their own `Ast`, as `parse` parses
-@@ -205,7 +277,7 @@ pub fn parse_items_seeded(
+@@ -205,7 +279,7 @@ pub fn parse_items_seeded(
          let end = v.last().map_or(Span::default(), |t| t.span);
          v.push(Token { tok: Tok::Eof, span: Span { lo: end.hi, ..end } });
      }
@@ -19717,7 +20527,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
  }
  
  /// The item loop of `parse` over one token list (ending in `Eof`) and its string table.
-@@ -216,6 +288,7 @@ fn parse_tokens(
+@@ -216,6 +290,7 @@ fn parse_tokens(
      known: &Known,
      seed_allows: &[Attr],
      cfg_syntax: bool,
@@ -19725,7 +20535,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
  ) -> PResult<Ast> {
      let mut p = Parser {
          toks,
-@@ -233,6 +306,7 @@ fn parse_tokens(
+@@ -233,9 +308,11 @@ fn parse_tokens(
          block_inner_ok: false,
          depths: Depths::default(),
          cfg_syntax,
@@ -19733,7 +20543,11 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
          cfg_foreign: false,
          split: None,
          in_body: false,
-@@ -363,6 +437,7 @@ pub fn parse_body_seeded(
++        async_body: false,
+     };
+     p.ast.strings = strings;
+     p.ast.reserve_for_tokens(toks.len());
+@@ -363,9 +440,11 @@ pub fn parse_body_seeded(
          block_inner_ok: false,
          depths: Depths::default(),
          cfg_syntax: false,
@@ -19741,7 +20555,11 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
          cfg_foreign: false,
          split: None,
          in_body: false,
-@@ -410,6 +485,7 @@ fn probe_with(toks: &[Token], strings: &[String], interner: &Interner, known: &K
++        async_body: false,
+     };
+     let (e0, p0) = (p.ast.exprs.len() as u32, p.ast.pats.len() as u32);
+     // A fn body block permits inner attributes at its start.
+@@ -410,9 +489,11 @@ fn probe_with(toks: &[Token], strings: &[String], interner: &Interner, known: &K
          block_inner_ok: false,
          depths: Depths::default(),
          cfg_syntax: false,
@@ -19749,7 +20567,11 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
          cfg_foreign: false,
          split: None,
          in_body: false,
-@@ -450,6 +526,7 @@ pub fn probe_expr_end(toks: &[Token], strings: &[String], interner: &Interner, k
++        async_body: false,
+     };
+     f(&mut p)
+ }
+@@ -450,9 +531,11 @@ pub fn probe_expr_end(toks: &[Token], strings: &[String], interner: &Interner, k
          block_inner_ok: false,
          depths: Depths::default(),
          cfg_syntax: false,
@@ -19757,7 +20579,11 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
          cfg_foreign: false,
          split: None,
          in_body: false,
-@@ -644,7 +721,7 @@ pub fn check_cfg_syntax(toks: &[Token], strings: &[String], interner: &Interner,
++        async_body: false,
+     };
+     match p.expr() {
+         Ok(_) => Ok(p.pos),
+@@ -644,7 +727,7 @@ pub fn check_cfg_syntax(toks: &[Token], strings: &[String], interner: &Interner,
          trial.extend_from_slice(&node);
          trial.extend(template_toks(suffix, last_span));
          trial.push(Token { tok: Tok::Eof, span: Span { lo: last_span.hi, ..last_span } });
@@ -19766,7 +20592,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              Ok(_) => return Ok(()),
              Err(d) if d.code != "L0001" => return Ok(()),
              Err(d) => {
-@@ -746,7 +823,7 @@ fn parse_fmt_spec(fmt: &str) -> Result<(FmtSpec, Option<FmtCount>, Option<FmtCou
+@@ -746,7 +829,7 @@ fn parse_fmt_spec(fmt: &str) -> Result<(FmtSpec, Option<FmtCount>, Option<FmtCou
      // A count from an argument: `name$` or `N$`, with its end.
      let count_arg = |cs: &[char], j: usize| -> Option<(FmtCount, usize)> {
          let mut k = j;
@@ -19775,7 +20601,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              k += 1;
          }
          if k == j || cs.get(k) != Some(&'$') {
-@@ -887,7 +964,7 @@ fn is_allow(attr: &Attr, known: &Known) -> bool {
+@@ -887,7 +970,7 @@ fn is_allow(attr: &Attr, known: &Known) -> bool {
  fn tok_name(t: Tok) -> &'static str {
      use Tok::*;
      match t {
@@ -19784,7 +20610,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
          Reserved(_) => "reserved keyword",
          Int(..) => "integer literal",
          Float(_) => "float literal",
-@@ -896,7 +973,7 @@ fn tok_name(t: Tok) -> &'static str {
+@@ -896,7 +979,7 @@ fn tok_name(t: Tok) -> &'static str {
          ByteStr(_) => "byte string literal",
          ByteChar(_) => "byte char literal",
          Char(..) => "char literal",
@@ -19793,7 +20619,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
          As => "`as`",
          Break => "`break`",
          Const => "`const`",
-@@ -1100,13 +1177,13 @@ impl<'a> Parser<'a> {
+@@ -1100,13 +1183,13 @@ impl<'a> Parser<'a> {
      }
      fn ident(&mut self) -> PResult<(Sym, Span)> {
          match self.peek() {
@@ -19810,7 +20636,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              t => Err(syntax(self.span(), format!("expected identifier, found {}", tok_name(t)))),
          }
      }
-@@ -1155,7 +1232,7 @@ impl<'a> Parser<'a> {
+@@ -1155,7 +1238,7 @@ impl<'a> Parser<'a> {
      /// True when the current token is the identifier `name` (for weak keywords
      /// such as `union`, `macro_rules`, and `raw`).
      fn at_ident(&self, name: &str) -> bool {
@@ -19819,7 +20645,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
      }
  
      /// True at a macro call head: a path of one or more segments ending in `!`
-@@ -1164,7 +1241,7 @@ impl<'a> Parser<'a> {
+@@ -1164,7 +1247,7 @@ impl<'a> Parser<'a> {
          let mut j = self.pos;
          loop {
              match self.toks.get(j).map(|t| t.tok) {
@@ -19828,7 +20654,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  _ => return false,
              }
              match self.toks.get(j).map(|t| t.tok) {
-@@ -1188,7 +1265,7 @@ impl<'a> Parser<'a> {
+@@ -1188,7 +1271,7 @@ impl<'a> Parser<'a> {
          }
          match self.toks.get(j + 1).map(|t| t.tok) {
              Some(Tok::LBrace) => true,
@@ -19837,7 +20663,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              _ => false,
          }
      }
-@@ -1227,7 +1304,7 @@ impl<'a> Parser<'a> {
+@@ -1227,7 +1310,7 @@ impl<'a> Parser<'a> {
          let mut path = Vec::new();
          loop {
              match self.bump().tok {
@@ -19846,7 +20672,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  Tok::Crate => path.push(PathSeg::plain(self.interner.intern("crate"))),
                  Tok::Super => path.push(PathSeg::plain(self.interner.intern("super"))),
                  Tok::SelfLower => path.push(PathSeg::plain(self.known.self_value)),
-@@ -1695,7 +1772,7 @@ impl<'a> Parser<'a> {
+@@ -1695,7 +1778,7 @@ impl<'a> Parser<'a> {
              let mut bi = 0usize;
              while let Some(t) = body.get(bi) {
                  match t.tok {
@@ -19855,7 +20681,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                          path.push(PathSeg::plain(s));
                          bi += 1;
                          if body.get(bi).map(|t| t.tok) == Some(Tok::PathSep) {
-@@ -1722,7 +1799,7 @@ impl<'a> Parser<'a> {
+@@ -1722,7 +1805,7 @@ impl<'a> Parser<'a> {
              // no unsafe code, so none of them is supported yet.
              if path.is_empty() && body.first().map(|t| t.tok) == Some(Tok::Unsafe) && body.get(1).map(|t| t.tok) == Some(Tok::LParen) {
                  let inner = match body.get(2).map(|t| t.tok) {
@@ -19864,7 +20690,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      _ => "..".to_string(),
                  };
                  return Err(not_yet(C_ATTR, start, &format!("the `#[unsafe({inner})]` attribute")));
-@@ -1773,6 +1850,13 @@ impl<'a> Parser<'a> {
+@@ -1773,6 +1856,13 @@ impl<'a> Parser<'a> {
              let k = self.known;
              if path.len() == 1 {
                  attrs::check_input(&name_text, &attr, self.interner)?;
@@ -19878,7 +20704,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  // A part of an item takes only the attributes its kind
                  // permits (`what` and `flags` say which part this is).
                  if !item_level {
-@@ -1808,7 +1892,7 @@ impl<'a> Parser<'a> {
+@@ -1808,7 +1898,7 @@ impl<'a> Parser<'a> {
                      }
                      for t in &body[bi + 1..] {
                          match t.tok {
@@ -19887,7 +20713,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                              Tok::Comma | Tok::PathSep => {}
                              Tok::RParen => break,
                              _ => return Err(syntax(t.span, "expected a trait name in `derive`")),
-@@ -1915,7 +1999,7 @@ impl<'a> Parser<'a> {
+@@ -1915,7 +2005,7 @@ impl<'a> Parser<'a> {
              i += 1;
          }
          loop {
@@ -19896,7 +20722,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  return Err(syntax(if i < hi { self.toks[i].span } else { start }, "expected an attribute name"));
              }
              i += 1;
-@@ -2048,7 +2132,7 @@ impl<'a> Parser<'a> {
+@@ -2048,7 +2138,7 @@ impl<'a> Parser<'a> {
          let vis_span = if vis == Vis::Private { vis_start } else { vis_start.to(self.prev_span()) };
          // A `const` item (`const NAME: Ty = ...;`), told apart from a
          // `const fn` qualifier by the name and colon after it.
@@ -19905,7 +20731,25 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              let kind = ItemKind::Const(self.const_def()?);
              self.check_derive_test(&parsed, false, false)?;
              attrs::check_target(&parsed.attrs, "constants", 0, self.interner)?;
-@@ -2144,7 +2228,7 @@ impl<'a> Parser<'a> {
+@@ -2090,7 +2180,7 @@ impl<'a> Parser<'a> {
+         }
+         let has_qual = qual.is_const || qual.is_async || qual.is_unsafe || qual.abi.is_some();
+         let kind = match self.peek() {
+-            Tok::Fn if has_qual && !(qual.is_const && !qual.is_async && !qual.is_unsafe && qual.abi.is_none()) && !self.cfg_syntax => {
++            Tok::Fn if has_qual && !((qual.is_const != qual.is_async) && !qual.is_unsafe && qual.abi.is_none()) && !self.cfg_syntax => {
+                 return Err(if qual.is_async {
+                     async_error(start)
+                 } else if qual.is_unsafe {
+@@ -2100,7 +2190,7 @@ impl<'a> Parser<'a> {
+                 });
+             }
+             Tok::Fn => {
+-                let mut def = self.fn_def()?;
++                let mut def = self.fn_def_inner_mode(false, qual.is_async && !self.cfg_syntax)?;
+                 def.is_test = parsed.is_test;
+                 def.vis = vis.clone();
+                 // `fn_def` seeded `attrs` with the enclosing scopes' allows.
+@@ -2144,7 +2234,7 @@ impl<'a> Parser<'a> {
              _ if qual.is_const => return Err(not_yet(C_CONST, start, "const and static items")),
              _ if qual.is_async => return Err(async_error(start)),
              _ if qual.is_unsafe => return Err(unsafe_error(start)),
@@ -19914,7 +20758,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  self.bump(); // `union`
                  let (name, name_span) = self.ident()?;
                  let generics = self.generics(true)?;
-@@ -2159,16 +2243,16 @@ impl<'a> Parser<'a> {
+@@ -2159,16 +2249,16 @@ impl<'a> Parser<'a> {
                      derives: derives.clone(),
                  })
              }
@@ -19934,7 +20778,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  return Err(macro_error(start));
              }
              Tok::Reserved(_) => return Err(self.reserved_error(start)),
-@@ -2221,7 +2305,7 @@ impl<'a> Parser<'a> {
+@@ -2221,7 +2311,7 @@ impl<'a> Parser<'a> {
          let mut prefix = Vec::new();
          loop {
              let name = match self.peek() {
@@ -19943,7 +20787,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  Tok::SelfLower => {
                      self.bump();
                      self.known.self_value
-@@ -2291,7 +2375,7 @@ impl<'a> Parser<'a> {
+@@ -2291,7 +2381,7 @@ impl<'a> Parser<'a> {
                      let _generics = self.generics(true)?;
                      self.expect(Tok::Semi, "`;`")?;
                  }
@@ -19952,7 +20796,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      self.skip_macro_invocation()?;
                      self.eat(Tok::Semi);
                  }
-@@ -2488,9 +2572,9 @@ impl<'a> Parser<'a> {
+@@ -2488,9 +2578,9 @@ impl<'a> Parser<'a> {
      /// One written lifetime ('a, 'static, '_) at the current token.
      fn lifetime_here(&mut self) -> PResult<Lifetime> {
          match self.peek() {
@@ -19964,7 +20808,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  Ok(Lifetime { name, span })
              }
              t => Err(syntax(self.span(), format!("expected a lifetime, found {}", tok_name(t)))),
-@@ -2502,9 +2586,9 @@ impl<'a> Parser<'a> {
+@@ -2502,9 +2592,9 @@ impl<'a> Parser<'a> {
      /// on, as in rustc, so the error is deferred: fragment probes, which
      /// ignore deferred errors, read such names the way rustc's parser does.
      /// Added for fx-lex-small (W-CORELANG owns the parser).
@@ -19976,7 +20820,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              self.defer(d);
          }
      }
-@@ -2527,7 +2611,7 @@ impl<'a> Parser<'a> {
+@@ -2527,7 +2617,7 @@ impl<'a> Parser<'a> {
              }
              let pattrs = self.part_attributes("type parameters", 0)?;
              match self.peek() {
@@ -19985,7 +20829,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      if !allow_lifetimes {
                          return Err(lifetime_error(self.span()));
                      }
-@@ -2539,7 +2623,7 @@ impl<'a> Parser<'a> {
+@@ -2539,7 +2629,7 @@ impl<'a> Parser<'a> {
                              if !self.eat(Tok::Plus) {
                                  break;
                              }
@@ -19994,7 +20838,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                                  break;
                              }
                          }
-@@ -2554,7 +2638,7 @@ impl<'a> Parser<'a> {
+@@ -2554,7 +2644,7 @@ impl<'a> Parser<'a> {
                      let default = if self.eat(Tok::Eq) { Some(self.const_arg_expr()?) } else { None };
                      params.push(GenericParam::Const { name, span, ty, default, attrs: pattrs.attrs });
                  }
@@ -20003,7 +20847,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      let (name, span) = self.ident()?;
                      let bounds = if self.eat(Tok::Colon) { self.bounds()? } else { Vec::new() };
                      let default = if self.eat(Tok::Eq) { Some(self.ty()?) } else { None };
-@@ -2619,7 +2703,7 @@ impl<'a> Parser<'a> {
+@@ -2619,7 +2709,7 @@ impl<'a> Parser<'a> {
      fn trait_bound(&mut self) -> PResult<TraitBound> {
          let binder = self.opt_binder()?;
          let maybe = self.eat(Tok::Question);
@@ -20012,7 +20856,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              return Ok(TraitBound::Lifetime(self.lifetime_here()?));
          }
          // The legacy `~const` and `async` bound modifiers are not
-@@ -2686,7 +2770,7 @@ impl<'a> Parser<'a> {
+@@ -2686,7 +2776,7 @@ impl<'a> Parser<'a> {
          let mut args = Vec::new();
          while self.peek() != Tok::Gt {
              match self.peek() {
@@ -20021,7 +20865,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      let lt = self.lifetime_here()?;
                      if self.interner.get(lt.name) == "static" {
                          return Err(syntax(lt.span, "expected lifetime parameter in `use<...>` precise captures list, found `'static`"));
-@@ -2717,7 +2801,7 @@ impl<'a> Parser<'a> {
+@@ -2717,7 +2807,7 @@ impl<'a> Parser<'a> {
              if matches!(self.peek(), Tok::LBrace | Tok::Semi) {
                  break;
              }
@@ -20030,7 +20874,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  let lt = self.lifetime_here()?;
                  self.expect(Tok::Colon, "`:`")?;
                  let mut bounds = Vec::new();
-@@ -2726,7 +2810,7 @@ impl<'a> Parser<'a> {
+@@ -2726,7 +2816,7 @@ impl<'a> Parser<'a> {
                      if !self.eat(Tok::Plus) {
                          break;
                      }
@@ -20039,7 +20883,18 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                          break;
                      }
                  }
-@@ -2788,10 +2872,10 @@ impl<'a> Parser<'a> {
+@@ -2752,6 +2842,10 @@ impl<'a> Parser<'a> {
+     /// A fn definition. With `sig_only`, a trailing `;` instead of a
+     /// body is a bodyless declaration (a trait method signature).
+     fn fn_def_inner(&mut self, sig_only: bool) -> PResult<FnDef> {
++        self.fn_def_inner_mode(sig_only, false)
++    }
++
++    fn fn_def_inner_mode(&mut self, sig_only: bool, is_async: bool) -> PResult<FnDef> {
+         self.expect(Tok::Fn, "`fn`")?;
+         let (name, name_span) = self.ident()?;
+         let generics = self.generics(true)?;
+@@ -2788,10 +2882,10 @@ impl<'a> Parser<'a> {
                  (Tok::Mut, Tok::SelfLower, _, _) => Some((SelfKind::Value, true, 2, None)),
                  (Tok::Amp, Tok::SelfLower, _, _) => Some((SelfKind::Ref, false, 2, None)),
                  (Tok::Amp, Tok::Mut, Tok::SelfLower, _) => Some((SelfKind::RefMut, false, 3, None)),
@@ -20052,7 +20907,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      Some((SelfKind::RefMut, false, 4, Some(Lifetime { name: lt, span: self.toks[self.pos + 1].span })))
                  }
                  _ => None,
-@@ -2799,7 +2883,7 @@ impl<'a> Parser<'a> {
+@@ -2799,7 +2893,7 @@ impl<'a> Parser<'a> {
          };
          if let Some((kind, mutable, n, lifetime)) = self_form {
              if let Some(lt) = lifetime {
@@ -20061,7 +20916,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              }
              for _ in 0..n {
                  self.bump();
-@@ -2829,12 +2913,12 @@ impl<'a> Parser<'a> {
+@@ -2829,12 +2923,12 @@ impl<'a> Parser<'a> {
              // The plain `name: Ty` and `mut name: Ty` forms keep
              // the exact name span: hygiene reads the name token's
              // context as the binding's context (ARCH 6.3).
@@ -20077,7 +20932,62 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      Tok::Reserved(_) => return Err(self.reserved_error(self.span())),
                      _ => unreachable!(),
                  };
-@@ -3024,8 +3108,19 @@ impl<'a> Parser<'a> {
+@@ -2867,7 +2961,9 @@ impl<'a> Parser<'a> {
+             None
+         } else {
+             let outer = std::mem::replace(&mut self.in_body, true);
++            let outer_async = std::mem::replace(&mut self.async_body, is_async);
+             let body = self.block();
++            self.async_body = outer_async;
+             self.in_body = outer;
+             Some(body?)
+         };
+@@ -2898,6 +2994,44 @@ impl<'a> Parser<'a> {
+                 ));
+             }
+         }
++        let (body, ret) = if is_async && let Some(body) = body {
++            let output = ret.unwrap_or_else(|| self.push_ty(TyExpr::Unit, name_span));
++            let span = self.ast.block(body).span;
++            // Rust async fn owns *every* argument, even an unused one.
++            // Rebind inside the move closure so unpolled cancellation
++            // releases the parameters with the frame, never at creation.
++            let mut captures = Vec::new();
++            for (i, param) in params.iter_mut().enumerate() {
++                if !param.attrs.is_empty() {
++                    return Err(async_error(param.span));
++                }
++                let pat = if let Some(pat) = param.pat.take() {
++                    param.name = self.interner.intern(&format!("$async_arg{i}"));
++                    if matches!(self.ast.pat(pat), Pat::Wild) {
++                        self.push_pat(Pat::Binding { name: param.name, mutable: false, by_ref: false }, param.span)
++                    } else {
++                        pat
++                    }
++                } else {
++                    self.push_pat(Pat::Binding { name: param.name, mutable: param.mutable, by_ref: false }, param.span)
++                };
++                let value = self.push_expr(Expr::Path(vec![PathSeg::plain(param.name)]), param.span);
++                captures.push(Stmt::Let { pat, ty: None, init: Some(value), els: None, attrs: vec![], span: param.span });
++            }
++            let future = self.async_frame(body, e0 as usize, true, Some(output), span, captures);
++            let block = self.push_block(Block { inner_attrs: vec![], stmts: vec![], tail: Some(future), tail_attrs: vec![], span });
++            let mut path = self.future_path("Future");
++            path.last_mut().unwrap().args = GenericArgs::Angle(vec![GenericArg::Binding {
++                name: self.interner.intern("Output"),
++                span: name_span,
++                kind: BindingKind::EqTy(output),
++            }]);
++            let bound = TraitBound::Trait { binder: vec![], trait_ref: TraitRefExpr { path }, maybe: false };
++            let ty = self.push_ty(TyExpr::ImplTrait { bounds: vec![bound], captures: None }, name_span);
++            (Some(block), Some(ty))
++        } else {
++            (body, ret)
++        };
+         let exprs = (e0, self.ast.exprs.len() as u32);
+         let pats = (p0, self.ast.pats.len() as u32);
+         Ok(FnDef {
+@@ -3024,8 +3158,19 @@ impl<'a> Parser<'a> {
          let (name, name_span) = self.ident()?;
          let generics = self.generics(true)?;
          let bounds = if self.eat(Tok::Colon) { self.bounds()? } else { Vec::new() };
@@ -20098,7 +21008,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
          self.expect(Tok::Semi, "`;`")?;
          Ok(AssocTypeDef {
              name,
-@@ -3096,7 +3191,7 @@ impl<'a> Parser<'a> {
+@@ -3096,7 +3241,7 @@ impl<'a> Parser<'a> {
                      fns.push(def);
                  }
                  Tok::Type => types.push(self.assoc_type()?),
@@ -20107,7 +21017,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  Tok::Const | Tok::Unsafe | Tok::Async | Tok::Extern if self.cfg_syntax => {
                      while matches!(self.peek(), Tok::Const | Tok::Unsafe | Tok::Async) {
                          self.bump();
-@@ -3121,11 +3216,11 @@ impl<'a> Parser<'a> {
+@@ -3121,11 +3266,11 @@ impl<'a> Parser<'a> {
                  Tok::Const => return Err(self.reject(C_CONST, "const functions")),
                  Tok::Unsafe => return Err(unsafe_error(self.span())),
                  Tok::Async => return Err(async_error(self.span())),
@@ -20121,7 +21031,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  t => return Err(syntax(self.span(), format!("expected a trait item, found {}", tok_name(t)))),
              }
              self.scope_allows.truncate(item_mark);
-@@ -3159,7 +3254,7 @@ impl<'a> Parser<'a> {
+@@ -3159,7 +3304,7 @@ impl<'a> Parser<'a> {
          // `::` (`impl crate::a::Trait for T`): `path` reads the anchor as
          // a first segment and the resolver rewrites it, as in a bound.
          // An inherent impl's Self type may start the same way.
@@ -20130,7 +21040,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
          let (trait_ref, self_ty) = if path_start {
              let header_start = self.span();
              let path = self.trait_path()?;
-@@ -3211,7 +3306,7 @@ impl<'a> Parser<'a> {
+@@ -3211,7 +3356,7 @@ impl<'a> Parser<'a> {
                  }
                  Tok::Type if trait_ref.is_some() || self.cfg_syntax => types.push(self.assoc_type()?),
                  Tok::Type => return Err(self.reject(C_ASSOC, "associated types in inherent impls")),
@@ -20139,7 +21049,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      let mut def = self.assoc_const()?;
                      def.vis = vis;
                      consts.push(def);
-@@ -3247,11 +3342,11 @@ impl<'a> Parser<'a> {
+@@ -3247,11 +3392,11 @@ impl<'a> Parser<'a> {
                  Tok::Const => return Err(self.reject(C_CONST, "const functions")),
                  Tok::Unsafe => return Err(unsafe_error(self.span())),
                  Tok::Async => return Err(async_error(self.span())),
@@ -20153,7 +21063,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  t => return Err(syntax(self.span(), format!("expected an impl item, found {}", tok_name(t)))),
              }
          }
-@@ -3299,7 +3394,7 @@ impl<'a> Parser<'a> {
+@@ -3299,7 +3444,7 @@ impl<'a> Parser<'a> {
                  // Written lifetimes are recorded; regions are erased
                  // in this milestone, and collect decides which
                  // written forms the subset accepts.
@@ -20162,7 +21072,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      let lt = self.lifetime_here()?;
                      Some(lt)
                  } else {
-@@ -3408,8 +3503,8 @@ impl<'a> Parser<'a> {
+@@ -3408,8 +3553,8 @@ impl<'a> Parser<'a> {
                          break;
                      }
                      let pstart = self.span();
@@ -20173,7 +21083,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                          self.bump();
                          Some(n)
                      } else {
-@@ -3502,11 +3597,11 @@ impl<'a> Parser<'a> {
+@@ -3502,11 +3647,11 @@ impl<'a> Parser<'a> {
                  Ok(t)
              }
              Tok::For => Err(not_yet(C_TRAIT, start, "higher-ranked (`for<..>`) types and bounds")),
@@ -20187,7 +21097,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              _ => {
                  let path = self.path(true)?;
                  Ok(self.push_ty(TyExpr::Path(path), start.to(self.prev_span())))
-@@ -3540,7 +3635,7 @@ impl<'a> Parser<'a> {
+@@ -3540,7 +3685,7 @@ impl<'a> Parser<'a> {
          match self.peek() {
              Tok::Minus => self.prefix(false),
              Tok::LBrace => self.block_like_expr(false),
@@ -20196,7 +21106,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  self.primary(false, false)
              }
              // A token that starts no expression is a grammar error, also
-@@ -3560,8 +3655,8 @@ impl<'a> Parser<'a> {
+@@ -3560,8 +3705,8 @@ impl<'a> Parser<'a> {
          let mut args = Vec::new();
          while self.peek() != Tok::Gt {
              match self.peek() {
@@ -20207,7 +21117,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      let span = self.span();
                      self.bump();
                      self.bump();
-@@ -3573,7 +3668,7 @@ impl<'a> Parser<'a> {
+@@ -3573,7 +3718,7 @@ impl<'a> Parser<'a> {
                      };
                      args.push(GenericArg::Binding { name, span, kind });
                  }
@@ -20216,7 +21126,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      let span = self.span();
                      self.bump();
                      self.bump();
-@@ -3631,7 +3726,7 @@ impl<'a> Parser<'a> {
+@@ -3631,7 +3776,7 @@ impl<'a> Parser<'a> {
              };
              segs.push(PathSeg { name, args });
              if self.peek() == Tok::PathSep
@@ -20225,7 +21135,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              {
                  self.bump();
              } else {
-@@ -3707,7 +3802,7 @@ impl<'a> Parser<'a> {
+@@ -3707,7 +3852,7 @@ impl<'a> Parser<'a> {
              Some(Tok::Fn | Tok::Struct | Tok::Enum | Tok::Impl | Tok::Mod | Tok::Trait | Tok::Static | Tok::Type | Tok::Extern) => true,
              Some(Tok::Const) => self.toks.get(j + 1).map(|t| t.tok) != Some(Tok::LBrace),
              // `union` is a contextual keyword: an item only when a name follows.
@@ -20234,7 +21144,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              _ => false,
          }
      }
-@@ -3865,7 +3960,7 @@ impl<'a> Parser<'a> {
+@@ -3865,7 +4010,7 @@ impl<'a> Parser<'a> {
                  stmts.push(Stmt::Let { pat, ty, init, els, attrs: stmt_attrs.attrs, span: s.to(self.prev_span()) });
                  continue;
              }
@@ -20243,7 +21153,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              // An inline `const { .. }` block is block-like too: as a
              // statement it needs no `;` and ends at its `}` (rustc).
              let const_block = self.peek() == Tok::Const && self.peek_at(1) == Tok::LBrace;
-@@ -4014,7 +4109,7 @@ impl<'a> Parser<'a> {
+@@ -4014,7 +4159,7 @@ impl<'a> Parser<'a> {
      /// `at_bound_start` at lookahead `n`.
      fn at_bound_start_at(&self, n: usize) -> bool {
          self.at_literal_start_at(n)
@@ -20252,7 +21162,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
      }
  
      /// Parses one range pattern bound: a literal (possibly negated) or
-@@ -4025,7 +4120,7 @@ impl<'a> Parser<'a> {
+@@ -4025,7 +4170,7 @@ impl<'a> Parser<'a> {
              let (self_ty, trait_path, segs) = self.qpath_parts()?;
              let span = start.to(self.prev_span());
              Ok(self.push_expr(Expr::QPath { self_ty, trait_path, segs }, span))
@@ -20261,7 +21171,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              let path = self.path(false)?;
              let span = start.to(self.prev_span());
              Ok(self.push_expr(Expr::Path(path), span))
-@@ -4113,15 +4208,15 @@ impl<'a> Parser<'a> {
+@@ -4113,15 +4258,15 @@ impl<'a> Parser<'a> {
                      Pat::QPath { self_ty, trait_path, segs }
                  }
              }
@@ -20280,7 +21190,91 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  let anchored = matches!(self.peek(), Tok::Crate | Tok::Super | Tok::SelfLower | Tok::PathSep);
                  let path = self.path(false)?;
                  if self.peek() == Tok::DotDotEq || self.peek() == Tok::DotDot {
-@@ -4982,7 +5077,7 @@ impl<'a> Parser<'a> {
+@@ -4461,6 +4606,59 @@ impl<'a> Parser<'a> {
+         self.push_expr(Expr::Closure { is_move: false, is_async: false, params, ret: None, body }, span)
+     }
+ 
++    fn future_path(&mut self, name: &str) -> Vec<PathSeg> {
++        ["::", "core", "future", name].map(|s| PathSeg::plain(self.interner.intern(s))).to_vec()
++    }
++
++    // Construct typed closure environments in the same arena as the
++    // user's expressions. Nested frames have consumed their own awaits.
++    // The child is created lazily and the continuation remains owned by
++    // the frame until the child completes or the frame is cancelled.
++    fn async_frame(&mut self, body: BlockId, first: usize, is_move: bool, ret: Option<TyId>, span: Span, captures: Vec<Stmt>) -> ExprId {
++        let mut args = Vec::new();
++        let block = &mut self.ast.blocks[body.0 as usize];
++        let forward = block.stmts.is_empty() && block.tail_attrs.is_empty()
++            && block.tail.is_some_and(|e| matches!(self.ast.exprs[e.0 as usize], Expr::Await(_)));
++        if forward && let Some(tail) = block.tail.take()
++            && let Expr::Await(value) = self.ast.exprs[tail.0 as usize]
++        {
++            block.tail = Some(value);
++            block.stmts = captures;
++            let start = self.push_expr(Expr::Block(body), span);
++            self.ast.exprs[tail.0 as usize] = Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: start };
++            args.push(tail);
++        } else {
++            if let Some(Stmt::Expr { expr, semi: true, attrs }) = block.stmts.first()
++                && attrs.is_empty()
++                && let Expr::Await(value) = self.ast.exprs[expr.0 as usize]
++            {
++                self.ast.exprs[expr.0 as usize] = Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: value };
++                args.push(*expr);
++                block.stmts.remove(0);
++            }
++            block.stmts.splice(..0, captures);
++        }
++        // In an expression context only an immediately-ready child can
++        // be eliminated. A concrete Ready<T> parameter enforces this.
++        for i in first..self.ast.exprs.len() {
++            if let Expr::Await(value) = self.ast.exprs[i] {
++                let path = self.future_path("__lustr_ready");
++                let callee = self.push_expr(Expr::Path(path), self.ast.expr_spans[i]);
++                self.ast.exprs[i] = Expr::Call { callee, args: vec![value] };
++            }
++        }
++        if forward {
++            let path = self.future_path("__lustr_forward");
++            let callee = self.push_expr(Expr::Path(path), span);
++            return self.push_expr(Expr::Call { callee, args }, span);
++        }
++        let path = self.future_path(if args.is_empty() { "__lustr_defer" } else { "__lustr_then" });
++        let callee = self.push_expr(Expr::Path(path), span);
++        let block = self.push_expr(Expr::Block(body), span);
++        args.push(self.push_expr(Expr::Closure { is_move, is_async: false, params: vec![], ret, body: block }, span));
++        self.push_expr(Expr::Call { callee, args }, span)
++    }
++
+     fn closure_expr(&mut self, start: Span) -> PResult<ExprId> {
+         let is_move = self.eat(Tok::Move);
+         let mut params: Vec<ClosureParam> = Vec::new();
+@@ -4489,7 +4687,10 @@ impl<'a> Parser<'a> {
+         if ret.is_some() && self.peek() != Tok::LBrace {
+             return Err(syntax(self.span(), "expected `{` after the closure return type"));
+         }
+-        let body = self.nest(|p| p.expr())?;
++        let outer_async = std::mem::replace(&mut self.async_body, false);
++        let body = self.nest(|p| p.expr());
++        self.async_body = outer_async;
++        let body = body?;
+         let span = start.to(self.prev_span());
+         Ok(self.push_expr(Expr::Closure { is_move, is_async: false, params, ret, body }, span))
+     }
+@@ -4799,6 +5000,11 @@ impl<'a> Parser<'a> {
+                         continue;
+                     }
+                     if self.peek() == Tok::Await {
++                        if self.async_body {
++                            self.bump();
++                            e = self.push_expr(Expr::Await(e), start.to(self.prev_span()));
++                            continue;
++                        }
+                         if self.cfg_syntax {
+                             self.bump();
+                             continue;
+@@ -4982,7 +5188,7 @@ impl<'a> Parser<'a> {
                      // `match`, a loop, `const { .. }`) ends the arm at its
                      // `}` and needs no `,`, as in rustc; a `.` or `?`
                      // after it continues one expression that does.
@@ -20289,7 +21283,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      let const_block = self.peek() == Tok::Const && self.peek_at(1) == Tok::LBrace;
                      let mut block_body =
                          labeled || const_block || matches!(self.peek(), Tok::LBrace | Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For);
-@@ -5233,10 +5328,10 @@ impl<'a> Parser<'a> {
+@@ -5233,10 +5439,10 @@ impl<'a> Parser<'a> {
                  let val = if self.can_start_expr() { Some(self.expr()?) } else { None };
                  Expr::Return(val)
              }
@@ -20302,7 +21296,27 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  self.expect(Tok::Colon, "`:` after a label")?;
                  let label = Label { name, span };
                  return self.block_like_labeled(Some(label), inner_ok);
-@@ -5309,7 +5404,7 @@ impl<'a> Parser<'a> {
+@@ -5267,7 +5473,18 @@ impl<'a> Parser<'a> {
+                     return self.closure_expr(start);
+                 }
+             }
+-            Tok::Async => return Err(async_error(start)),
++            Tok::Async => {
++                self.bump();
++                let is_move = self.eat(Tok::Move);
++                if self.peek() != Tok::LBrace {
++                    return Err(async_error(start));
++                }
++                let outer = std::mem::replace(&mut self.async_body, true);
++                let first = self.ast.exprs.len();
++                let body = self.block();
++                self.async_body = outer;
++                return Ok(self.async_frame(body?, first, is_move, None, start.to(self.prev_span()), vec![]));
++            }
+             Tok::Const => {
+                 self.bump();
+                 if self.peek() == Tok::LBrace {
+@@ -5309,7 +5526,7 @@ impl<'a> Parser<'a> {
                  self.bump();
                  Expr::Underscore
              }
@@ -20311,7 +21325,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  if self.peek_at(1) == Tok::Bang {
                      return self.macro_call();
                  }
-@@ -5353,10 +5448,10 @@ impl<'a> Parser<'a> {
+@@ -5353,10 +5570,10 @@ impl<'a> Parser<'a> {
      /// An optional label after `break` or `continue` (no colon follows it there).
      fn break_label(&mut self) -> Option<Label> {
          match self.peek() {
@@ -20324,7 +21338,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                  Some(Label { name, span })
              }
              _ => None,
-@@ -5460,7 +5555,7 @@ impl<'a> Parser<'a> {
+@@ -5460,7 +5677,7 @@ impl<'a> Parser<'a> {
      /// True at a `std::mem::offset_of!` or `core::mem::offset_of!` path call.
      fn at_offset_of_path(&self) -> bool {
          let name_at = |j: usize| match self.toks.get(j).map(|t| t.tok) {
@@ -20333,7 +21347,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              _ => None,
          };
          matches!(name_at(self.pos), Some("std" | "core"))
-@@ -5482,7 +5577,7 @@ impl<'a> Parser<'a> {
+@@ -5482,7 +5699,7 @@ impl<'a> Parser<'a> {
          let mut last_text = String::new();
          loop {
              match self.peek() {
@@ -20342,7 +21356,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                      last_text = self.interner.get(s).to_string();
                      self.bump();
                  }
-@@ -5497,7 +5592,7 @@ impl<'a> Parser<'a> {
+@@ -5497,7 +5714,7 @@ impl<'a> Parser<'a> {
          }
          self.expect(Tok::Bang, "`!` after a macro name")?;
          // A definition names the macro before its group.
@@ -20351,7 +21365,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
              self.bump();
          }
          let close_of = |t: Tok| match t {
-@@ -5642,7 +5737,7 @@ impl<'a> Parser<'a> {
+@@ -5642,7 +5859,7 @@ impl<'a> Parser<'a> {
                      if self.peek() == close {
                          break;
                      }
@@ -20360,7 +21374,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..34c0200ba4de8b9bc80c8669debf96f8
                          && self.peek_at(1) == Tok::Eq
                      {
                          let name_span = self.bump().span;
-@@ -5894,16 +5989,21 @@ mod tests {
+@@ -5894,16 +6111,21 @@ mod tests {
      /// the error is L9001, not a parser stack overflow (fx-parsehang).
      #[test]
      fn right_recursion_depth_cap() {
@@ -22838,7 +23852,7 @@ index fc01334135114510c734e64d61334ecbfc3ce108..247c3b8dcf032bdc1f57382d0112f4a6
  pub mod stdpaths;
  pub mod worklist;
 diff --git a/src/resolve/worklist.rs b/src/resolve/worklist.rs
-index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5197a3c3ca43a7ec848f1d0ccb57164fd815d037 100644
+index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..6ba22c7ef6c97748f9ff13d43091a40a34cfc34a 100644
 --- a/src/resolve/worklist.rs
 +++ b/src/resolve/worklist.rs
 @@ -32,7 +32,7 @@ use crate::driver::graph::Namespace;
@@ -23676,7 +24690,29 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5197a3c3ca43a7ec848f1d0ccb57164f
          match res {
              PathRes::Done(Target::Def(def)) => {
                  if let Some(info) = self.tables.def_info.get(&def) {
-@@ -8802,7 +9047,7 @@ mod tests {
+@@ -7108,6 +7353,21 @@ impl Rewrite<'_> {
+     /// before any statement, so both cover the whole block.
+     fn stmt_item(&mut self, ast: &mut Ast, idx: u32, module: ModuleId, scopes: &mut Vec<Frame>) {
+         let Some(item) = ast.stmt_items.get(idx as usize) else { return };
++        if let ItemKind::ExternCrate(e) = &item.kind
++            && self.interner.get(e.name) == "std"
++        {
++            let name = e.rename.unwrap_or(e.name);
++            if let Some(index) = self.tables.extern_by_name(module, "std") {
++                let target = self.tables.extern_target(index);
++                if self.interner.get(name) != "_" && insert_local(scopes, name, Namespace::Type, LocalBind::Target(target), 2) {
++                    self.diags.push(Diag::new("L0106", e.span, format!("`{}` is defined more than once", self.interner.get(name)),
++                        "Rename one of the declarations."));
++                }
++            } else {
++                self.diags.push(extern_crate_not_found("std", e.name_span));
++            }
++            return;
++        }
+         // A nested item binds its name in this block at explicit rank, so
+         // an explicit `use` of the same name in the block (either order)
+         // is a duplicate. Item-to-item duplicates also fire here; collect
+@@ -8802,7 +9062,7 @@ mod tests {
          let interner = Interner::default();
          let src = "fn a() { \"x\"; 1.5; }\nmacro_rules! m { () => { (\"y\", 2.5, 'c') } }\nfn b() { \"z\"; }";
          let lexed = lexer::lex(src, FileId(0), 0, &interner).unwrap();
@@ -23685,7 +24721,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5197a3c3ca43a7ec848f1d0ccb57164f
          let (lo, hi) = macro_tok_range(&lexed.tokens, at);
          let (toks, strings) = own_def_strings(&lexed.tokens[lo..hi], &lexed.strings);
          assert!(strings.len() < lexed.strings.len(), "{strings:?} vs {:?}", lexed.strings);
-@@ -8943,6 +9188,7 @@ mod tests {
+@@ -8943,6 +9203,7 @@ mod tests {
          let root = dir.join("main.rs");
          std::fs::write(&root, text).unwrap();
          let input = CrateInput {
@@ -23693,7 +24729,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5197a3c3ca43a7ec848f1d0ccb57164f
              root_path: root,
              root_text: text.to_string(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9083,6 +9329,7 @@ mod tests {
+@@ -9083,6 +9344,7 @@ mod tests {
          let known = Known::new(&interner);
          let root = dir.join("main.rs");
          let input = CrateInput {
@@ -23701,7 +24737,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5197a3c3ca43a7ec848f1d0ccb57164f
              root_path: root.clone(),
              root_text: std::fs::read_to_string(&root).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9116,6 +9363,7 @@ mod tests {
+@@ -9116,6 +9378,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = |dir: &std::path::Path| CrateInput {
@@ -23709,7 +24745,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5197a3c3ca43a7ec848f1d0ccb57164f
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9200,6 +9448,7 @@ mod tests {
+@@ -9200,6 +9463,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -23717,7 +24753,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5197a3c3ca43a7ec848f1d0ccb57164f
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9249,6 +9498,7 @@ mod tests {
+@@ -9249,6 +9513,7 @@ mod tests {
              let root = format!("mod m;\n#[path = \"x.rs\"]\nmod {name};\nfn main() {{ println!(\"{{}}\", {name}::v() + {name}::h!()); }}\n");
              std::fs::write(dir.join("main.rs"), &root).unwrap();
              let input = CrateInput {
@@ -23725,7 +24761,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5197a3c3ca43a7ec848f1d0ccb57164f
                  root_path: dir.join("main.rs"),
                  root_text: root,
                  env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9288,6 +9538,7 @@ mod tests {
+@@ -9288,6 +9553,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -23733,7 +24769,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5197a3c3ca43a7ec848f1d0ccb57164f
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9328,6 +9579,7 @@ mod tests {
+@@ -9328,6 +9594,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -23741,7 +24777,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5197a3c3ca43a7ec848f1d0ccb57164f
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9382,6 +9634,8 @@ mod tests {
+@@ -9382,6 +9649,8 @@ mod tests {
              build_check_cfgs: Vec::new(),
              features: Vec::new(),
              deps: Vec::new(),
@@ -25976,6 +27012,20 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e
                      _ => "?",
                  }
              })
+diff --git a/src/stdload.rs b/src/stdload.rs
+index 4188bfd605e5c9d7d37d966415f66a8c8124fb14..559e5024802c4615b09f1f2c9f3265d395ab5002 100644
+--- a/src/stdload.rs
++++ b/src/stdload.rs
+@@ -65,6 +65,9 @@ fn builtin_text(rel: &str) -> Option<&'static str> {
+         "std/src/process.rs" => include_str!("../library/std/src/process.rs"),
+         "core/src/time.rs" => include_str!("../library/core/src/time.rs"),
+         "std/src/time.rs" => include_str!("../library/std/src/time.rs"),
++        "core/src/task.rs" => include_str!("../library/core/src/task.rs"),
++        "core/src/future.rs" => include_str!("../library/core/src/future.rs"),
++        "core/src/pin.rs" => include_str!("../library/core/src/pin.rs"),
+         "core/src/marker.rs" => include_str!("../library/core/src/marker.rs"),
+         "core/src/cmp.rs" => include_str!("../library/core/src/cmp.rs"),
+         "core/src/ops.rs" => include_str!("../library/core/src/ops.rs"),
 diff --git a/src/stdloc.rs b/src/stdloc.rs
 index 74e6a71b9107da083ac052be5400a4bd06a7da0e..2332412671762d8e5efdc8b2e93826ab64c851b0 100644
 --- a/src/stdloc.rs
@@ -26010,6 +27060,41 @@ index 74e6a71b9107da083ac052be5400a4bd06a7da0e..2332412671762d8e5efdc8b2e93826ab
  ];
  
  /// One marker: an index into `STD_FILES` with std's line and column, a
+diff --git a/src/stdmods.rs b/src/stdmods.rs
+index 7bd30d68a7733c76f8576fb32802ffdd7a10cf18..67758248daee167220ed13b8d179d5c4b9d6f5cf 100644
+--- a/src/stdmods.rs
++++ b/src/stdmods.rs
+@@ -185,6 +185,30 @@ pub const STD_MODULES: &[StdModule] = &[
+         full: false,
+         triggers: &["modified", "accessed"],
+     },
++    StdModule {
++        name: "__lust_core_task",
++        rel: "core/src/task.rs",
++        krate: ShippedCrate::Core,
++        paths: &[("core", "task"), ("std", "task")],
++        full: false,
++        triggers: &["async", "future", "pin", "task"],
++    },
++    StdModule {
++        name: "__lust_core_future",
++        rel: "core/src/future.rs",
++        krate: ShippedCrate::Core,
++        paths: &[("core", "future"), ("std", "future")],
++        full: false,
++        triggers: &["async", "future", "pin", "task"],
++    },
++    StdModule {
++        name: "__lust_core_pin",
++        rel: "core/src/pin.rs",
++        krate: ShippedCrate::Core,
++        paths: &[("core", "pin"), ("std", "pin")],
++        full: false,
++        triggers: &["async", "future", "pin", "task"],
++    },
+ ];
+ 
+ // `needs` gives one bit per row.
 diff --git a/src/tcc.rs b/src/tcc.rs
 index b978e5092190f63396af29c882284e1446de35d8..7c63694933c2a3c725859b2228da456cda2ce5e9 100644
 --- a/src/tcc.rs
@@ -27246,6 +28331,26 @@ index ba187fe166123a1b44107bc86df8c91c5fe0d4ef..5c4d8733a11dba5851b3c52f865d1d07
  
  /// Ranges of code points with the XID_Start property.
  pub(crate) static XID_START_RANGES: &[(u32, u32)] = &[
+diff --git a/tests/capabilities/rejected-async.rs b/tests/capabilities/rejected-async.rs
+index 08bf40958d3cd5fd5764ff8f0c65f47b1849d191..db3aaf5173c3d5b7ddd770a2d62652c13ddea78b 100644
+--- a/tests/capabilities/rejected-async.rs
++++ b/tests/capabilities/rejected-async.rs
+@@ -1,10 +1,7 @@
+-// capability: rejected: `async` functions and blocks
++// capability: rejected: `async` methods and closures
+ // expect: L0405
+-
+-async fn f() -> u32 {
+-    1
+-}
+-
+-fn main() {
+-    let _ = f();
++struct Service;
++impl Service {
++    async fn run() -> u32 { 1 }
+ }
++fn main() {}
 diff --git a/tests/daemon/mainret04_typed_entry_transition/v1.rs b/tests/daemon/mainret04_typed_entry_transition/v1.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..6edd826bb03c10098d455047da6dc693948e8d60
@@ -38136,6 +39241,34 @@ index 0000000000000000000000000000000000000000..d050497ab0ea3d8e2930d6cb66928c5d
 +        println!("bind {:?}", UnixListener::bind(LoggedPath(path)).map(|_| ()));
 +    }
 +}
+diff --git a/tests/reject/async_block.rs b/tests/reject/async_block.rs
+index 6dcf897950e0ad54b99e352a2ab25ba01288507e..ba313d478c481b545adf4809bd4349dcf07b2908 100644
+--- a/tests/reject/async_block.rs
++++ b/tests/reject/async_block.rs
+@@ -1,5 +1,4 @@
+ // expect: L0405
+ fn main() {
+-    let _f = async { 1 };
+-    println!("hi");
++    let _future = async { let _closure = || core::future::ready(1).await; };
+ }
+diff --git a/tests/reject/async_fn.rs b/tests/reject/async_fn.rs
+index 4cfa4c29eb08a1f46290655e0bf6bc17190d9cdd..f9b0d783f0326d675ec6d61f5f07b8984033c6cb 100644
+--- a/tests/reject/async_fn.rs
++++ b/tests/reject/async_fn.rs
+@@ -1,9 +1,5 @@
+ // expect: L0405
+-async fn one() -> i64 {
+-    1
+-}
+-
+-fn main() {
+-    let _f = one();
+-    println!("hi");
++trait Service {
++    async fn run() -> u32;
+ }
++fn main() {}
 diff --git a/tests/reject/closure_reads_creator_item_bound.rs b/tests/reject/closure_reads_creator_item_bound.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..4c84ddf752c2ab6f2371b0ded36e57eb597ebe42

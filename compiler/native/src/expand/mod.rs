@@ -4106,6 +4106,23 @@ impl<'a> Expander<'a> {
         if nest > 1000 {
             return Ok(trees);
         }
+        // A block extern binds here and in nested expressions, without
+        // entering the crate's extern prelude or the surrounding module.
+        let local_std = |trees: &[Tt], i: usize, interner: &Interner| {
+            trees[i].is_tok(Tok::Extern)
+                && trees.get(i + 1).is_some_and(|t| t.is_tok(Tok::Crate))
+                && matches!(tok_at(trees, i + 2).map(|t| t.tok), Some(Tok::Ident(s, _)) if interner.get(s) == "std")
+                && trees.get(i + 3).is_some_and(|t| t.is_tok(Tok::Semi))
+        };
+        let block_std = stmt_list && self.ctx.cfg.core_prelude && !self.ctx.cfg.explicit_std;
+        // Attribute-free items are visible even before their declaration.
+        // Attributed items are handled after cfg stripping below.
+        if block_std && (0..trees.len()).any(|i| {
+            (i == 0 || trees[i - 1].is_tok(Tok::Semi) || matches!(trees[i - 1], Tt::Delim(Delim::Brace, _, _)))
+                && local_std(&trees, i, self.ctx.interner)
+        }) {
+            self.local_std_modules.push(self.module.clone());
+        }
         let mut out: Vec<Tt> = Vec::with_capacity(trees.len());
         let mut pending_macro_use = false;
         let mut i = 0;
@@ -4115,6 +4132,9 @@ impl<'a> Expander<'a> {
             if let Some(first) = attr_at(&trees, i, self.ctx.interner) {
                 i = self.attr_run(&mut trees, i, first, &mut pending_macro_use, &mut out, item_list, depth)?;
                 continue;
+            }
+            if block_std && local_std(&trees, i, self.ctx.interner) && !self.std_in_scope(&self.module, false) {
+                self.local_std_modules.push(self.module.clone());
             }
             // A macro definition never reaches the parser.
             if let Some(def) = macro_rules_at(&trees, i, self.ctx.interner) {
@@ -4419,7 +4439,9 @@ impl<'a> Expander<'a> {
                 let outer_enum = std::mem::replace(&mut self.enum_body, enum_body);
                 let outer_assoc = std::mem::replace(&mut self.assoc_body, assoc_body);
                 let scope_calls = std::mem::replace(&mut self.scope_calls, self.plain_calls.len());
+                let std_depth = self.local_std_modules.len();
                 let expanded = self.expand_list(inner, depth, false, d == Delim::Brace, nest + 1);
+                self.local_std_modules.truncate(std_depth);
                 self.scope_calls = scope_calls;
                 self.enum_body = outer_enum;
                 self.assoc_body = outer_assoc;

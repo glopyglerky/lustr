@@ -7353,6 +7353,21 @@ impl Rewrite<'_> {
     /// before any statement, so both cover the whole block.
     fn stmt_item(&mut self, ast: &mut Ast, idx: u32, module: ModuleId, scopes: &mut Vec<Frame>) {
         let Some(item) = ast.stmt_items.get(idx as usize) else { return };
+        if let ItemKind::ExternCrate(e) = &item.kind
+            && self.interner.get(e.name) == "std"
+        {
+            let name = e.rename.unwrap_or(e.name);
+            if let Some(index) = self.tables.extern_by_name(module, "std") {
+                let target = self.tables.extern_target(index);
+                if self.interner.get(name) != "_" && insert_local(scopes, name, Namespace::Type, LocalBind::Target(target), 2) {
+                    self.diags.push(Diag::new("L0106", e.span, format!("`{}` is defined more than once", self.interner.get(name)),
+                        "Rename one of the declarations."));
+                }
+            } else {
+                self.diags.push(extern_crate_not_found("std", e.name_span));
+            }
+            return;
+        }
         // A nested item binds its name in this block at explicit rank, so
         // an explicit `use` of the same name in the block (either order)
         // is a duplicate. Item-to-item duplicates also fire here; collect

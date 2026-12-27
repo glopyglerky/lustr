@@ -146,7 +146,7 @@ mod tests {
             standard: false, core_size_traits: None,
         };
         let leaf = |name, id| ScalarCrate {
-            name, stable_id: id, svh: [id as u8; 16], filename_suffix: "-hash", requires_abort: false,
+            name, stable_id: id, svh: [id as u8; 16], filename_suffix: "-hash", requires_abort: false, records: Vec::new(),
             functions: alloc::vec![ScalarFunction { name: "run", path_hash: id + 100,
                 parameters: alloc::vec![crate::ScalarType::Integer(IntegerType::U64)], result: crate::ScalarType::Integer(IntegerType::U64) }], dependencies: Vec::new(),
         };

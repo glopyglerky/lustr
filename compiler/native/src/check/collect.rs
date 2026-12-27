@@ -651,6 +651,14 @@ impl Program {
     pub fn is_std_adt(&self, a: AdtId) -> bool {
         self.adts.get(a.0 as usize).is_some_and(|adt| self.std_source_span(adt.span))
     }
+    /// The private field introduced by the compiler's pin! template.
+    /// An ordinary identifier cannot contain the leading dollar sign.
+    pub fn is_pin_constructor(&self, a: AdtId, field: Sym) -> bool {
+        self.name(field) == "$pin_pointer" && self.is_std_adt(a)
+            && self.display_name(self.adt(a).name) == "Pin"
+            && self.adt(a).variants[0].fields.len() == 1
+    }
+
     /// True for BTree `range`/`range_mut` iterators: std gives them the
     /// default `size_hint` of `(0, None)`, while their inner slice
     /// iterator is exact. Paths that would hint them as the inner
@@ -5587,6 +5595,9 @@ fn collect_with_definitions_inner(
                 }
             }
             ItemKind::Use(_) => {}
+            // Resolution installed the lexical std binding on the frame.
+            // It contributes no local type or body to collect.
+            ItemKind::ExternCrate(e) if interner.get(e.name) == "std" && p.resolved.is_some() => {}
             ItemKind::Const(_) | ItemKind::Static(_) => {}
             ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Type(_) => {}
             _ => {

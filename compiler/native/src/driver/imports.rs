@@ -26,7 +26,17 @@ pub struct CargoDefinitions {
     pub stable: def::StableCrateHash,
     pub index: def::CrateId,
     pub functions: Vec<ScalarFunction>,
+    pub records: Vec<RecordDefinition>,
     pub projection: Option<ProjectionDefinition>,
+}
+
+/// A nominal type with default representation. Order, names and exact
+/// scalar identities all participate in the retained declaration generation.
+#[derive(PartialEq, Eq)]
+pub struct RecordDefinition {
+    pub name: String,
+    pub hash: def::DefPathHash,
+    pub fields: Vec<(String, ScalarType)>,
 }
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a

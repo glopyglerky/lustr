@@ -1,8 +1,8 @@
 //! An opt-in proof over the checked, borrow-checked IR. The only effects
 //! admitted by this contract are local scalar operations and calls whose
 //! callees have the same contract. Every normal path must terminate.
-//! Acyclicity is a sufficient termination argument. Loops need a different
-//! witness, even if their concrete execution would terminate.
+//! Rank the normal graph after certifying guarded countdowns. The call
+//! graph must still be acyclic.
 use crate::{
     ast::{BinOp, UnOp},
     check::collect::Program,
@@ -241,6 +241,169 @@ fn excludes_panics(body: &Body<'_>, graph: &[Vec<usize>], failures: &[usize]) ->
     false
 }
 
+// A Keep preserves the counter, but may replace any temporary. A Sub
+// writes counter - 1 to its destination. A Copy writes a local to the
+// counter. Other counter writes and kills are rejected during extraction.
+// proof: countdown start
+enum Change {
+    Keep,
+    Sub(u32),
+    Copy(u32),
+}
+
+fn descends(changes: &[Change], counter: u32) -> bool
+// proof: descends
+{
+    let mut first = 0;
+    while first < changes.len()
+    // proof: prefix
+    {
+        if !matches!(changes[first], Change::Keep) {
+            break;
+        }
+        first += 1;
+    }
+    if first == changes.len() {
+        return false;
+    }
+    let destination = match changes[first] {
+        Change::Sub(dst) => dst,
+        _ => return false,
+    };
+    let mut i = first + 1;
+    if destination != counter {
+        if i == changes.len() {
+            return false;
+        }
+        match changes[i] {
+            Change::Copy(src) if src == destination => {}
+            _ => return false,
+        }
+        i += 1;
+    }
+    while i < changes.len()
+    // proof: suffix
+    {
+        if !matches!(changes[i], Change::Keep) {
+            return false;
+        }
+        i += 1;
+    }
+    // proof: witness
+    true
+}
+// proof: countdown end
+
+// Only use a direct comparison in the header. Neither a stale boolean
+// from another block nor a counter replaced after the test can guard a
+// subtraction. The result names the nonzero successor by edge index.
+fn countdown_guard(body: &Body<'_>, header: &crate::ir::BlockData) -> Option<(u32, usize)> {
+    let Terminator::If(test, ..) = &header.term else { return None };
+    let test = scalar(test)?;
+    for stmt in header.stmts.iter().rev() {
+        match &stmt.kind {
+            StmtKind::StorageDead(id) | StmtKind::Drop(id) if *id == test => return None,
+            StmtKind::Assign(place, value) if place.local == test => {
+                let Rvalue::Bin(op, a, b) = value else { return None };
+                let (counter, reversed) = match (a, b) {
+                    (o, Operand::Const(Const::Int(0, _))) => (scalar(o)?, false),
+                    (Operand::Const(Const::Int(0, _)), o) => (scalar(o)?, true),
+                    _ => return None,
+                };
+                let decl = body.locals.get(counter as usize)?;
+                if !matches!(body.tys.kind(decl.ty), TyKind::Int(ty) if !ty.signed()) {
+                    return None;
+                }
+                if header.stmts.iter().any(|s| match &s.kind {
+                    StmtKind::Assign(p, _) => p.local == counter,
+                    StmtKind::StorageDead(id) | StmtKind::Drop(id) => *id == counter,
+                    _ => false,
+                }) {
+                    return None;
+                }
+                let edge = match op {
+                    BinOp::Ne => 0,
+                    BinOp::Eq => 1,
+                    BinOp::Gt if !reversed => 0,
+                    BinOp::Lt if reversed => 0,
+                    _ => return None,
+                };
+                return Some((counter, edge));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn unit_sub(x: &Operand, y: &Operand, counter: u32) -> bool {
+    scalar(x) == Some(counter) && matches!(y, Operand::Const(Const::Int(1, _)))
+}
+
+// Extract a single-entry path back to the same test. Every step has a
+// unique predecessor (no bypass of the guard) and one normal successor
+// (no branch around the decrement). Account for every checked subtraction,
+// even those targeting temporaries or unrelated locals.
+fn countdown(
+    body: &Body<'_>, graph: &[Vec<usize>], incoming: &[usize], head: usize, mut i: usize, counter: u32,
+) -> Option<Vec<usize>> {
+    let mut path = Vec::new();
+    let mut changes = Vec::new();
+    while i != head {
+        if i == 0 || incoming[i] != 1 || graph[i].len() != 1 || path.len() >= graph.len() {
+            return None;
+        }
+        path.push(i);
+        let block = &body.blocks[i];
+        for stmt in &block.stmts {
+            changes.push(match &stmt.kind {
+                StmtKind::Assign(p, Rvalue::Bin(BinOp::Sub, x, y)) => {
+                    if !unit_sub(x, y, counter) { return None; }
+                    Change::Sub(p.local)
+                }
+                StmtKind::Assign(p, Rvalue::Use(o)) if p.local == counter => Change::Copy(scalar(o)?),
+                StmtKind::Assign(p, _) if p.local == counter => return None,
+                StmtKind::StorageDead(id) | StmtKind::Drop(id) if *id == counter => return None,
+                _ => Change::Keep,
+            });
+        }
+        if let Terminator::Call { target, args, dest, .. } = &block.term {
+            changes.push(match (target, args.as_slice()) {
+                (CallTarget::Builtin(crate::check::Builtin::WrappingSub), [x, y])
+                    if unit_sub(x, y, counter) => Change::Sub(dest.local),
+                _ if dest.local == counter => return None,
+                _ => Change::Keep,
+            });
+        }
+        i = graph[i][0];
+    }
+    descends(&changes, counter).then_some(path)
+}
+
+// A certified nonzero edge returns to the header with a strictly smaller
+// unsigned counter, so only finitely many consecutive traversals are
+// possible. Contract those traversals for ranking only. Assertions, calls
+// and divisor checks still see the original graph, including all loop edges.
+fn terminates(body: &Body<'_>, graph: &[Vec<usize>], mut subtractions: BTreeSet<usize>) -> bool {
+    if ranked(graph) { return subtractions.is_empty(); }
+    let mut incoming = vec![0usize; graph.len()];
+    for &i in graph.iter().flatten() {
+        incoming[i] += 1;
+    }
+    let mut residual = graph.to_vec();
+    for (head, edges) in graph.iter().enumerate() {
+        if edges.len() != 2 { continue; }
+        let Some((counter, edge)) = countdown_guard(body, &body.blocks[head]) else { continue };
+        if let Some(path) = countdown(body, graph, &incoming, head, edges[edge], counter) {
+            residual[head].remove(edge);
+            for i in path {
+                subtractions.remove(&i);
+            }
+        }
+    }
+    subtractions.is_empty() && ranked(&residual)
+}
+
 fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> {
     if body.locals.iter().any(|l| !matches!(body.tys.kind(l.ty), TyKind::Unit | TyKind::Bool | TyKind::Char | TyKind::Int(_))) {
         return Err("a local requires a non-scalar ownership or drop proof");
@@ -249,6 +412,7 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
     let mut edges = vec![Vec::new(); body.blocks.len()];
     let mut calls = BTreeSet::new();
     let mut failures = Vec::new();
+    let mut subtractions = BTreeSet::new();
     let mut divisors = BTreeMap::<u32, Vec<usize>>::new();
     // Start at the actual entry. Lowering also emits disconnected
     // cleanup blocks ending in Unreachable, even after scalar operations.
@@ -278,6 +442,13 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
                         let id = scalar(y).ok_or("divisor has no scalar proof")?;
                         divisors.entry(id).or_default().push(i);
                     }
+                }
+                StmtKind::Assign(place, Rvalue::Bin(BinOp::Sub, x, y))
+                    if local(place) && operand(x) && operand(y) =>
+                {
+                    // Pending until every subtraction in this block is
+                    // covered by a single-entry countdown witness.
+                    subtractions.insert(i);
                 }
                 // All locals above are primitive and have no destructors.
                 StmtKind::Drop(_) | StmtKind::StorageDead(_) | StmtKind::FakeRead(_) => {}
@@ -313,7 +484,7 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
         }
         pending.extend(next.iter().copied());
     }
-    if !ranked(&edges) { return Err("control flow requires a termination proof"); }
+    if !terminates(body, &edges, subtractions) { return Err("control flow requires a termination proof and checked subtraction must be guarded"); }
     if !excludes_panics(body, &edges, &failures) {
         return Err("an assertion or panic is reachable or lacks a proof");
     }
@@ -364,6 +535,21 @@ impl Checked {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn countdown_requires_exactly_one_guarded_update() {
+        use super::{descends, Change::*};
+        assert!(descends(&[Keep, Sub(1), Keep], 1));
+        assert!(descends(&[Sub(2), Copy(2)], 1));
+        assert!(!descends(&[], 1));
+        assert!(!descends(&[Keep], 1));
+        assert!(!descends(&[Sub(2)], 1));
+        assert!(!descends(&[Sub(2), Copy(3)], 1));
+        assert!(!descends(&[Sub(2), Keep, Copy(2)], 1));
+        assert!(!descends(&[Sub(1), Copy(2)], 1));
+        assert!(!descends(&[Sub(1), Sub(1)], 1));
+        assert!(!descends(&[Copy(2), Sub(1)], 1));
+    }
+
     #[test]
     fn ranking_requires_a_well_formed_dag() {
         assert!(super::ranked(&[vec![1, 2], vec![2], vec![]]));

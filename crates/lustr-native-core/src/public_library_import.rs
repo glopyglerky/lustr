@@ -4,12 +4,12 @@ use std::{path::{Path, PathBuf}, sync::Arc};
 
 use crate::{
     borrowck::RegionSig,
-    check::{collect::Program, generics::{ImportedProjection, ProjectionReferent}},
+    check::{collect::{self, Program}, generics::{ImportedProjection, ProjectionReferent}},
     def,
     diag::{Diag, Span},
     driver,
     driver::graph::Namespace,
-    driver::imports::{CargoDefinitions, ProjectionDefinition, ScalarFunction, ScalarType},
+    driver::imports::{CargoDefinitions, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType},
     intern::{Interner, Sym},
     protocol::ExternMetadata,
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
@@ -129,7 +129,7 @@ impl Import {
             }
             let facts = Arc::new(CargoDefinitions {
                 alias: request.alias.clone(), crate_name: interface.name.clone(), stable: interface.stable,
-                index, functions: interface.functions, projection: None,
+                index, functions: interface.functions, records: Vec::new(), projection: None,
             });
             return Ok(Self {
                 facts, stamp: observed,
@@ -170,7 +170,13 @@ impl Import {
         let dependencies = leaf.dependencies.iter().map(|dep| Identity {
             name: dep.name.into(), svh: dep.svh, suffix: dep.filename_suffix.into(),
         }).collect();
-        let code_free = projection.as_ref().is_some_and(|item| item.code_free);
+        let code_free = projection.as_ref().is_some_and(|item| item.code_free)
+            || !leaf.records.is_empty() && leaf.functions.is_empty();
+        let records = leaf.records.iter().map(|record| RecordDefinition {
+            name: record.name.into(),
+            hash: def::DefPathHash(record.path_hash),
+            fields: record.fields.iter().map(|&(name, ty)| (name.into(), native_scalar_type(ty))).collect(),
+        }).collect();
         let projection = projection.map(|item| {
             let definition = |(name, hash): (&str, u64)| (name.into(), def::DefPathHash(hash));
             ProjectionDefinition {
@@ -192,6 +198,7 @@ impl Import {
             stable: def::StableCrateHash(leaf.stable_id),
             index,
             functions,
+            records,
             projection,
         });
         Ok(Self {
@@ -247,6 +254,47 @@ impl Import {
         (family, fact)
     }
 
+    /// Install the checked foreign shape before collect assigns local ADT
+    /// slots. The session index never substitutes for the provider DefId.
+    fn install_record(&self, program: &mut Program, record: &RecordDefinition) -> Result<(), &'static str> {
+        let def = def::DefId { krate: self.facts.index, hash: record.hash };
+        let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&def))
+            .ok_or("extern struct has no original binding")?;
+        if info.kind != ResKind::Adt || program.defs.get(def).is_some() || program.adt_by_def(def).is_some() {
+            return Err("extern struct identity conflicts with an existing definition");
+        }
+        let id = ty::AdtId(program.adts.len().try_into().map_err(|_| "too many extern record definitions")?);
+        if program.type_names.insert(info.flat, id).is_some() {
+            return Err("extern struct name conflicts with an existing definition");
+        }
+        let fields: Vec<_> = record.fields.iter().map(|(name, kind)| collect::Field {
+            name: program.interner.intern(name),
+            ty: program.tys.intern(kind.kind()),
+            span: Span::default(),
+            derive_bounds: Vec::new(),
+        }).collect();
+        program.regions.adt_fields.insert(def, vec![fields.iter().map(|field| field.ty).collect()]);
+        let variant = collect::Variant {
+            name: info.flat, shape: collect::VariantShape::Named, fields, disc: 0, non_exhaustive: false,
+        };
+        program.adts.push(collect::AdtDef::new(
+            info.flat, false, vec![variant], Default::default(), Span::default(), Default::default(), false,
+        ));
+        program.gx.adt_info.push((def, 0));
+        program.gx.adt_generics.push(Default::default());
+        program.gx.adt_envs.push(Vec::new());
+        program.gx.adt_scopes.push(Default::default());
+        program.gx.adt_instance_of.push(None);
+        let mut data = ty::defs::DefData::skeleton(
+            ty::defs::DefKind::Struct, None, info.flat, ty::defs::Vis::Pub, Span::default(),
+        );
+        data.module = info.module;
+        program.defs.insert_adt(def, id, data);
+        program.tys.register_adt(def, id);
+        program.tys.intern(ty::TyKind::Adt(def, ty::EMPTY_ARGS));
+        Ok(())
+    }
+
     fn failure(message: &str) -> Diag {
         Diag::new("L0508", Span::default(), message, "Use the actual matching Cargo metadata dependency.")
     }
@@ -298,6 +346,16 @@ impl driver::imports::Definitions for Import {
             bind(&projection.receiver.0, projection.receiver.1, ResKind::Adt, Namespace::Type, 0)?;
             bind(&projection.family.0, projection.family.1, ResKind::Trait, Namespace::Type, 0)?;
         }
+        for record in &self.facts.records {
+            bind(&record.name, record.hash, ResKind::Adt, Namespace::Type, 0)?;
+        }
+        for record in &self.facts.records {
+            let id = def::DefId { krate: self.facts.index, hash: record.hash };
+            let fields = record.fields.iter().map(|(name, _)| (interner.intern(name), VisKind::Pub)).collect();
+            if tables.field_vis.insert(id, (root, fields)).is_some() {
+                return Err(Self::failure("extern field visibility conflicts with an existing binding"));
+            }
+        }
         Ok(())
     }
 
@@ -341,6 +399,9 @@ impl driver::imports::Definitions for Import {
                 },
             );
         }
+        for record in &self.facts.records {
+            self.install_record(program, record).map_err(|message| vec![Self::failure(message)])?;
+        }
         if let Some(projection) = &self.facts.projection {
             let (family, fact) = self.projection_fact(&program.interner, projection);
             program.gx.imported_projections.get_or_insert_with(Default::default).entry(family).or_default().push(fact);
@@ -363,6 +424,22 @@ impl driver::imports::Definitions for Import {
                 || linkage.symbol != function.symbol
             {
                 return Err("checked extern signature or linkage changed".into());
+            }
+        }
+        for record in &self.facts.records {
+            let def = def::DefId { krate: self.facts.index, hash: record.hash };
+            let id = program.adt_by_def(def).ok_or("checked extern record is absent")?;
+            let adt = program.adt(id);
+            let [variant] = adt.variants.as_slice() else { return Err("extern struct variant count changed".into()); };
+            if program.tys.local_adt_of(def) != Some(id) || program.def_of_adt(id) != def
+                || adt.name != self.flat_definition(&program.interner, record.hash) || adt.is_enum || adt.non_exhaustive
+                || adt.repr != ty::layout::Repr::default() || variant.shape != collect::VariantShape::Named
+                || variant.fields.len() != record.fields.len()
+                || variant.fields.iter().zip(&record.fields).any(|(field, (name, ty))| {
+                    program.interner.get(field.name) != name || program.tys.kind(field.ty) != ty.kind()
+                })
+            {
+                return Err("checked extern struct or its fields changed".into());
             }
         }
         if let Some(projection) = &self.facts.projection {

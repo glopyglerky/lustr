@@ -988,6 +988,11 @@ fn find_body_edit(front: &Front, text: &str, edit: Edit) -> Result<NewBody, &'st
     // scopes' `allow`s: for a top-level fn, its attributes after its
     // item's own. A method's own attributes are not kept apart, so a
     // method with attributes and a nested fn resolves in full.
+    // An async fn has a synthetic return type and wrapper block. Reparse
+    // the complete item so both are rebuilt together on edits.
+    if def.qual.is_async {
+        return Err("async fn body");
+    }
     let seed: &[crate::ast::Attr] = match sub {
         None => def.attrs.get(ast.items[item].attrs.len()..).unwrap_or(&[]),
         Some(_) => &[],

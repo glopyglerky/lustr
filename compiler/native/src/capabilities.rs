@@ -1625,7 +1625,7 @@ const REJECTED: &[(&str, &str)] = &[
     ("`deny` and `forbid` of a lint lust does not check (named in the message)", "L0531"),
     ("deriving traits other than Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, and Default (named in the message)", "L0403"),
     ("`unsafe` blocks and functions", "L0404"),
-    ("`async` functions and blocks", "L0405"),
+    ("`async` methods and closures", "L0405"),
     ("moving a field out of a struct or enum (a fallback that no known program reaches)", "L9001"),
     ("`extend` with items of type `&T` into a VecDeque, BTreeSet, BTreeMap, IndexMap, or IndexSet whose element a later use fixes to `T` (their `Extend<&T>`)", "L9001"),
     ("destructuring in `let` without an initializer", "L9001"),

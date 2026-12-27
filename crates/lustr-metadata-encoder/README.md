@@ -19,7 +19,21 @@ types in this serialization crate do not themselves certify source correctness.
 The encoder checks that the definition, call and emitted-instance inventories
 are complete, unique and mutually consistent before writing any metadata.
 
-## Deliberate first boundary
+## Named records
+
+The native Cargo producer can also publish root-level public structs with
+named public integer, boolean and character fields. It records each field's
+identity, parent, position, visibility and type in the pinned Rust metadata
+tables. The native reader validates those tables before installing a type in
+the consumer. Different defining crates keep distinct identities even for
+identical names and layouts. The consumer owns layout and drop checking.
+
+The record path requires the default representation. Generic parameters,
+private fields, attributes, nested data types, reexports and record-valued
+exported function signatures still need additional metadata. The contract
+tests use both a native consumer and an independent SDK consumer.
+
+## Original producer boundary
 
 The completed native producer admits a flat `#![no_std]` library containing
 ordinary safe nongeneric functions with primitive `u64` parameters/results and

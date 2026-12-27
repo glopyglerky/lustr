@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[2] / "crates/lustr-native-core/src/publication_order.rs"
 RANKING = HERE.parents[2] / "compiler/native/src/driver/ranking.rs"
 NONZERO = RANKING.with_name("nonzero.rs")
+PURITY = RANKING.with_name("purity.rs")
 TOOLCHAIN = "1.100.1"
 SPEC = {
     "first": """ensures valid(sidecars, result), position(sidecars, result) == 0,""",
@@ -76,6 +77,36 @@ def ranking_proof(source):
     return annotate(source, annotations, "ranking")
 
 
+def countdown_proof(source):
+    start = "// proof: countdown start"
+    end = "// proof: countdown end"
+    if source.count(start) != 1 or source.count(end) != 1:
+        raise ValueError("missing countdown checker boundary")
+    code = source.split(start)[1].split(end)[0]
+    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', code) or code.count("fn ") != 1:
+        raise ValueError("unexpected countdown checker inventory")
+    annotations = {
+        "-> bool\n// proof: descends": """-> (result: bool)
+        ensures result ==> exists|k:int| single_decrement(changes, counter, k),""",
+        "// proof: witness": "assert(single_decrement(changes, counter, first as int));",
+        "// proof: prefix": """invariant
+            first <= changes.len(), unchanged(changes, 0, first as int),
+        decreases changes.len() - first,""",
+        "// proof: suffix": """invariant
+            first < changes.len(), i <= changes.len(),
+            unchanged(changes, 0, first as int),
+            changes[first as int] == Change::Sub(destination),
+            if destination == counter {
+                first + 1 <= i && unchanged(changes, first + 1, i as int)
+            } else {
+                first + 2 <= i && changes[first + 1] == Change::Copy(destination)
+                && unchanged(changes, first + 2, i as int)
+            },
+        decreases changes.len() - i,""",
+    }
+    return annotate(code, annotations, "countdown")
+
+
 def nonzero_proof(source):
     if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', source) or source.count("fn ") != 4:
         raise ValueError("unexpected nonzero checker inventory")
@@ -132,7 +163,15 @@ def prove(root, output):
     source = SOURCE.read_text()
     ranking = RANKING.read_text()
     nonzero = NONZERO.read_text()
-    proof = generate(source) + ranking_proof(ranking) + nonzero_proof(nonzero)
+    purity = PURITY.read_text()
+    proof = generate(source) + ranking_proof(ranking) + nonzero_proof(nonzero) + countdown_proof(purity)
+    if proof.count("src == destination") != 1:
+        raise ValueError("countdown temporary control missing")
+    wrong_temp = proof.replace("src == destination", "src != destination")
+    suffix = "if !matches!(changes[i], Change::Keep)"
+    if proof.count(suffix) != 1:
+        raise ValueError("countdown suffix control missing")
+    extra_write = proof.replace(suffix, "if false")
     if proof.count("if possible[from] && !possible[to]") != 1:
         raise ValueError("separation control missing")
     open_cut = proof.replace("if possible[from] && !possible[to]", "if false")
@@ -155,7 +194,9 @@ def prove(root, output):
     env.update(RUSTUP_TOOLCHAIN=TOOLCHAIN, VERUS_Z3_PATH=str(root / "z3"))
     with tempfile.TemporaryDirectory(prefix="publication-proof-") as tmp:
         for name, text, expected, phrase in [
-            ("order", proof, 0, "14 verified, 0 errors"),
+            ("order", proof, 0, "20 verified, 0 errors"),
+            ("extra_write", extra_write, 1, "invariant not satisfied"),
+            ("wrong_temp", wrong_temp, 1, "invariant not satisfied"),
             ("wrong_order", wrong_order, 1, "postcondition not satisfied"),
             ("one_sided", one_sided, 1, "postcondition not satisfied"),
             ("reversed_test", reversed_test, 1, "postcondition not satisfied"),
@@ -173,7 +214,10 @@ def prove(root, output):
     record = dict(schema="lustr-publication-proof-v1", source_sha256=digest(source.encode()),
                   proof_sha256=digest(proof.encode()), checker_manifest_sha256=digest(pins.encode()),
                   toolchain=TOOLCHAIN, verified=["first", "advance", "validates", "path_bound", "separates", "no_zero_path",
-                                                  "target", "ordered_zero", "covers", "no_failure_path"], false_success_rejected=True,
+                                                  "target", "ordered_zero", "covers", "no_failure_path", "descends",
+                                                  "keeps_value", "countdown_descent", "contracted_path_bound"],
+                  false_success_rejected=True, wrong_temp_rejected=True, extra_write_rejected=True,
+                  purity_source_sha256=digest(purity.encode()),
                   one_sided_rejected=True, reversed_test_rejected=True, wrong_order_rejected=True,
                   nonzero_source_sha256=digest(nonzero.encode()), open_cut_rejected=True,
                   rank_source_sha256=digest(ranking.encode()), equal_ranks_rejected=True,

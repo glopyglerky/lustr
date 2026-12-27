@@ -21,6 +21,12 @@ pub(crate) struct NativeTest {
     kind: u8,
 }
 
+// Closure bodies share the enclosing item's source FnDef. Attributes
+// belong to the original function only, including for async frames.
+pub(crate) fn is_test(program: &Program, id: LocalDefId) -> bool {
+    program.fn_def(id).is_test && !program.gx.closure_fns.contains_key(&id)
+}
+
 pub(crate) fn collect(program: &Program, map: &SourceMap, cwd: &Path, source: &Path) -> Result<Vec<NativeTest>, String> {
     // Pinned rustc_builtin_macros/src/test.rs classifies by the source
     // root's final directory component, including custom Cargo target paths.
@@ -32,7 +38,7 @@ pub(crate) fn collect(program: &Program, map: &SourceMap, cwd: &Path, source: &P
     let mut tests = Vec::new();
     for (index, function) in program.fns.iter().enumerate() {
         let def = function.def(&program.ast);
-        if !def.is_test {
+        if !is_test(program, LocalDefId(index as u32)) {
             continue;
         }
         if !matches!(function.loc, FnLoc::Item(_))

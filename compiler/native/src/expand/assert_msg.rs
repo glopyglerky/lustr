@@ -11,9 +11,8 @@
 // `a.b`, `#[`, `m!`.
 //
 // `cond_text` gives None for a form this printer does not model, and for
-// a text rustc breaks over several lines (more than 78 bytes; lust has
-// no line breaker): the caller rejects those with L0809, so lust never
-// prints a text that differs from rustc's.
+// line breaks outside the supported call layout. The caller rejects
+// those with L0809 to avoid inventing panic text.
 use super::*;
 use crate::diag::CtxtId;
 use crate::lexer::Tok;
@@ -237,7 +236,16 @@ fn is_punct(t: Tok) -> bool {
 fn print(toks: Vec<T>) -> Option<String> {
     let mut p = P { t: toks, i: 0 };
     let e = p.expr(R::default())?;
-    (p.i == p.t.len() && e.s.len() <= MARGIN).then_some(e.s)
+    if p.i != p.t.len() { return None; }
+    if e.s.len() <= MARGIN { return Some(e.s); }
+    // Pinned rustc_ast_pretty (5b7b37aef), pprust/state/expr.rs:
+    // argument lists use inconsistent breaks. For a single overflowing
+    // last argument keep earlier arguments together and indent by one
+    // INDENT_UNIT per enclosing call. Use parsed argument boundaries,
+    // never search the rendered text for commas (literals, nested calls).
+    let (at, indent) = e.call_break?;
+    if at > MARGIN || e.s.len() - at - 1 + indent > MARGIN || e.s.contains('\n') { return None; }
+    Some(format!("{}\n{}{}", &e.s[..at], " ".repeat(indent), &e.s[at + 1..]))
 }
 
 /// rustc's `ExprPrecedence`, lowest first.
@@ -307,11 +315,14 @@ struct Ex {
     /// A `$x:expr` fragment: its parentheses depend on pprust's precedence
     /// fixups, which this printer follows only for plain operands.
     frag: bool,
+    // Byte offset of the space after the last argument separator and
+    // the indentation of that call in a postfix chain.
+    call_break: Option<(usize, usize)>,
 }
 
 impl Ex {
     fn new(s: String, prec: Prec, kind: EK) -> Ex {
-        Ex { s, prec, kind, frag: false }
+        Ex { s, prec, kind, frag: false, call_break: None }
     }
     fn block_like(&self) -> bool {
         matches!(self.kind, EK::Block | EK::BlockLike)
@@ -673,6 +684,7 @@ impl P {
                 self.i += 1;
                 let p = e.prec < Prec::Unambiguous;
                 let dot = if !p && e.kind == EK::DotLit { " ." } else { "." };
+                let inner_break = e.call_break.filter(|_| !p);
                 let base = wrap(e, p)?;
                 match self.tok()? {
                     Tok::Ident(_, _) | Tok::Reserved(_) => {
@@ -687,8 +699,13 @@ impl P {
                             String::new()
                         };
                         if self.open(Delim::Paren) {
-                            let args = self.call_args()?;
+                            let (args, last) = self.call_args()?;
                             e = Ex::new(format!("{base}{dot}{name}{generics}({args})"), Prec::Unambiguous, EK::Other);
+                            e.call_break = if args.is_empty() {
+                                inner_break.map(|(at, indent)| (at, indent + 4))
+                            } else {
+                                last.map(|len| (e.s.len() - len - 2, 4))
+                            };
                         } else if generics.is_empty() {
                             e = Ex::new(format!("{base}{dot}{name}"), Prec::Unambiguous, EK::Field);
                         } else {
@@ -704,8 +721,9 @@ impl P {
             } else if self.open(Delim::Paren) && !(r.stmt && e.block_like()) {
                 let p = e.kind == EK::Field || e.prec < Prec::Unambiguous || e.block_like();
                 let f = wrap(e, p)?;
-                let args = self.call_args()?;
+                let (args, last) = self.call_args()?;
                 e = Ex::new(format!("{f}({args})"), Prec::Unambiguous, EK::Other);
+                e.call_break = last.map(|len| (e.s.len() - len - 2, 4));
             } else if self.open(Delim::Bracket) && !(r.stmt && e.block_like()) {
                 let p = e.prec < Prec::Unambiguous || e.block_like();
                 let b = wrap(e, p)?;
@@ -720,10 +738,11 @@ impl P {
     }
 
     /// `(a, b)` of a call: the text inside the parentheses.
-    fn call_args(&mut self) -> Option<String> {
+    fn call_args(&mut self) -> Option<(String, Option<usize>)> {
         self.i += 1;
         let (args, _) = self.list(Delim::Paren, |p| p.expr(R::default()).map(|e| e.s))?;
-        Some(args.join(", "))
+        let last = if args.len() > 1 { args.last().map(String::len) } else { None };
+        Some((args.join(", "), last))
     }
 
     fn primary(&mut self, r: R) -> Option<Ex> {

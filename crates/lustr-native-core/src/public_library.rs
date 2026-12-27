@@ -373,7 +373,7 @@ impl Owner {
             }
             let artifact_start=observed.then(std::time::Instant::now);
             let verified_source = proof.as_ref().map(|_| hash(state.source.as_bytes()));
-            let family = state.completed_family();
+            let types = state.completed_types();
             let functions = state.completed_functions()
                 .ok_or("native library returned no completed declarations")?;
             // One pass over completed calls determines both dependency lints
@@ -399,7 +399,7 @@ impl Owner {
             let metadata_context = context.as_ref().or(state.standard.then_some(base));
             let (linked, checked_metadata) = if check {
                 (None, Some(self.artifacts.check_metadata(
-                    state.generation, &state.source, functions, family, metadata_context,
+                    state.generation, &state.source, functions, types, metadata_context,
                     &mut report,
                 )?))
             } else {
@@ -598,7 +598,14 @@ impl Owner {
                             inputs.extend(observed.files);
                             environment = observed.environment;
                             if req.json && req.library_options.force_warn_unused_crate_dependencies {
-                                let used = prepared.executable_extern_uses().ok_or("executable extern lint form is not represented")?;
+                                // No library dependency can be unused when Cargo supplied
+                                // none. A block-local std import is still type checked.
+                                // Macro dependencies have their own expansion use set.
+                                let used = if executable.has_library_externs() {
+                                    prepared.executable_extern_uses().ok_or("executable extern lint form is not represented")?
+                                } else {
+                                    Default::default()
+                                };
                                 unused = executable.unused_externs(&used);
                             }
                             checked = prepared.checked_functions().len();

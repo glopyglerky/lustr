@@ -93,10 +93,28 @@ input or that the quotient meets a product requirement.
   This does not infer an authorization policy. An assertion can state
   part of that policy, and a stronger property can require facts outside
   this proof language. A rejection may indicate insufficient proof.
-* **Termination.** The compiler constructs a ranking and then checks strict
-  descent on each edge of the normal control-flow graph and local call
-  graph. Recursion and reachable loops need stronger witnesses. A decreasing
-  function of a loop counter, for example, is outside the current language.
+* **Termination.** The compiler checks a strict ranking on the call graph
+  and on the normal control-flow graph after accounting for proved loops.
+  A direct test against zero can guard an unsigned countdown. The body
+  must have one entry and a straight-line path back to the header, with
+  exactly one decrement by one, no other write to the counter and no
+  unproved effect. The remaining edges must still admit a strict ranking.
+  Recursion, arbitrary cycles and general loop invariants remain open.
+
+  ```rust
+  fn sum(mut n: u8) -> u8 {
+      let mut total = 0u8;
+      while n > 0 {
+          total = total.wrapping_add(n);
+          n -= 1;
+      }
+      total
+  }
+  ```
+
+  Replacing the decrement with `n = n.wrapping_sub(0)` fails verification
+  even if the program calls only `sum(0)`. This argument proves termination
+  and the stated purity conditions. It leaves the intended sum unspecified.
 * **Imports and edits.** A successful provider authorizes its exact metadata
   and, for linking, the corresponding archive in that compiler process.
   An embedded metadata input binds to the full archive. An ordinary
@@ -207,7 +225,11 @@ reachability under an exceptional input hypothesis, and
 exclusion of failure paths under both input conditions. Removing the
 closure check, allowing equal ranks, reversing the branch, swapping the
 ordered comparison, skipping the second input condition or reporting success after a failed sync each
-broke the proof.
+broke the proof. The countdown proof checks the exact update validator,
+strict numeric descent and a combined rank for the remaining graph and
+the unsigned counter. Substituting a different temporary or skipping
+suffix validation breaks that proof. These results assume correct
+extraction of the IR path, positive guard and corresponding transitions.
 Filesystem controls inject every rename and sync failure for batches with
 zero through two sidecars. Verus and Z3 run during qualification. Ordinary
 compiler requests execute the verified Rust decision code directly.

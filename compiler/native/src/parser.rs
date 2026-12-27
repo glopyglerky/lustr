@@ -34,7 +34,7 @@ fn unsafe_error(span: Span) -> Diag {
 }
 
 fn async_error(span: Span) -> Diag {
-    Diag::new("L0405", span, "`async` is not supported", "Use std::thread and channels.")
+    Diag::new("L0405", span, "unsupported async context", "Use an async block or a free async function for this await.")
         .requiring_rust_complement()
 }
 
@@ -178,6 +178,7 @@ pub struct Parser<'a> {
     /// True inside a fn body or a const value: an anonymous const there
     /// is checked with its body, so it gets no `Ast::anon_consts` entry.
     in_body: bool,
+    async_body: bool,
 }
 
 /// The deepest nesting lust parses (parentheses, prefix operators, blocks, types,
@@ -227,6 +228,7 @@ pub fn leading_allows(lexed: &Lexed, interner: &Interner, known: &Known) -> Vec<
         cfg_foreign: false,
         split: None,
         in_body: false,
+        async_body: false,
     };
     match p.inner_attributes() {
         Ok(inner) => inner.attrs.iter().filter(|a| is_allow(a, known)).cloned().collect(),
@@ -310,6 +312,7 @@ fn parse_tokens(
         cfg_foreign: false,
         split: None,
         in_body: false,
+        async_body: false,
     };
     p.ast.strings = strings;
     p.ast.reserve_for_tokens(toks.len());
@@ -441,6 +444,7 @@ pub fn parse_body_seeded(
         cfg_foreign: false,
         split: None,
         in_body: false,
+        async_body: false,
     };
     let (e0, p0) = (p.ast.exprs.len() as u32, p.ast.pats.len() as u32);
     // A fn body block permits inner attributes at its start.
@@ -489,6 +493,7 @@ fn probe_with(toks: &[Token], strings: &[String], interner: &Interner, known: &K
         cfg_foreign: false,
         split: None,
         in_body: false,
+        async_body: false,
     };
     f(&mut p)
 }
@@ -530,6 +535,7 @@ pub fn probe_expr_end(toks: &[Token], strings: &[String], interner: &Interner, k
         cfg_foreign: false,
         split: None,
         in_body: false,
+        async_body: false,
     };
     match p.expr() {
         Ok(_) => Ok(p.pos),
@@ -2174,7 +2180,7 @@ impl<'a> Parser<'a> {
         }
         let has_qual = qual.is_const || qual.is_async || qual.is_unsafe || qual.abi.is_some();
         let kind = match self.peek() {
-            Tok::Fn if has_qual && !(qual.is_const && !qual.is_async && !qual.is_unsafe && qual.abi.is_none()) && !self.cfg_syntax => {
+            Tok::Fn if has_qual && !((qual.is_const != qual.is_async) && !qual.is_unsafe && qual.abi.is_none()) && !self.cfg_syntax => {
                 return Err(if qual.is_async {
                     async_error(start)
                 } else if qual.is_unsafe {
@@ -2184,7 +2190,7 @@ impl<'a> Parser<'a> {
                 });
             }
             Tok::Fn => {
-                let mut def = self.fn_def()?;
+                let mut def = self.fn_def_inner_mode(false, qual.is_async && !self.cfg_syntax)?;
                 def.is_test = parsed.is_test;
                 def.vis = vis.clone();
                 // `fn_def` seeded `attrs` with the enclosing scopes' allows.
@@ -2836,6 +2842,10 @@ impl<'a> Parser<'a> {
     /// A fn definition. With `sig_only`, a trailing `;` instead of a
     /// body is a bodyless declaration (a trait method signature).
     fn fn_def_inner(&mut self, sig_only: bool) -> PResult<FnDef> {
+        self.fn_def_inner_mode(sig_only, false)
+    }
+
+    fn fn_def_inner_mode(&mut self, sig_only: bool, is_async: bool) -> PResult<FnDef> {
         self.expect(Tok::Fn, "`fn`")?;
         let (name, name_span) = self.ident()?;
         let generics = self.generics(true)?;
@@ -2951,7 +2961,9 @@ impl<'a> Parser<'a> {
             None
         } else {
             let outer = std::mem::replace(&mut self.in_body, true);
+            let outer_async = std::mem::replace(&mut self.async_body, is_async);
             let body = self.block();
+            self.async_body = outer_async;
             self.in_body = outer;
             Some(body?)
         };
@@ -2982,6 +2994,44 @@ impl<'a> Parser<'a> {
                 ));
             }
         }
+        let (body, ret) = if is_async && let Some(body) = body {
+            let output = ret.unwrap_or_else(|| self.push_ty(TyExpr::Unit, name_span));
+            let span = self.ast.block(body).span;
+            // Rust async fn owns *every* argument, even an unused one.
+            // Rebind inside the move closure so unpolled cancellation
+            // releases the parameters with the frame, never at creation.
+            let mut captures = Vec::new();
+            for (i, param) in params.iter_mut().enumerate() {
+                if !param.attrs.is_empty() {
+                    return Err(async_error(param.span));
+                }
+                let pat = if let Some(pat) = param.pat.take() {
+                    param.name = self.interner.intern(&format!("$async_arg{i}"));
+                    if matches!(self.ast.pat(pat), Pat::Wild) {
+                        self.push_pat(Pat::Binding { name: param.name, mutable: false, by_ref: false }, param.span)
+                    } else {
+                        pat
+                    }
+                } else {
+                    self.push_pat(Pat::Binding { name: param.name, mutable: param.mutable, by_ref: false }, param.span)
+                };
+                let value = self.push_expr(Expr::Path(vec![PathSeg::plain(param.name)]), param.span);
+                captures.push(Stmt::Let { pat, ty: None, init: Some(value), els: None, attrs: vec![], span: param.span });
+            }
+            let future = self.async_frame(body, e0 as usize, true, Some(output), span, captures);
+            let block = self.push_block(Block { inner_attrs: vec![], stmts: vec![], tail: Some(future), tail_attrs: vec![], span });
+            let mut path = self.future_path("Future");
+            path.last_mut().unwrap().args = GenericArgs::Angle(vec![GenericArg::Binding {
+                name: self.interner.intern("Output"),
+                span: name_span,
+                kind: BindingKind::EqTy(output),
+            }]);
+            let bound = TraitBound::Trait { binder: vec![], trait_ref: TraitRefExpr { path }, maybe: false };
+            let ty = self.push_ty(TyExpr::ImplTrait { bounds: vec![bound], captures: None }, name_span);
+            (Some(block), Some(ty))
+        } else {
+            (body, ret)
+        };
         let exprs = (e0, self.ast.exprs.len() as u32);
         let pats = (p0, self.ast.pats.len() as u32);
         Ok(FnDef {
@@ -4556,6 +4606,59 @@ impl<'a> Parser<'a> {
         self.push_expr(Expr::Closure { is_move: false, is_async: false, params, ret: None, body }, span)
     }
 
+    fn future_path(&mut self, name: &str) -> Vec<PathSeg> {
+        ["::", "core", "future", name].map(|s| PathSeg::plain(self.interner.intern(s))).to_vec()
+    }
+
+    // Construct typed closure environments in the same arena as the
+    // user's expressions. Nested frames have consumed their own awaits.
+    // The child is created lazily and the continuation remains owned by
+    // the frame until the child completes or the frame is cancelled.
+    fn async_frame(&mut self, body: BlockId, first: usize, is_move: bool, ret: Option<TyId>, span: Span, captures: Vec<Stmt>) -> ExprId {
+        let mut args = Vec::new();
+        let block = &mut self.ast.blocks[body.0 as usize];
+        let forward = block.stmts.is_empty() && block.tail_attrs.is_empty()
+            && block.tail.is_some_and(|e| matches!(self.ast.exprs[e.0 as usize], Expr::Await(_)));
+        if forward && let Some(tail) = block.tail.take()
+            && let Expr::Await(value) = self.ast.exprs[tail.0 as usize]
+        {
+            block.tail = Some(value);
+            block.stmts = captures;
+            let start = self.push_expr(Expr::Block(body), span);
+            self.ast.exprs[tail.0 as usize] = Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: start };
+            args.push(tail);
+        } else {
+            if let Some(Stmt::Expr { expr, semi: true, attrs }) = block.stmts.first()
+                && attrs.is_empty()
+                && let Expr::Await(value) = self.ast.exprs[expr.0 as usize]
+            {
+                self.ast.exprs[expr.0 as usize] = Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: value };
+                args.push(*expr);
+                block.stmts.remove(0);
+            }
+            block.stmts.splice(..0, captures);
+        }
+        // In an expression context only an immediately-ready child can
+        // be eliminated. A concrete Ready<T> parameter enforces this.
+        for i in first..self.ast.exprs.len() {
+            if let Expr::Await(value) = self.ast.exprs[i] {
+                let path = self.future_path("__lustr_ready");
+                let callee = self.push_expr(Expr::Path(path), self.ast.expr_spans[i]);
+                self.ast.exprs[i] = Expr::Call { callee, args: vec![value] };
+            }
+        }
+        if forward {
+            let path = self.future_path("__lustr_forward");
+            let callee = self.push_expr(Expr::Path(path), span);
+            return self.push_expr(Expr::Call { callee, args }, span);
+        }
+        let path = self.future_path(if args.is_empty() { "__lustr_defer" } else { "__lustr_then" });
+        let callee = self.push_expr(Expr::Path(path), span);
+        let block = self.push_expr(Expr::Block(body), span);
+        args.push(self.push_expr(Expr::Closure { is_move, is_async: false, params: vec![], ret, body: block }, span));
+        self.push_expr(Expr::Call { callee, args }, span)
+    }
+
     fn closure_expr(&mut self, start: Span) -> PResult<ExprId> {
         let is_move = self.eat(Tok::Move);
         let mut params: Vec<ClosureParam> = Vec::new();
@@ -4584,7 +4687,10 @@ impl<'a> Parser<'a> {
         if ret.is_some() && self.peek() != Tok::LBrace {
             return Err(syntax(self.span(), "expected `{` after the closure return type"));
         }
-        let body = self.nest(|p| p.expr())?;
+        let outer_async = std::mem::replace(&mut self.async_body, false);
+        let body = self.nest(|p| p.expr());
+        self.async_body = outer_async;
+        let body = body?;
         let span = start.to(self.prev_span());
         Ok(self.push_expr(Expr::Closure { is_move, is_async: false, params, ret, body }, span))
     }
@@ -4894,6 +5000,11 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     if self.peek() == Tok::Await {
+                        if self.async_body {
+                            self.bump();
+                            e = self.push_expr(Expr::Await(e), start.to(self.prev_span()));
+                            continue;
+                        }
                         if self.cfg_syntax {
                             self.bump();
                             continue;
@@ -5362,7 +5473,18 @@ impl<'a> Parser<'a> {
                     return self.closure_expr(start);
                 }
             }
-            Tok::Async => return Err(async_error(start)),
+            Tok::Async => {
+                self.bump();
+                let is_move = self.eat(Tok::Move);
+                if self.peek() != Tok::LBrace {
+                    return Err(async_error(start));
+                }
+                let outer = std::mem::replace(&mut self.async_body, true);
+                let first = self.ast.exprs.len();
+                let body = self.block();
+                self.async_body = outer;
+                return Ok(self.async_frame(body?, first, is_move, None, start.to(self.prev_span()), vec![]));
+            }
             Tok::Const => {
                 self.bump();
                 if self.peek() == Tok::LBrace {

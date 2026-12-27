@@ -3,7 +3,7 @@
 //! is consumed only as the already checked snapshot; no frontend enters here.
 use crate::{def,diag};
 use crate::driver::library::{Object as NativeObject,Snapshot,history};
-use crate::driver::library::completion::{Family, FamilyDefinition, Function};
+use crate::driver::library::completion::{Family, Function, NamedDefinition, Types};
 use lustr_metadata_encoder as metadata;
 use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
 use serde_json::{Value,json};
@@ -226,13 +226,25 @@ fn mapped_functions(functions:&[Function])->Vec<metadata::Function> {
         calls:f.calls().iter().copied().map(native_id).collect() }).collect()
 }
 
+fn definition(item: &NamedDefinition) -> metadata::NamedDefinition {
+    metadata::NamedDefinition { name: item.name.clone(), name_span: span(item.name_span), span: span(item.span) }
+}
+
+fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
+    let Some(Types::Records(records)) = types else { return Vec::new(); };
+    records.iter().map(|record| metadata::Record {
+        definition: definition(&record.definition),
+        fields: record.fields.iter().map(|(field, ty)| metadata::RecordField {
+            definition: definition(field),
+            ty: metadata::ScalarType::from_rust_name(ty.name()).expect("completed field type"),
+        }).collect(),
+    }).collect()
+}
+
 fn mapped_family(family: &Family) -> metadata::ProjectionFamily {
     use crate::check::generics::ProjectionReferent;
     let integer = |kind: crate::ty::IntTy| metadata::IntegerType::from_rust_name(kind.name())
         .expect("completed associated integer type");
-    let definition = |item: &FamilyDefinition| metadata::NamedDefinition {
-        name: item.name.clone(), name_span: span(item.name_span), span: span(item.span),
-    };
     metadata::ProjectionFamily {
         receiver: definition(&family.receiver), family: definition(&family.family), item: definition(&family.item),
         lifetime: family.lifetime.name.clone(), lifetime_span: span(family.lifetime.span),
@@ -354,7 +366,7 @@ impl Service {
     }
 
     pub(crate) fn check_metadata(
-        &mut self, generation: u64, source: &str, functions: &[Function], family: Option<&Family>,
+        &mut self, generation: u64, source: &str, functions: &[Function], types: Option<&Types>,
         dependency_context: Option<&metadata::Sdk>, report: &mut Value,
     ) -> Result<Arc<Vec<u8>>, String> {
         self.select_artifact_context(dependency_context);
@@ -377,12 +389,13 @@ impl Service {
             root_span: metadata::Span { lo: 0, hi: source.len() as u32 },
             profile: self.context.profile,
             functions: &mapped_functions(functions),
+            records: &mapped_records(types),
             emitted: &[],
             backend_helpers: &[],
             objects: &[],
         };
         let sdk = dependency_context.unwrap_or(&self.sdk);
-        let bytes = Arc::new(if let Some(family) = family {
+        let bytes = Arc::new(if let Some(Types::Family(family)) = types {
             metadata::encode_projection_check(&input, sdk, &mapped_family(family))?
         } else {
             metadata::encode_check(&input, sdk)?
@@ -420,9 +433,10 @@ impl Service {
             let input = metadata::Input {crate_name:&self.context.crate_name,metadata:&self.context.metadata,extra_filename:&self.context.extra_filename,embed_metadata,
                 source_path:self.context.source.to_str().ok_or("source path is not Unicode")?,working_directory:&self.context.cwd,
                 source:&snapshot.source,root_span:metadata::Span{lo:0,hi:snapshot.source.len() as u32},
+                records:&mapped_records(snapshot.types.as_deref()),
                 profile:self.context.profile,functions:&functions,emitted:&instances,backend_helpers:&helpers,objects:&objects};
             let sdk = dependency_context.unwrap_or(&self.sdk);
-            let encoded = if let Some(family) = &snapshot.family {
+            let encoded = if let Some(Types::Family(family)) = snapshot.types.as_deref() {
                 metadata::encode_projection_archive(&input, sdk, &mapped_family(family))?
             } else {
                 metadata::encode(&input, sdk)?
@@ -434,7 +448,7 @@ impl Service {
             files.insert(format!("{}.rmeta",self.context.crate_name),Arc::new(encoded.metadata.clone()));
             files.insert("lib.rmeta".into(),Arc::new(archive::wrapper(b".rmeta",encoded.metadata_stub.as_deref().unwrap_or(&encoded.metadata))?));
             let member_names:Vec<_>=objects.iter().map(|o|o.member.as_str()).collect();
-            let link = if snapshot.functions.is_empty() && snapshot.family.is_some() {
+            let link = if snapshot.functions.is_empty() && snapshot.types.is_some() {
                 metadata::encode_projection_link()
             } else {
                 metadata::encode_rlib_link(&member_names)?

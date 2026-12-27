@@ -2571,7 +2571,7 @@ fn gen_fn_policy(p: &Program, body: &Body, map: &SourceMap, base_line: u32, slot
     // A main or Cargo test returning Result needs the error's Debug
     // glue and the Result's own drop glue for its Termination entry.
     let test_termination = names::release()
-        && p.fn_def(body.fn_id).is_test
+        && rust_tests::is_test(p, body.fn_id)
         && p.fn_info(body.fn_id).ret != UNIT
         && has_native_termination(p, p.fn_info(body.fn_id).ret);
     if (Some(body.fn_id) == p.main || test_termination)

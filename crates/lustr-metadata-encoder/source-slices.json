@@ -743,11 +743,13 @@
       "sections": [
         "ImplTraitHeader",
         "VariantDef",
-        "VariantDiscr"
+        "VariantDiscr",
+        "FieldDef",
+        "RestrictionKind"
       ],
       "adaptation": "Decode these pinned Rust metadata records into the existing native projection interface without depending on TyCtxt.",
       "semantic_owner": "pinned Rust metadata reader",
-      "necessity": "Read the positive concrete impl and its unit receiver from the pinned original representation."
+      "necessity": "Read the positive concrete impl and its unit receiver from the pinned original representation. Decode ordered field identities and visibility for named public records."
     },
     {
       "destination": "src/encode_projection.rs",
@@ -771,11 +773,24 @@
       "sections": [
         "TyCtxt::repr_options_of",
         "ImplTraitHeader",
-        "VariantDef"
+        "VariantDef",
+        "FieldDef",
+        "RestrictionKind"
       ],
       "adaptation": "Encode the original pinned metadata record layouts from the one completed native provider declaration inventory.",
       "semantic_owner": "checked projection provider metadata",
-      "necessity": "Record the real unit receiver, trait, associated bounds, implementation and early lifetimes for original Rust consumers and the native retained resolver."
+      "necessity": "Record the real unit receiver, trait, associated bounds, implementation and early lifetimes for original Rust consumers and the native retained resolver. Preserve named public field identity, order, visibility and scalar types."
+    },
+    {
+      "destination": "src/encode_projection.rs",
+      "source": "compiler/rustc_middle/src/ty/adt.rs",
+      "source_sha256": "5d046aba4c7395e777dcce1570f72998a0c5d06d06186af4a0c11a5ed9a51437",
+      "sections": [
+        "AdtFlags::IS_STRUCT"
+      ],
+      "adaptation": "Encode the struct flag on default-representation records with named fields.",
+      "semantic_owner": "checked projection provider metadata",
+      "necessity": "Supply the correct ADT kind when reading a named record from Rust metadata."
     },
     {
       "destination": "src/encode_projection.rs",
@@ -1079,12 +1094,12 @@
     "production_source_authored": true
   },
   "adapted_sources_sha256": {
-    "src/encode.rs": "9cd0f804965b0ad2d971255daf74771101175183a9debb6611d8e19fc9fb3c06",
-    "src/encode_projection.rs": "fab478dd9125d427d0ab0fa0d01946fd394581bf5d96e829ba15fd2c3eb67cc8",
-    "src/extern_metadata.rs": "8d317026b504d34082ccc91b68d6806e3b8d0f53e76f88069112855590e43129",
+    "src/encode.rs": "6b278c5e7fcc53bb58e3c301e25c6d4f26c04ab74f1eec67b6541757dccb836f",
+    "src/encode_projection.rs": "35c0a130d1c82392671023c2dce7431ae7bbde17de8b44c6b7e99aad99c923a9",
+    "src/extern_metadata.rs": "b3308db8087e46505aebc016ebf8de101df6eb67d92d2586f1a0a68c8b9d8622",
     "src/identity.rs": "4d153100f5cfe9de796082d708518bd0d2cb4180fd17fffa9a84bd9b6b389f9f",
-    "src/lib.rs": "897197647298388563aacf3086e4b1936393feded0c0189f6bebc5de712ef759",
-    "src/sdk.rs": "87d0c0860feb1bcd503b3b4166e92ddba2e97003a7e2bd494744d99d692a3d44",
+    "src/lib.rs": "858e2aaa0f2cfe5755d9221a13c17981f8496070c7e6ce86741324d1728b4e24",
+    "src/sdk.rs": "400e740cb0fa271842b06af627fd6b7c343accc79e756feb98ade805e6a19def",
     "src/table.rs": "5ad2fa46decc550bfd5f7d23cc051c7087d4ef1f5b361b154630c122097c92bb",
     "src/upstream/codec.rs": "916922c930d3dc46c7003d65d920b6c84efa780ac5b0c06eec1586ead0216a7a",
     "src/upstream/int_overflow.rs": "bf1667be8b077b770ecc1850c3bc141dc685f4b3f2470009dc2e062ef08ca0ae",

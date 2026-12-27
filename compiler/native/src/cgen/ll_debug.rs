@@ -263,6 +263,9 @@ impl DebugFn {
                 ]);
             }
             TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::BoxDyn) => return self.trait_pointer(function, ty),
+            TyKind::Adt(..) if let CTy::Sync(kind, _) = cty(&function.body.tys, ty) => {
+                return self.sync_type(function, ty, kind);
+            }
             TyKind::Adt(..) if function.body.tys.is_exit_code(ty) => {
                 let shape = debug_layout(function, ty)?;
                 let word = debug_layout(function, int(IntTy::U8))?;
@@ -341,6 +344,76 @@ impl DebugFn {
             members.push(self.field(id, name, base, field.size, field.align.min(shape.align), offset));
         }
         self.structure(id, &name, &shape, &members);
+        Ok(id)
+    }
+
+    // Follow the native storage used by cgen/sync.rs. In particular,
+    // guard and channel values are pointers, not copies of their payload.
+    fn sync_type(&mut self, function: &FnGen<'_, '_>, ty: Ty, kind: crate::ty::sync::SyncTy) -> Result<usize, String> {
+        use crate::ty::sync::SyncTy;
+        let name = ty_name(function.p, &function.body.tys, ty);
+        let shape = debug_layout(function, ty)?;
+        let element = || function.body.tys.adt_first_ty_arg(ty).ok_or_else(|| format!("missing debug payload in {name}"));
+        if kind.is_cell_struct() {
+            let words = super::sync::cell_words(kind);
+            let labels: &[&str] = match kind {
+                SyncTy::Mutex => &["st", "poison"],
+                SyncTy::RwLock => &["st", "wn", "poison"],
+                _ => &["st"],
+            };
+            let mut fields = labels.iter().zip(words).map(|(n, t)| ((*n).to_string(), int(*t))).collect::<Vec<_>>();
+            fields.push(("value".into(), element()?));
+            return self.aggregate(function, ty, name, &fields, shape);
+        }
+        // Runtime records have C field order. Reconstruct offsets from
+        // their word types, then check the complete representation.
+        let (u32_ty, u64_ty) = (int(IntTy::U32), int(IntTy::U64));
+        let runtime: &[(&str, Ty)] = match kind {
+            SyncTy::Scope => &[("live", u32_ty), ("panicked", u32_ty)],
+            SyncTy::Barrier => &[("lock", u32_ty), ("seq", u32_ty), ("count", u64_ty), ("gen", u64_ty), ("n", u64_ty)],
+            SyncTy::Duration => &[("secs", u64_ty), ("nanos", u32_ty)],
+            SyncTy::ThreadBuilder => &[("name", crate::ty::STRING), ("stack", u64_ty), ("has_name", crate::ty::BOOL), ("has_stack", crate::ty::BOOL)],
+            _ => &[],
+        };
+        if !runtime.is_empty() {
+            let layouts = runtime.iter().map(|(_, t)| debug_layout(function, *t)).collect::<Result<Vec<_>, _>>()?;
+            let record = layout::struct_layout(&layouts, Repr { kind: ReprKind::C, ..Repr::default() })
+                .map_err(|_| format!("invalid native debug fields for {name}"))?;
+            if shape.size != record.size || shape.align != record.align {
+                return Err(format!("unexpected native record layout for {name}"));
+            }
+            let fields = runtime.iter().map(|&(label, value)| (label.to_string(), value)).collect::<Vec<_>>();
+            return self.aggregate(function, ty, name, &fields, record);
+        }
+        let id = self.reserve_type(ty, &name);
+        if kind.guard().is_some() || matches!(kind, SyncTy::Sender | SyncTy::SyncSender | SyncTy::Receiver
+            | SyncTy::Thread | SyncTy::JoinHandle | SyncTy::ScopedJoinHandle | SyncTy::Arc | SyncTy::ArcWeak)
+        {
+            if shape.size != layout::ptr_layout().size || shape.align != layout::ptr_layout().align {
+                return Err(format!("unexpected native pointer layout for {name}"));
+            }
+            self.entries[id] = format!("!DIDerivedType(tag: DW_TAG_pointer_type, name: {}, baseType: null, size: {})",
+                quote(&name), shape.size * 8);
+            return Ok(id);
+        }
+        let (label, value) = match kind {
+            SyncTy::PoisonError | SyncTy::SendError => ("__0", element()?),
+            SyncTy::Condvar => ("state", int(IntTy::U32)),
+            SyncTy::ThreadId => ("id", int(IntTy::U64)),
+            SyncTy::BarrierWaitResult => ("leader", crate::ty::BOOL),
+            SyncTy::JoinError if shape.size == 0 => {
+                self.structure(id, &name, &shape, &[]);
+                return Ok(id);
+            }
+            _ => ("value", kind.atomic_value().ok_or_else(|| format!("unrepresented synchronization debug type {name}"))?.ty()),
+        };
+        let word = debug_layout(function, value)?;
+        if shape.size != word.size || shape.align != word.align {
+            return Err(format!("Rust debug payload layout differs from {name}"));
+        }
+        let base = self.ty(function, value)?;
+        let field = self.field(id, label, base, word.size, word.align, 0);
+        self.structure(id, &name, &shape, &[field]);
         Ok(id)
     }
 

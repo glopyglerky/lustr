@@ -185,6 +185,30 @@ pub const STD_MODULES: &[StdModule] = &[
         full: false,
         triggers: &["modified", "accessed"],
     },
+    StdModule {
+        name: "__lust_core_task",
+        rel: "core/src/task.rs",
+        krate: ShippedCrate::Core,
+        paths: &[("core", "task"), ("std", "task")],
+        full: false,
+        triggers: &["async", "future", "pin", "task"],
+    },
+    StdModule {
+        name: "__lust_core_future",
+        rel: "core/src/future.rs",
+        krate: ShippedCrate::Core,
+        paths: &[("core", "future"), ("std", "future")],
+        full: false,
+        triggers: &["async", "future", "pin", "task"],
+    },
+    StdModule {
+        name: "__lust_core_pin",
+        rel: "core/src/pin.rs",
+        krate: ShippedCrate::Core,
+        paths: &[("core", "pin"), ("std", "pin")],
+        full: false,
+        triggers: &["async", "future", "pin", "task"],
+    },
 ];
 
 // `needs` gives one bit per row.
