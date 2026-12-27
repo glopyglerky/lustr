@@ -16,12 +16,15 @@ from bitvectors import Counterexample, prove, require
 TARGET = "x86_64-unknown-linux-gnu"
 BUILD = ["build", "--frozen", "--jobs", "1", "--message-format=json"]
 PROFILE = {"debug_assertions": True, "overflow_checks": True, "panic_abort": True}
-CRATES = {"gates": ("enabled", "decide", "choose", "permits"), "relay": ("route",)}
+CRATES = {"gates": ("enabled", "decide", "choose", "permits", "blocks"), "relay": ("route",)}
 FIXTURE = {
     "gates/src/lib.rs": """#![no_std]
 pub struct Gate { pub active: bool }
 impl Gate {
     pub fn permits(self, ch: char) -> bool { self.active && ch != 'x' }
+}
+impl Gate {
+    pub fn blocks(self, ch: char) -> bool { !self.active || ch == 'x' }
 }
 fn enabled(active: bool, ch: char) -> bool { active && ch != 'x' }
 pub fn decide(active: bool, ch: char) -> bool { !enabled(!active, ch) }
@@ -87,15 +90,23 @@ def negative_control(modules, native, rust, assemble):
     require(len(conversions) == 2, "expected both imported bool arguments")
     start, end = conversions[1].span(1)
     mutant = ir[:start] + "0" + ir[end:]
-    assemble(mutant)
-    try:
-        prove({**modules, "route": mutant}, native, rust)
-    except Counterexample as error:
-        require(str(error) == "route(False, U+0000) returned 122, expected 0",
-                f"unexpected counterexample {error}")
-        return {"mutation": "route second trunc i8 operand set to 0",
-                "ir_sha256": sha(mutant.encode()), "counterexample": str(error)}
-    raise ValueError("mutated translation passed")
+
+    def expect_failure(name, changed, witness):
+        assemble(changed)
+        try:
+            prove({**modules, name: changed}, native, rust)
+        except Counterexample as error:
+            require(str(error) == witness, f"unexpected counterexample {error}")
+            return {"ir_sha256": sha(changed.encode()), "counterexample": str(error)}
+        raise ValueError(f"mutated {name} translation passed")
+
+    route = expect_failure("route", mutant, "route(False, U+0000) returned 122, expected 0")
+    gate = modules["blocks"]
+    require(gate.count("icmp eq i32 ") == 1, "unexpected second method comparison")
+    blocks = expect_failure("blocks", gate.replace("icmp eq i32 ", "icmp ne i32 "),
+                            "blocks(True, U+0000) returned 1, expected 0")
+    return {"route": {**route, "mutation": "second trunc i8 operand set to 0"},
+            "blocks": {**blocks, "mutation": "char comparison inverted"}}
 
 
 def bind_artifacts(root, messages, reports, identities, run, assemble):
@@ -136,13 +147,17 @@ def bind_artifacts(root, messages, reports, identities, run, assemble):
         require(symbols.read_text().splitlines() == mapping, "unexpected symbol map")
         artifacts[crate] = {"rlib_sha256": digest(archive), "rmeta_sha256": digest(metadata),
                             "symbols_sha256": digest(symbols), "functions": {}}
+        crate_prefix = None
         for name, obj in objects.items():
             native[name], rust[name] = obj["native_symbol"], obj["rust_symbol"]
-            owner = "NtB2_4Gate" if name == "permits" else ""
-            prefix = "_RNvMC" if owner else "_RNvC"
-            require(re.fullmatch(r"f_[0-9a-f]{16}", native[name]) and
-                    re.fullmatch(rf"{prefix}\w+_{len(crate)}{crate}{owner}{len(name)}{name}", rust[name]),
-                    f"{name} symbol binding")
+            # The impl ordinal changes both the path and the crate backreference.
+            prefix, owner = {"permits": ("M", "NtB2_4Gate"),
+                             "blocks": ("Ms_", "NtB4_4Gate")}.get(name, ("", ""))
+            symbol = re.fullmatch(
+                rf"_RNv{prefix}(Cs[0-9a-zA-Z]*_{len(crate)}{crate}){owner}{len(name)}{name}", rust[name])
+            require(re.fullmatch(r"f_[0-9a-f]{16}", native[name]) and symbol, f"{name} symbol binding")
+            require(crate_prefix is None or symbol[1] == crate_prefix, f"{name} crate identity")
+            crate_prefix = symbol[1]
             member = obj["member"]
             require(re.fullmatch(rf"{crate}_([0-9a-f]{{16}})\.o", member), "invalid member")
             base = "staging/native_" + member[len(crate) + 1:-2]
@@ -183,7 +198,7 @@ def check_machine_code(root, env, run, reports, artifacts, rust):
     # receiver. No Rust code is recompiled for the executable comparison.
     declarations = []
     for name in CRATES["gates"] + CRATES["relay"]:
-        ty = "_Bool" if name in ("permits", "enabled", "decide") else "unsigned"
+        ty = "_Bool" if name in ("permits", "blocks", "enabled", "decide") else "unsigned"
         declarations.append(f'extern {ty} {name}(_Bool, unsigned) __asm__("{rust[name]}");')
     harness = ("\n".join(declarations) + r"""
 int main(void) {
@@ -191,6 +206,7 @@ int main(void) {
     for (unsigned a = 0; a < 2; ++a) {
         for (unsigned c = 0; c < 0x110000; ++c) {
             if (c >= 0xd800 && c <= 0xdfff) continue;
+            if (blocks(a, c) != (!a || c == 'x')) return 17;
             if (permits(a, c) != (a && c != 'x')) return 11;
             if (enabled(a, c) != (a && c != 'x')) return 12;
             if (decide(a, c) != (a || c == 'x')) return 13;
@@ -224,7 +240,16 @@ int main(void) {
         "fault.o", "mutated.o")
     rejected = link_and_run("faulty", {**objects, "permits": root / "mutated.o"}, 11)
     require(executable != rejected, "machine-code control reproduced the original executable")
-    return {"inputs_per_function": 2_224_128, "harness_sha256": sha(harness),
+    # Keep both valid method bodies and signatures. Exchange only the exported
+    # names, as a bad impl-to-symbol mapping would do.
+    swapped = objects.copy()
+    for name, other in (("blocks", "permits"), ("permits", "blocks")):
+        swapped[name] = root / f"wrong-{name}.o"
+        run("llvm-objcopy", "--redefine-sym", f"{rust[name]}={rust[other]}", objects[name], swapped[name])
+    wrong_owner = link_and_run("wrong-method", swapped, 17)
+    require(wrong_owner != executable, "method exchange reproduced the original executable")
+    return {"inputs_per_function": 2_224_128,
+            "swapped_method_symbols": {"executable_sha256": wrong_owner, "rejected_status": 17}, "harness_sha256": sha(harness),
             "executable_sha256": executable, "mutant_sha256": rejected,
             "mutation": "Gate::permits char comparison inverted", "rejected_status": 11}
 
@@ -287,13 +312,13 @@ def verify(kit, root):
             "build changed the fixture")
     require(all(digest(p) == identities[n] for n, p in inputs.items()), "verification inputs changed")
     return {
-        "schema": "lustr-bool-char-ir-v2", "machine_code": machine, "target": TARGET, "profile": PROFILE,
+        "schema": "lustr-bool-char-ir-v3", "machine_code": machine, "target": TARGET, "profile": PROFILE,
         "cargo_args": BUILD, "trace": trace, "LUSTR_DENY_RUST_DRIVER": "1",
         "input_sha256": identities, "fixture_sha256": {p: sha(t.encode()) for p, t in FIXTURE.items()},
         "artifacts": artifacts, "verified_inputs_per_function": counts, "negative_control": control,
         "statement": {
             "inputs": "bool (i1 zeroext), char (i32 Unicode scalar), all pairs",
-            "outputs": "permits, enabled and decide return bool, choose and route return char",
+            "outputs": "permits, blocks, enabled and decide return bool, choose and route return char",
             "property": "total and equal to bitvectors.specification on every input",
             "assumptions": "defined inputs, natural alignment, isolated stack slots, direct linked calls",
             "scope": "LLVM IR proof and exhaustive execution of these linked members only",

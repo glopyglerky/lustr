@@ -16,7 +16,7 @@ fallback. The runner accepts no external fixture, model, or cached proof.
 
 ## Claim
 
-For each of the five functions in [the fixed two-crate fixture](verify.py),
+For each of the six functions in [the fixed two-crate fixture](verify.py),
 the emitted LLVM function terminates with the following result for every
 defined pair of Rust inputs. There are 2,224,128 pairs per function. The
 first input ranges over both booleans and the second over all 1,112,064
@@ -25,6 +25,7 @@ Unicode scalar values, including noncharacters and excluding surrogates.
 | Function of `a: bool` and `c: char` | Independent expected result |
 | --- | --- |
 | `gates::Gate::permits` (by-value receiver with field `a`) | True exactly when `a` and `c != 'x'` |
+| `gates::Gate::blocks` (second inherent implementation) | True exactly when `!a` or `c == 'x'` |
 | `gates::enabled` (private) | True exactly when `a` and `c != 'x'` |
 | `gates::decide` | True exactly when `a` or `c == 'x'` |
 | `gates::choose` | `c` when `a` and `c != 'x'`, otherwise `'z'` |
@@ -76,13 +77,19 @@ values through the complete call graph.
 5. The runner changes the second `trunc i8` in the emitted caller to take
    zero. This well-typed mutation must assemble and fail the same decision
    procedure with `route(false, U+0000)` returning 122 instead of 0.
-   A parser, build, or hash failure cannot satisfy this control.
+   Changing `blocks` from `icmp eq` to `icmp ne` must separately yield
+   `blocks(true, U+0000)` returning true instead of false.
+   A parser, build, or hash failure cannot satisfy either control.
 
-6. A C caller linked with the five exact renamed objects repeats the
+6. A C caller linked with the six exact renamed objects repeats the
    computation on every defined input, including both values of the
    single-field boolean receiver. It checks the loop count and each
-   result. A second link replaces only the method with its comparison
-   inverted. That executable must return 11 from the method check.
+   result. A second link inverts the comparison in `Gate::permits` and
+   must return 11. A third exchanges the exported names of `permits`
+   and `blocks` without changing the caller, bodies or signatures.
+   It must return 17 from the `blocks` check. The runner also checks the
+   impl ordinal, crate backreference and common crate identity in the
+   original method symbols before linking.
    Compiler failures, signals and failures in other checks are rejected.
 
 ## Trust and limits

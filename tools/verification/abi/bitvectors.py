@@ -33,8 +33,8 @@ def column(bit):
 # OR and XOR operate on all Unicode lanes independently, with no carries.
 CHAR = tuple(column(bit) for bit in range(32))
 BOOL = "zeroext i1"
-RESULT = {"permits": BOOL, "enabled": BOOL, "decide": BOOL, "choose": "i32", "route": "i32"}
-CALLS = {"permits": (), "enabled": (), "decide": ("enabled",), "choose": ("enabled",),
+RESULT = {"permits": BOOL, "blocks": BOOL, "enabled": BOOL, "decide": BOOL, "choose": "i32", "route": "i32"}
+CALLS = {"permits": (), "blocks": (), "enabled": (), "decide": ("enabled",), "choose": ("enabled",),
          "route": ("decide", "choose")}
 
 
@@ -46,6 +46,7 @@ def specification(active):
     filtered = tuple((c & ~x) | (d & x) for c, d in zip(CHAR, fallback, strict=True))
     return {
         "permits": (DOMAIN ^ x if active else 0,),
+        "blocks": (x if active else DOMAIN,),
         "enabled": (DOMAIN ^ x if active else 0,),
         "decide": (DOMAIN if active else x,),
         "choose": filtered if active else fallback,
@@ -129,9 +130,10 @@ def execute(program, name, active, ch):
                 return value(m[1], 8)[:1]
             if m := re.fullmatch(r"xor i8 (%\w+), ([01])", expr):
                 return tuple(x ^ y for x, y in zip(value(m[1], 8), literal(8, m[2]), strict=True))
-            if m := re.fullmatch(r"icmp ne i(8|32) (%\w+), ([0-9]+)", expr):
-                size = int(m[1])
-                return (difference(value(m[2], size), literal(size, m[3])),)
+            if m := re.fullmatch(r"icmp (eq|ne) i(8|32) (%\w+), ([0-9]+)", expr):
+                size = int(m[2])
+                different = difference(value(m[3], size), literal(size, m[4]))
+                return (different if m[1] == "ne" else DOMAIN ^ different,)
             if m := re.fullmatch(r"load i(8|32), ptr (%\w+)(?:, align ([0-9]+))?(.*)", expr):
                 size = memory(m[1], m[2], m[3])
                 upper = 2 if size == 8 else LIMIT
