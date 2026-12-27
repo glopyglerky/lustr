@@ -5796,6 +5796,14 @@ fn split(mut x: u16, mut y: u32) {
     while 6 < x { x = x - 7; }
     while 12 <= y { y = y.wrapping_sub(9); }
 }
+fn branch(mut t: u32, yes: bool) -> u32 {
+    while t >= 7 {
+        if t == 9 { t -= 1; continue; }
+        if yes { t -= 6; } else { t = t.wrapping_sub(5); }
+        let _flag = if t > 0 { yes } else { false };
+    }
+    t
+}
 fn exact(mut z: u8) {
     while z == 255 { z -= 255; }
 }
@@ -5807,6 +5815,8 @@ fn main() {
     split(7, 12);
     split(255, 128);
     exact(255);
+    let _left = branch(9, true);
+    let _right = branch(29, false);
 }
 "#;
     f.source("src/main.rs", valid);
@@ -5820,6 +5830,12 @@ fn main() {
     // Same-width body edits must invalidate both the bound and the step.
     // Every call passes 7 for step, but the function must work for all inputs.
     for (label, invalid) in [
+        ("branch-stall", valid.replace("t -= 6;", "t = t;")),
+        ("branch-overshoot", valid.replace("t.wrapping_sub(5)", "t.wrapping_sub(8)")),
+        ("branch-twice", valid.replace("t -= 6;", "t -= 6; t -= 1;")),
+        ("branch-bypass", valid.replace("t -= 1; continue;", "continue;")),
+        ("branch-post-join", valid.replace("let _flag =", "t -= 1; let _flag =")),
+        ("branch-cycle", valid.replace("t -= 6;", "while yes {} t -= 6;")),
         ("weak", valid.replace("n >= 7", "n >= 6")),
         ("overshoot", valid.replace("n -= 7", "n -= 8")),
         ("zero", valid.replace("n -= 7", "n -= 0")),

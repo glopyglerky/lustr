@@ -324,6 +324,26 @@ fn descends(changes: &[Change], counter: u32, minimum: u128) -> bool
     // proof: witness
     true
 }
+
+// A segment runs between forks and joins. It must preserve the
+// counter, or consume the iteration's single guaranteed decrement.
+fn advance_segment(changes: &[Change], counter: u32, minimum: u128, decreased: bool) -> Option<bool>
+// proof: advance_segment
+{
+    let mut j = 0;
+    while j < changes.len()
+    // proof: segment_prefix
+    {
+        if !matches!(changes[j], Change::Keep) {
+            if decreased || !descends(changes, counter, minimum) {
+                return None;
+            }
+            return Some(true);
+        }
+        j += 1;
+    }
+    Some(decreased)
+}
 // proof: countdown end
 
 struct Guard {
@@ -375,24 +395,52 @@ fn countdown_guard(body: &Body<'_>, header: &crate::ir::BlockData) -> Option<Gua
     None
 }
 
-// Extract a single-entry path back to the same test. Every step has a
-// unique predecessor (no bypass of the guard) and one normal successor
-// (no branch around the decrement). Account for every checked subtraction,
-// even those targeting temporaries or unrelated locals.
+// A loop body may branch, join and continue. Start with the guarded
+// edge and schedule each segment only after every incoming edge has
+// supplied the same progress fact. A bypass or an interior cycle leaves
+// at least one join waiting. No enumeration of branch combinations.
 fn countdown(
     body: &Body<'_>, graph: &[Vec<usize>], incoming: &[usize], head: usize, guard: &Guard,
 ) -> Option<Vec<usize>> {
-    let counter = guard.counter;
-    let mut i = graph[head][guard.edge];
-    let mut path = Vec::new();
-    while i != head {
-        if i == 0 || incoming[i] != 1 || graph[i].len() != 1 || path.len() >= graph.len() {
-            return None;
+    let entry = graph[head][guard.edge];
+    if entry == head || entry == 0 || incoming[entry] != 1 { return None; }
+    let mut ready = vec![(entry, false)];
+    let mut joins = BTreeMap::new();
+    let mut covered = Vec::new();
+    let mut returned = false;
+    while let Some((mut i, decreased)) = ready.pop() {
+        let start = covered.len();
+        loop {
+            if covered.len() >= graph.len() || graph[i].is_empty() { return None; }
+            covered.push(i);
+            let [next] = graph[i].as_slice() else { break };
+            if *next == head || incoming[*next] != 1 { break; }
+            if *next == 0 { return None; }
+            i = *next;
         }
-        path.push(i);
-        i = graph[i][0];
+        let changes = segment_changes(body, &covered[start..], guard)?;
+        let after = advance_segment(&changes, guard.counter, guard.minimum, decreased)?;
+        for &next in &graph[i] {
+            if next == head {
+                if !after { return None; }
+                returned = true;
+                continue;
+            }
+            if next == 0 { return None; }
+            let (seen, progress) = joins.entry(next).or_insert((0usize, after));
+            if *progress != after { return None; }
+            *seen += 1;
+            if *seen == incoming[next] {
+                joins.remove(&next);
+                ready.push((next, after));
+            }
+        }
     }
+    (returned && joins.is_empty()).then_some(covered)
+}
 
+fn segment_changes(body: &Body<'_>, path: &[usize], guard: &Guard) -> Option<Vec<Change>> {
+    let counter = guard.counter;
     // Look backwards to distinguish a wrapping update via a temporary
     // from a total wrapping calculation unrelated to the counter write.
     // Checked subtraction is always an obligation, even for unused results.
@@ -423,7 +471,7 @@ fn countdown(
         }
     }
     changes.reverse();
-    descends(&changes, counter, guard.minimum).then_some(path)
+    Some(changes)
 }
 
 // A certified nonzero edge returns to the header with a strictly smaller
@@ -598,6 +646,18 @@ mod tests {
         assert!(descends(&[Sub(1, u128::MAX)], 1, u128::MAX));
         assert!(!descends(&[Sub(1, 0)], 1, 8));
         assert!(!descends(&[Sub(2, 9), Copy(2)], 1, 8));
+    }
+
+    #[test]
+    fn branches_preserve_or_consume_one_decrement() {
+        use super::{advance_segment, Change::*};
+        for prior in [false, true] {
+            assert_eq!(advance_segment(&[], 0, 5, prior), Some(prior));
+            assert_eq!(advance_segment(&[Keep, Keep], 0, 5, prior), Some(prior));
+            assert_eq!(advance_segment(&[Sub(0, 6)], 0, 5, prior), None);
+            assert_eq!(advance_segment(&[Copy(3)], 0, 5, prior), None);
+            assert_eq!(advance_segment(&[Sub(2, 1), Copy(2)], 0, 5, prior), (!prior).then_some(true));
+        }
     }
 
     #[test]

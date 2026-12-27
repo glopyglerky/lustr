@@ -103,6 +103,40 @@ verus! {
         }
     }
 
+    // Apply this invariant independently to either successor of a fork.
+    // A join requires the same bit on every incoming edge. In particular,
+    // no route to a back edge with the bit set can preserve the initial value.
+    spec fn segment(changes: &[Change], counter: u32, minimum: u128, before: bool, after: bool) -> bool {
+        (before == after && unchanged(changes, 0, changes.len() as int)) ||
+        (!before && after && exists|k:int| single_decrement(changes, counter, minimum, k))
+    }
+    spec fn progress(initial: u128, value: int, decreased: bool) -> bool {
+        if decreased { 0 <= value < initial } else { value == initial }
+    }
+    proof fn segment_progress(
+        changes: &[Change], counter: u32, trace: Seq<State>, before: bool, after: bool,
+        op: &BinOp, reversed: bool, bound: u128, edge: usize, minimum: u128, initial: u128,
+    )
+        requires
+            executes(changes, counter, trace),
+            guarded(op, reversed, bound, edge, minimum),
+            on_edge(op, reversed, bound, edge, initial),
+            progress(initial, trace[0](counter), before),
+            segment(changes, counter, minimum, before, after),
+        ensures
+            progress(initial, trace.last()(counter), after),
+            forall|k:int| 0 <= k < changes.len() ==> match #[trigger] changes[k] {
+                Change::Sub(_, step) => 0 < step <= trace[k](counter),
+                _ => true,
+            },
+    {
+        if before == after {
+            keeps_value(changes, counter, trace, 0, changes.len() as int);
+        } else {
+            countdown_descent(changes, counter, trace, op, reversed, bound, edge, minimum, initial);
+        }
+    }
+
     // Count each completed traversal of a certified chain as one step
     // back to its header. All other transitions use the residual graph.
     // Even a fresh maximum counter at every new header fits this bound.

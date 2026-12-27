@@ -291,7 +291,7 @@
     "compiler/native/src/driver/imports.rs": "13c061eaf11f6b989dbe56cea081e4250217548629ba27fc7913ab1cfc660de5",
     "compiler/native/src/resolve/worklist.rs": "a0972c41024e01578d9556e2396c340adb808df6aa63b6416137d2931d355301",
     "compiler/native/src/resolve/imports.rs": "3430a738b3b99c4fa18507cd3fe8da30e46b529ca755f3bdb382b856604286a5",
-    "compiler/native/src/driver/purity.rs": "268b4c922c882888d4ef28b0e6aeadebb94ee3957e87d8e369229da42d30f603",
+    "compiler/native/src/driver/purity.rs": "9bdd50f514c37e52bb3276bd1f13f2c2a61fb36ea390778c5aebc7fd54e47ae6",
     "compiler/native/src/driver/ranking.rs": "319f18bbb8d017152b807cf13339cfcbbedf3e4d1aede75f894fef5d8211635e",
     "compiler/native/src/driver/nonzero.rs": "ddd65829d73ed30e0fed67e93c43d706ccd46f32fb8ea57c148969c769298d2e",
     "compiler/native/src/driver/graph.rs": "60e83bdea08e4121a59047085834df3e159af534d96d86399b123b86456d81ff",
