@@ -1,0 +1,64 @@
+{
+  "build": {
+    "inventory": {
+      "collected": 1354,
+      "files": 24,
+      "provider": {
+        "closures": 5,
+        "instances": 3,
+        "plain": 76,
+        "stubs": 0,
+        "templates": 39,
+        "unclassified": 0
+      },
+      "provider_const_fns": 17,
+      "provider_enums": 23,
+      "provider_impls": 44,
+      "provider_structs": 42,
+      "provider_traits": 0,
+      "scanned": 1169,
+      "shipped": {
+        "closures": 12,
+        "instances": 73,
+        "plain": 784,
+        "stubs": 73,
+        "templates": 289,
+        "unclassified": 0
+      }
+    },
+    "status": 101
+  },
+  "check": {
+    "inventory": {
+      "collected": 1291,
+      "files": 24,
+      "provider": {
+        "closures": 5,
+        "instances": 0,
+        "plain": 76,
+        "stubs": 0,
+        "templates": 39,
+        "unclassified": 0
+      },
+      "provider_const_fns": 17,
+      "provider_enums": 23,
+      "provider_impls": 44,
+      "provider_structs": 42,
+      "provider_traits": 0,
+      "scanned": 1169,
+      "shipped": {
+        "closures": 0,
+        "instances": 25,
+        "plain": 784,
+        "stubs": 73,
+        "templates": 289,
+        "unclassified": 0
+      }
+    },
+    "status": 101
+  },
+  "compiler_revision": "9956a327de8cdcefe00d55d04866cddab65b7719",
+  "fixture_revision": "012f00212af4ee74d3254914600e455301320cb1",
+  "private_source": true,
+  "profile": "developer"
+}

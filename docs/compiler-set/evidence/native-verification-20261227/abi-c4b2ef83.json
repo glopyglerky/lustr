@@ -1,0 +1,159 @@
+{
+  "LUSTR_DENY_RUST_DRIVER": "1",
+  "artifacts": {
+    "gates": {
+      "functions": {
+        "blocks": {
+          "ir_sha256": "580631342ec4b3a9bdef517408b8b5e453dcc0f09e9024cc3da5918ef142ed1f",
+          "llvm_ir": "; lust release LLVM IR unit\nsource_filename = \"lust.c\"\n\ndeclare i32 @__gcc_personality_v0(...)\n\n; cost 6\n; blocks\ndefine zeroext i1 @f_cd4a762eb7831e06(i1 zeroext noundef %incoming1, i32 noundef %p2) nounwind {\nentry:\n  %l0 = alloca i8, align 1\n  %l3 = alloca i8, align 1\n  %p1 = zext i1 %incoming1 to i8\n  %l1 = alloca i8, align 1\n  store i8 %p1, ptr %l1\n  %l2 = alloca i32, align 4\n  store i32 %p2, ptr %l2\n  br label %bb0\nbb0:\n  %v1 = load i8, ptr %l1, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %v2 = xor i8 %v1, 1\n  store i8 %v2, ptr %l3, align 1\n  %v3 = load i8, ptr %l3, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %v4 = icmp ne i8 %v3, 0\n  br i1 %v4, label %bb2, label %bb1\nbb1:\n  %v5 = load i32, ptr %l2, align 4, !range !{i32 0, i32 1114112}, !noundef !{}\n  %c6 = icmp eq i32 %v5, 120\n  %v6 = zext i1 %c6 to i8\n  store i8 %v6, ptr %l3, align 1\n  br label %bb2\nbb2:\n  %v7 = load i8, ptr %l3, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  store i8 %v7, ptr %l0, align 1\n  %v8 = load i8, ptr %l0\n  %ret8 = trunc i8 %v8 to i1\n  ret i1 %ret8\n}\n",
+          "member": "gates_69096a6dced930ca.o",
+          "member_sha256": "c14a26dce4c8995479c8aa352027f0ca335e04f5698a99becb8e4810899e6899",
+          "native": "f_cd4a762eb7831e06",
+          "original_sha256": "350e53b9562da330e2e76fd38a8f0f84f08e23f8e6ace0c881d63991dc5734d7",
+          "rust": "_RNvMs_Cs2Li2y1frq40_5gatesNtB4_4Gate6blocks"
+        },
+        "choose": {
+          "ir_sha256": "7d4642c3d51d8835290eaf3879a38589c6c6e9d72c66fc4e5aaeb200b6c8ba35",
+          "llvm_ir": "; lust release LLVM IR unit\nsource_filename = \"lust.c\"\n\ndeclare i32 @__gcc_personality_v0(...)\ndeclare void @llvm.lifetime.end.p0(i64, ptr)\ndeclare void @llvm.lifetime.start.p0(i64, ptr)\ndeclare zeroext i1 @f_4de31a7c389c3bed(i1 zeroext, i32)\n\n; cost 7\n; choose\ndefine i32 @f_087c05cf9402c227(i1 zeroext noundef %incoming1, i32 noundef %p2) nounwind {\nentry:\n  %l0 = alloca i32, align 4\n  %l3 = alloca i8, align 1\n  %p1 = zext i1 %incoming1 to i8\n  %l1 = alloca i8, align 1\n  store i8 %p1, ptr %l1\n  %l2 = alloca i32, align 4\n  store i32 %p2, ptr %l2\n  br label %bb0\nbb0:\n  %v2 = load i8, ptr %l1, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %bool3 = trunc i8 %v2 to i1\n  %v4 = load i32, ptr %l2, align 4, !range !{i32 0, i32 1114112}, !noundef !{}\n  %v1 = call zeroext i1 @f_4de31a7c389c3bed(i1 zeroext %bool3, i32 %v4)\n  %byte5 = zext i1 %v1 to i8\n  store i8 %byte5, ptr %l3, align 1\n  br label %bb1\nbb1:\n  %v6 = load i8, ptr %l3, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %v7 = icmp ne i8 %v6, 0\n  br i1 %v7, label %bb5, label %bb6\nbb5:\n  %v8 = load i32, ptr %l2, align 4, !range !{i32 0, i32 1114112}, !noundef !{}\n  store i32 %v8, ptr %l0, align 4\n  br label %bb7\nbb6:\n  store i32 122, ptr %l0, align 4\n  br label %bb7\nbb7:\n  %v9 = load i32, ptr %l0\n  ret i32 %v9\n}\n",
+          "member": "gates_c02a33f3aa2262a0.o",
+          "member_sha256": "3e1f878e4bd5528e2f9717e5267a7605828b487b8afe6b2feb8b18f60f1a8265",
+          "native": "f_087c05cf9402c227",
+          "original_sha256": "f1f963a14d162bdfdd3162c8f6658433818ba37c9bde2c52cba2549c2765d282",
+          "rust": "_RNvCs2Li2y1frq40_5gates6choose"
+        },
+        "decide": {
+          "ir_sha256": "1c6030597e8d5e5b5306e5b6e50740db1035fa89443cbb7383c40dd1f0d1b0e2",
+          "llvm_ir": "; lust release LLVM IR unit\nsource_filename = \"lust.c\"\n\ndeclare i32 @__gcc_personality_v0(...)\ndeclare void @llvm.lifetime.end.p0(i64, ptr)\ndeclare void @llvm.lifetime.start.p0(i64, ptr)\ndeclare zeroext i1 @f_4de31a7c389c3bed(i1 zeroext, i32)\n\n; cost 4\n; decide\ndefine zeroext i1 @f_b85d2c8253c262c7(i1 zeroext noundef %incoming1, i32 noundef %p2) nounwind {\nentry:\n  %l0 = alloca i8, align 1\n  %l3 = alloca i8, align 1\n  %l4 = alloca i8, align 1\n  %p1 = zext i1 %incoming1 to i8\n  %l1 = alloca i8, align 1\n  store i8 %p1, ptr %l1\n  %l2 = alloca i32, align 4\n  store i32 %p2, ptr %l2\n  br label %bb0\nbb0:\n  %v1 = load i8, ptr %l1, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %v2 = xor i8 %v1, 1\n  store i8 %v2, ptr %l4, align 1\n  %v4 = load i8, ptr %l4, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %bool5 = trunc i8 %v4 to i1\n  %v6 = load i32, ptr %l2, align 4, !range !{i32 0, i32 1114112}, !noundef !{}\n  %v3 = call zeroext i1 @f_4de31a7c389c3bed(i1 zeroext %bool5, i32 %v6)\n  %byte7 = zext i1 %v3 to i8\n  store i8 %byte7, ptr %l3, align 1\n  br label %bb1\nbb1:\n  %v8 = load i8, ptr %l3, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %v9 = xor i8 %v8, 1\n  store i8 %v9, ptr %l0, align 1\n  %v10 = load i8, ptr %l0\n  %ret10 = trunc i8 %v10 to i1\n  ret i1 %ret10\n}\n",
+          "member": "gates_ce51787d3b3b457f.o",
+          "member_sha256": "02c0a1bd1455bd0d1c96d61d9019959b441bda1691909fea7c032adf57d97c8a",
+          "native": "f_b85d2c8253c262c7",
+          "original_sha256": "cf92717b6f41667ad2131882db53a676f283edc079d8b341186b2b166f779088",
+          "rust": "_RNvCs2Li2y1frq40_5gates6decide"
+        },
+        "enabled": {
+          "ir_sha256": "10bd704419f6d8c35218141d6b26120f1cd049b11361b1a517e1e4afdcec8a96",
+          "llvm_ir": "; lust release LLVM IR unit\nsource_filename = \"lust.c\"\n\ndeclare i32 @__gcc_personality_v0(...)\n\n; cost 6\n; enabled\ndefine zeroext i1 @f_4de31a7c389c3bed(i1 zeroext noundef %incoming1, i32 noundef %p2) nounwind {\nentry:\n  %l0 = alloca i8, align 1\n  %l3 = alloca i8, align 1\n  %p1 = zext i1 %incoming1 to i8\n  %l1 = alloca i8, align 1\n  store i8 %p1, ptr %l1\n  %l2 = alloca i32, align 4\n  store i32 %p2, ptr %l2\n  br label %bb0\nbb0:\n  %v1 = load i8, ptr %l1, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  store i8 %v1, ptr %l3, align 1\n  %v2 = load i8, ptr %l3, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %v3 = icmp ne i8 %v2, 0\n  br i1 %v3, label %bb1, label %bb2\nbb1:\n  %v4 = load i32, ptr %l2, align 4, !range !{i32 0, i32 1114112}, !noundef !{}\n  %c5 = icmp ne i32 %v4, 120\n  %v5 = zext i1 %c5 to i8\n  store i8 %v5, ptr %l3, align 1\n  br label %bb2\nbb2:\n  %v6 = load i8, ptr %l3, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  store i8 %v6, ptr %l0, align 1\n  %v7 = load i8, ptr %l0\n  %ret7 = trunc i8 %v7 to i1\n  ret i1 %ret7\n}\n",
+          "member": "gates_01b1249dd6533df3.o",
+          "member_sha256": "a9640ffb342ebbbe3b04d30236a99946f334d592add3ce4d2d2da94a844cfd3a",
+          "native": "f_4de31a7c389c3bed",
+          "original_sha256": "dd22fe8056274d166ab4aea1a2f9a7d43346d85b3b2988cb301d992228e99c81",
+          "rust": "_RNvCs2Li2y1frq40_5gates7enabled"
+        },
+        "permits": {
+          "ir_sha256": "2d23e4c1171ded858e7b71634bcd89ca37ccb5914da0bbd8f22ab1f3c17b4a62",
+          "llvm_ir": "; lust release LLVM IR unit\nsource_filename = \"lust.c\"\n\ndeclare i32 @__gcc_personality_v0(...)\n\n; cost 6\n; permits\ndefine zeroext i1 @f_0b9f97b6636ebe3f(i1 zeroext noundef %incoming1, i32 noundef %p2) nounwind {\nentry:\n  %l0 = alloca i8, align 1\n  %l3 = alloca i8, align 1\n  %p1 = zext i1 %incoming1 to i8\n  %l1 = alloca i8, align 1\n  store i8 %p1, ptr %l1\n  %l2 = alloca i32, align 4\n  store i32 %p2, ptr %l2\n  br label %bb0\nbb0:\n  %v1 = load i8, ptr %l1, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  store i8 %v1, ptr %l3, align 1\n  %v2 = load i8, ptr %l3, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %v3 = icmp ne i8 %v2, 0\n  br i1 %v3, label %bb1, label %bb2\nbb1:\n  %v4 = load i32, ptr %l2, align 4, !range !{i32 0, i32 1114112}, !noundef !{}\n  %c5 = icmp ne i32 %v4, 120\n  %v5 = zext i1 %c5 to i8\n  store i8 %v5, ptr %l3, align 1\n  br label %bb2\nbb2:\n  %v6 = load i8, ptr %l3, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  store i8 %v6, ptr %l0, align 1\n  %v7 = load i8, ptr %l0\n  %ret7 = trunc i8 %v7 to i1\n  ret i1 %ret7\n}\n",
+          "member": "gates_2108156e378ce001.o",
+          "member_sha256": "09a2564c45558a5846f463ce44daa52ea6fd2979567af4a7a7f67b52cb6d9306",
+          "native": "f_0b9f97b6636ebe3f",
+          "original_sha256": "fbe40160f672035c125b67c3ed7ffd47a06e16c1f1ef53940284a452ec5b938f",
+          "rust": "_RNvMCs2Li2y1frq40_5gatesNtB2_4Gate7permits"
+        }
+      },
+      "rlib_sha256": "8b7b014390d9b7967b30a7ab56439d3a3720027e7e4ada35de257ff684f21263",
+      "rmeta_sha256": "decc24611a505ac1f59c36eb766a9f847eff9158e18a72ef7e59a9197a2c2759",
+      "symbols_sha256": "ae50c9f77e8bb1424fb230fd08286d09e98c49a32b602db9a78294d87b984e66"
+    },
+    "relay": {
+      "functions": {
+        "route": {
+          "ir_sha256": "32cecc0e736e64ec34a1df76ffbd758dcc23418795043c8fa2c22c683c3bcd66",
+          "llvm_ir": "; lust release LLVM IR unit\nsource_filename = \"lust.c\"\n\ndeclare i32 @_RNvCs2Li2y1frq40_5gates6choose(i1 zeroext, i32)\ndeclare i32 @__gcc_personality_v0(...)\ndeclare zeroext i1 @_RNvCs2Li2y1frq40_5gates6decide(i1 zeroext, i32)\n\n; cost 4\n; route\ndefine i32 @f_5d293d315489b81e(i1 zeroext noundef %incoming1, i32 noundef %p2) nounwind {\nentry:\n  %l0 = alloca i32, align 4\n  %l3 = alloca i8, align 1\n  %l4 = alloca i8, align 1\n  %p1 = zext i1 %incoming1 to i8\n  %l1 = alloca i8, align 1\n  store i8 %p1, ptr %l1\n  %l2 = alloca i32, align 4\n  store i32 %p2, ptr %l2\n  br label %bb0\nbb0:\n  %v1 = load i8, ptr %l1, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %bool2 = trunc i8 %v1 to i1\n  %v3 = load i32, ptr %l2, align 4, !range !{i32 0, i32 1114112}, !noundef !{}\n  %v4 = call zeroext i1 @_RNvCs2Li2y1frq40_5gates6decide(i1 zeroext %bool2, i32 %v3)\n  %byte5 = zext i1 %v4 to i8\n  store i8 %byte5, ptr %l4, align 1\n  br label %bb1\nbb1:\n  %v6 = load i8, ptr %l4, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %v7 = xor i8 %v6, 1\n  store i8 %v7, ptr %l3, align 1\n  %v8 = load i8, ptr %l3, align 1, !range !{i8 0, i8 2}, !noundef !{}\n  %bool9 = trunc i8 %v8 to i1\n  %v10 = load i32, ptr %l2, align 4, !range !{i32 0, i32 1114112}, !noundef !{}\n  %v11 = call i32 @_RNvCs2Li2y1frq40_5gates6choose(i1 zeroext %bool9, i32 %v10)\n  store i32 %v11, ptr %l0, align 4\n  br label %bb5\nbb5:\n  %v12 = load i32, ptr %l0\n  ret i32 %v12\n}\n",
+          "member": "relay_9ac85c6a1a5c10a5.o",
+          "member_sha256": "f8c3fd49a1c7e548464551f0f3699a88b0f29871a820a46ed8f35068cd00be21",
+          "native": "f_5d293d315489b81e",
+          "original_sha256": "b665a6b4e20e850d858a4f6dacc4379c7f1663549ad22372103d6111e1dd0219",
+          "rust": "_RNvCskH02P1nREhS_5relay5route"
+        }
+      },
+      "rlib_sha256": "0383a356b1b1dc7683f069ae164c49d1767a7e6bcc6ae5c23f1800e7d2881e90",
+      "rmeta_sha256": "0f32aebda6f1eaf5e0b0851a6efa993fa7f4e8ef1a54715adc427f48f37869fb",
+      "symbols_sha256": "0c3946d84dc4af7641284ea161b110033a1355438d2ae2ff95ffd408cb540a0a"
+    }
+  },
+  "cargo_args": [
+    "build",
+    "--frozen",
+    "--jobs",
+    "1",
+    "--message-format=json"
+  ],
+  "fixture_sha256": {
+    "Cargo.lock": "5bb6805c3f2bfb1e2b8c94ac6411bd19ee5fa49136ecc5960ad5e5cecf4d6d81",
+    "Cargo.toml": "b4089a006cf35ca96627fedc2a702f3ce741e1e4fa249c16901642b0565b2a01",
+    "gates/Cargo.toml": "0a9baced0b63c5bf34e5f87ef556e56b2bbefde560140237f0a07b6fec7b13fe",
+    "gates/src/lib.rs": "6e2007e4299b37e287994b67657c4df112f266dd26f872a020844d4c320d8a17",
+    "src/lib.rs": "41c94edaffc3b27c86e812cd5da0f8bdfa665043b3c651fcc4c5ccf92a66c5d3"
+  },
+  "input_sha256": {
+    "README.md": "9561634b2ab6ae01b054d8ed802732928283ef1bd73af7cecea916d34b8622db",
+    "bitvectors.py": "6599c1ae1536cb96c01cf9cf2412ec580326066580c674516750454e76efc62b",
+    "cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+    "clang": "354b8861f418e7c2d02bbc07a547cd3d2bffeeb7846aba9218de70cf69e7b4b0",
+    "llvm-ar": "c43dcd1bf79f4df283e4599a1c9ef6c0d71d68d74b1a276fd748a7c4f98eb96b",
+    "llvm-as": "0a0577499f0c8f263210561818e4282ffe9d2b72b551c9e1443a7ed1998c2cec",
+    "llvm-objcopy": "a8afaf147c812f54faaa9d47a59be44361dd086a125f25685519ac79f6695cc5",
+    "lust": "cc63c73935cfac5766a2f61da98ae039e25c582cfdcc5208360ebfd1faabff45",
+    "lust-core": "0df168695a8401669669c3a776d976bafa0a5ab89e2eff7d501c7ba8019a457a",
+    "lustr": "1373721948d3a18dc6199ee9a2c3f88bda8505765d4536936d35622d72c11ffa",
+    "python": "d8b9d96107248fd9915dae0ae910f0813d23e186d8c5ef88798bf1460e6b2aa6",
+    "rustc": "1373721948d3a18dc6199ee9a2c3f88bda8505765d4536936d35622d72c11ffa",
+    "sdk-receipt": "4e400b263bf9923616dea44ead2d77213703177d3bfaf6becd6a19a4c5a657a7",
+    "verify.py": "83d80edc7ec7a70f0d4f15f4d03a7d93f9bbd22e91f8a34876a8b2af5c7a44ac"
+  },
+  "machine_code": {
+    "executable_sha256": "ca41d916aef01d930ab5b6f5d56531c86bcbb45c5a9e55cc52db985a36724728",
+    "harness_sha256": "2990af5d5f05b45938f0491a76a17bec36718d5048119a889d0d0e3b5baf6135",
+    "inputs_per_function": 2224128,
+    "mutant_sha256": "8c9c46f3b94a061489affa71b49046d9d5da06c27b11452a321ac4460697e58a",
+    "mutation": "Gate::permits char comparison inverted",
+    "rejected_status": 11,
+    "swapped_method_symbols": {
+      "executable_sha256": "dc53e195255e9ba5194dae5f53feb4fc22509e3bfc4a78dd7931e3b5bccd08b9",
+      "rejected_status": 17
+    }
+  },
+  "negative_control": {
+    "blocks": {
+      "counterexample": "blocks(True, U+0000) returned 1, expected 0",
+      "ir_sha256": "9090cedd1c540983c1f10ffa2aa6c8c97739a58fd3c86844a81a8d41f52a9e57",
+      "mutation": "char comparison inverted"
+    },
+    "route": {
+      "counterexample": "route(False, U+0000) returned 122, expected 0",
+      "ir_sha256": "cec00cd186f5008a7acf6068fe3902ec88f5375ef86f1311fc9b18726fec1991",
+      "mutation": "second trunc i8 operand set to 0"
+    }
+  },
+  "profile": {
+    "debug_assertions": true,
+    "overflow_checks": true,
+    "panic_abort": true
+  },
+  "schema": "lustr-bool-char-ir-v3",
+  "statement": {
+    "assumptions": "defined inputs, natural alignment, isolated stack slots, direct linked calls",
+    "inputs": "bool (i1 zeroext), char (i32 Unicode scalar), all pairs",
+    "outputs": "permits, blocks, enabled and decide return bool, choose and route return char",
+    "property": "total and equal to bitvectors.specification on every input",
+    "scope": "LLVM IR proof and exhaustive execution of these linked members only"
+  },
+  "target": "x86_64-unknown-linux-gnu",
+  "trace": [
+    {
+      "engine": "lust",
+      "entry": "daemon"
+    },
+    {
+      "engine": "lust",
+      "entry": "daemon"
+    }
+  ],
+  "verified_inputs_per_function": {
+    "blocks": 2224128,
+    "choose": 2224128,
+    "decide": 2224128,
+    "enabled": 2224128,
+    "permits": 2224128,
+    "route": 2224128
+  }
+}

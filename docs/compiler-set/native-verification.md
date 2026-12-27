@@ -207,6 +207,106 @@ report carries their uncompressed SHA-256 digest. Cargo no-ops did no
 compiler work. Provider type changes invalidated consumers. Rejected edits
 preserved the previous binary and repairs were compiled and executed.
 
+## Nested records, constant arguments and guarded debits
+
+The [native-only developer package](evidence/native-verification-20261227/native-c4b2ef83.json) was built
+from `c4b2ef83`. The [blueFe pairing](evidence/native-verification-20261227/pairing-c4b2ef83.json)
+records the exact source and installed binaries. The two repositories
+are tested together on Linux x86-64. The independent SDK bootstraps
+the compiler and acts as a separate consumer and comparison oracle.
+The package supplies its own compiler at the path Cargo calls `rustc`.
+
+### Cross-crate values
+
+A public record can refer to a later definition, contain tuples or use a
+nested application such as `Entry<Tag, Bucket<T>>`. The producer uses
+the checked definition identity. The reader validates the owner, field
+order, representation, argument count and parameter scope before
+installing the types. The graph must have no by-value cycles. A metadata
+inventory is limited to 65,535 expanded field nodes and nesting depth 64.
+The tests swap same-shaped definitions, change a tuple, remove an argument,
+introduce recursion and reorder declarations. Both readers run the repaired
+consumer using the same provider archive.
+
+A safe, non-generic free `const fn` can return a scalar parameter directly.
+The producer writes a [compile-time MIR body](../../crates/lustr-metadata-encoder/src/encode.rs)
+from the checked parameter slot and declaration spans. The native reader
+checks the typed assignment, return, owner and local declarations. It
+evaluates all inputs, including discarded arguments. In the regression,
+switching the returned parameter changes the compile-time result from 42
+to 41 and the runtime result from 9 to 7. Removing `const` makes the call
+invalid in a constant. A bad argument and division by zero in a discarded
+argument are separate failures. General MIR serialization, const control
+flow and generic methods remain open.
+
+Conditional awaits can suspend when both branch tails await compatible
+child futures. The condition runs once, only the chosen future is built
+and the frame retains it through pending polls. Tests observe cancellation,
+destructor order, a subsequent suspension and rejection of a moved value.
+The [blueFe frame history](evidence/native-verification-20261227/frames-c4b2ef83.jsonl.gz) also keeps a
+generic envelope across suspension and uses an imported constant. An
+ordinary function replacing the constant, a different owner with the
+same layout and an incompatible method signature all fail. Both compilers
+print 42 before the edits and 38 after repair.
+
+### Proof boundaries
+
+```rust
+pub fn debit(balance: u64, charge: u64) -> u64 {
+    if balance >= charge { balance - charge } else { balance }
+}
+```
+
+With `--lustr-verify=pure`, the checker considers every path where the
+two unchanged unsigned inputs could satisfy `balance < charge`. No such
+path may reach the subtraction. On its guarded branch the remaining
+amount is representable and adding the charge back recovers the original
+balance. The rule proves a property of this subtraction. It says nothing
+about authorization, duplicate spending or conservation across services.
+An independent executable checked the linked implementation for every
+one of the 65,536 pairs of `u8` inputs. Wider arithmetic was exercised
+at boundaries under abort and unwind, including signed division and
+remainder. Rejection must not publish a new artifact or proof. Cargo
+may remove a previous library archive before invoking a compiler.
+
+Unsigned loops can also increase. The proof uses the distance from
+the maximum representable value as the rank. Every path returning to
+one header must take one positive, in-range step in the same direction.
+The [Verus run](evidence/native-verification-20261227/verus-c4b2ef83.json) verified 29 obligations and
+rejected 24 mutations. The proof covers the decision functions, given
+correct extraction from the typed intermediate representation.
+The [separate backend check](evidence/native-verification-20261227/abi-c4b2ef83.json) compares the exact IR
+and linked members for six functions over 13,344,768 input/function pairs.
+Neither test establishes general backend correctness.
+
+The [verification history](evidence/native-verification-20261227/cargo-c4b2ef83.jsonl.gz) has 37 stages,
+each with check and build on both compilers. Lustr rejected 36 requests
+and the SDK rejected four type errors. The native worker issued 46 proof
+records. A provider with an inverted debit guard failed before publication.
+A repaired provider and its unchanged consumer each produced new proof
+evidence. The [two-target workspace](evidence/native-verification-20261227/workspace-c4b2ef83.json) links
+the consumer proof to the provider artifact in both phases. The local
+blueFe integration run passed 57 tests.
+
+The wider [installed suite](evidence/native-verification-20261227/installed-d2d3ed74.json) and the
+[optimized performance comparison](../../README.md#cold-and-warm-compilation-compared-with-lust-and-native-rust)
+used earlier revisions. In the current private standalone snapshot, 21
+tests passed with matching SDK inventories in both profiles. Both library
+operations still refuse an incomplete declaration inventory. Reported
+counts include compiler-supplied functions and synthetic instances and
+cannot be read as the project's source-level function count.
+
+The [later inventory diagnostic](evidence/native-verification-20261227/inventory-9956a327.json)
+uses the checker's span ownership to distinguish provider definitions from
+compiler-supplied ones. At `9956a327` the provider accounted for 39 of 328
+templates and 76 of 860 plain functions. It had 23 enum declarations and
+44 implementation blocks. During build, three of 76 generated instances
+originated in the provider. Both operations still refused publication.
+The diagnostic runs only on refusal and exports counts without private names.
+This developer build passed 446 core tests and the independent metadata
+campaign, including 6,815,952 retained runtime results. The corrected
+generic-method diagnostic fixture is at `012f0021`.
+
 ## Function items in debug builds
 
 [Compiler 36f54ea3](https://github.com/glopyglerky/lustr/commit/36f54ea3c1bbcc1678b4113b8aa0702a43d1a75e)

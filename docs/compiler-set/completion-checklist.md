@@ -25,6 +25,15 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 27, `c4b2ef83` with blueFe `e8a9114b`. P1/P2 now carry nested
+generic records, tuples and checked scalar parameter returns through
+native metadata. P4/P5 cover guarded unsigned debits and increasing
+loop bounds. P6 retains the selected awaited child in matching branch
+tails. P9 avoids a repeated graph fingerprint on fresh native sessions.
+See the [installed evidence and limits](native-verification.md#nested-records-constant-arguments-and-guarded-debits).
+The [optimized numbers](../../README.md#cold-and-warm-compilation-compared-with-lust-and-native-rust)
+are from `4b1cc212`. Full language, proof and performance gates stay open.
+
 December 27, `36f54ea3` with blueFe `56e874af`. The [function-item
 regression](native-verification.md#function-items-in-debug-builds)
 passes with generic constructors in debug builds. The 21-test standalone
@@ -423,6 +432,18 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 27, `c4b2ef83` with blueFe `e8a9114b`. The reduced public
+constant identity function now works in both readers and the unchanged
+platform tests pass. The complete provider still refuses publication.
+Next P1/P2 must separate shipped declarations from the actual multi-file
+provider and carry the provider's public paths, reexports, predicates,
+enum and impl inventory and typed generic and constant bodies. Continue
+with independent SDK consumption, qualifier removal and changed-argument
+controls. Preserve rejection when a body cannot be represented. P4–P6
+still need arbitrary invariants, full lowering and backend proofs, general
+suspension and macro graphs. Recheck cold builds and multiple workspaces
+for P9. The wider installed results apply only to `d2d3ed74`.
 
 December 27, compiler `9f99dac9`. Both readers handle multiple inherent
 implementations, including reordered definitions. The full provider still

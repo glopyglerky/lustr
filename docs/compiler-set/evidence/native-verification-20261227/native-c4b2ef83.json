@@ -1,0 +1,116 @@
+{
+  "all_u8_debit_pairs": 65536,
+  "bluefe": {
+    "commit": "e8a9114b575057398bb67e9c0b7a6d213e9012aa",
+    "frames": 20,
+    "native_proof_records": 46,
+    "tests": {
+      "pairing": 31,
+      "project": 3,
+      "solver": 5,
+      "verification": 18
+    },
+    "verification": 148,
+    "workspace_targets": 2
+  },
+  "default_tests": 109,
+  "full_backend_verified": false,
+  "full_rust_coverage": false,
+  "installed_passed": [
+    "cargo_native_async_captures_imported_method_receiver_between_polls",
+    "cargo_native_async_polls_and_cancels_retained_frames",
+    "cargo_native_async_resumes_only_the_selected_child",
+    "cargo_native_async_resumes_sequential_children_and_drops_live_locals",
+    "cargo_native_const_projections_evaluate_in_both_readers_after_edits",
+    "cargo_native_generic_records_substitute_across_crates_and_edits",
+    "cargo_native_multiple_inherent_impls_keep_method_identity_after_reordering",
+    "cargo_native_named_records_cross_a_renamed_dependency_and_track_field_edits",
+    "cargo_native_named_records_have_typed_fields_in_rust_metadata",
+    "cargo_native_nested_records_preserve_applied_types_and_forward_references",
+    "cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs",
+    "cargo_native_pure_countdown_steps_require_current_lower_bounds",
+    "cargo_native_pure_countdowns_require_guarded_descent_on_every_iteration",
+    "cargo_native_pure_debits_require_the_same_balance_and_charge_on_every_path",
+    "cargo_native_pure_increasing_loops_require_space_for_every_step",
+    "cargo_native_pure_library_checks_guards_before_emitting_division",
+    "cargo_native_record_identity_and_moves_survive_same_shape_imports",
+    "cargo_native_verified_wide_arithmetic_links_without_panic_helpers",
+    "native_startup_preserves_cleanup_and_retained_graph_checks"
+  ],
+  "linked_bool_char_input_function_pairs": 13344768,
+  "metadata_encoder_tests": 12,
+  "native_campaign": {
+    "lust_core": 446,
+    "retained_runtime_results": 6815952,
+    "revision": "9956a327de8cdcefe00d55d04866cddab65b7719"
+  },
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "cc63c73935cfac5766a2f61da98ae039e25c582cfdcc5208360ebfd1faabff45",
+      "bin/lust-core": "0df168695a8401669669c3a776d976bafa0a5ab89e2eff7d501c7ba8019a457a",
+      "bin/lustr": "1373721948d3a18dc6199ee9a2c3f88bda8505765d4536936d35622d72c11ffa",
+      "lib/liblustr_native_core.so": "0f4c2f4b167367bd6ef6d586dbe3ed50f61ceb4eac53024b0f09142e14ba63ff"
+    },
+    "source_commit": "c4b2ef8362743e7d30d7550376021009d56b966b",
+    "source_tree": "6867a34f9966530aa3735f7dfdf5be2df9261b1e"
+  },
+  "performance_qualified": false,
+  "platform": {
+    "debug": {
+      "trace": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ]
+    },
+    "library_build": {
+      "checked_inventory_including_shipped_code": {
+        "closures": 17,
+        "collected": 1354,
+        "files": 24,
+        "instances": 76,
+        "other": 784,
+        "scanned": 1169,
+        "stubs": 73,
+        "templates": 328
+      },
+      "status": 101
+    },
+    "library_check": {
+      "checked_inventory_including_shipped_code": {
+        "closures": 5,
+        "collected": 1291,
+        "files": 24,
+        "instances": 25,
+        "other": 784,
+        "scanned": 1169,
+        "stubs": 73,
+        "templates": 328
+      },
+      "status": 101
+    },
+    "passed_per_profile": 21,
+    "private_source": true,
+    "release": {
+      "trace": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ]
+    },
+    "same_tests_as_sdk": true
+  },
+  "profile": "debug",
+  "schema": "lustr-native-library-evidence-v1",
+  "universal_verification": false,
+  "verus": {
+    "mutations_rejected": 24,
+    "verified": 29
+  }
+}
