@@ -5471,7 +5471,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
          // locals 8.. hold &l2, &l5, &l6, &l7 for the four prints.
          let ref_i64 = body.tys.mk_ref(false, i64_ty);
 diff --git a/src/cgen/ll.rs b/src/cgen/ll.rs
-index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b385d1d339f 100644
+index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..24a81c80a86df834cca1bcb64dd7d09749c1b94b 100644
 --- a/src/cgen/ll.rs
 +++ b/src/cgen/ll.rs
 @@ -19,6 +19,7 @@
@@ -5824,7 +5824,16 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
              (Pass::Mem, true) => format!("{call};"),
              (Pass::Skip, true) => format!("(void)out; {call};"),
              _ => format!("{rt} r; {call}; return r;"),
-@@ -1396,6 +1506,15 @@ impl FnGen<'_, '_> {
+@@ -1391,11 +1501,24 @@ impl FnGen<'_, '_> {
+                 let inst = match (op, float) {
+                     (Add, false) if !self.p.overflow_checks && at != CTy::Bool => "add",
+                     (Sub, false) if !self.p.overflow_checks && at != CTy::Bool => "sub",
++                    // Verified unsigned debits and countdown steps cannot
++                    // underflow. The proof is reset on every retained edit.
++                    (Sub, false) if matches!(at, CTy::Int(i) if !i.signed())
++                        && self.p.totality.get().is_some() => "sub",
+                     (Mul, false) if !self.p.overflow_checks && at != CTy::Bool => "mul",
+                     (Add, true) => "fadd",
                      (Sub, true) => "fsub",
                      (Mul, true) => "fmul",
                      (Div, true) => "fdiv",
@@ -5840,7 +5849,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
                      (BitAnd, false) => "and",
                      (BitOr, false) => "or",
                      (BitXor, false) => "xor",
-@@ -1722,7 +1841,8 @@ impl FnGen<'_, '_> {
+@@ -1722,7 +1845,8 @@ impl FnGen<'_, '_> {
          self.note_callee(f);
          let id = names::fn_tag(self.slots.of(f));
          self.ll_note_proto(f, &id);
@@ -5850,7 +5859,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
          ll.conts += 1;
          let k = ll.conts;
          let mut vals: Vec<String> = Vec::new();
-@@ -1731,7 +1851,7 @@ impl FnGen<'_, '_> {
+@@ -1731,7 +1855,7 @@ impl FnGen<'_, '_> {
          let mut temps: Vec<(String, u64)> = Vec::new();
          ll.decls.insert("declare void @llvm.lifetime.start.p0(i64, ptr)".into());
          ll.decls.insert("declare void @llvm.lifetime.end.p0(i64, ptr)".into());
@@ -5859,7 +5868,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
          // A moved whole local passed by pointer goes as itself: the caller never reads it
          // again (its flag is clear), so the callee may own that memory, as rustc does.
          let direct: Vec<bool> = args
-@@ -1765,10 +1885,10 @@ impl FnGen<'_, '_> {
+@@ -1765,10 +1889,10 @@ impl FnGen<'_, '_> {
              }
          }
          for (j, (a, pt)) in args.iter().zip(&pts).enumerate() {
@@ -5872,7 +5881,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
                      let ext = if ext.is_empty() { String::new() } else { format!("{ext} ") };
                      vals.push(format!("{t} {ext}{v}"));
                  }
-@@ -1830,7 +1950,7 @@ impl FnGen<'_, '_> {
+@@ -1830,7 +1954,7 @@ impl FnGen<'_, '_> {
              _ => "void".into(),
          };
          let assign = if ret_ty == "void" { String::new() } else { format!("%v{k} = ") };
@@ -5881,7 +5890,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
          match unwind {
              Some(u) => {
                  ll.pads.insert(u);
-@@ -1874,7 +1994,11 @@ impl FnGen<'_, '_> {
+@@ -1874,7 +1998,11 @@ impl FnGen<'_, '_> {
          let (da, dalign) = self.ll_addr(ll, &dp);
          match rp {
              Pass::Scalar(t, _) => {
@@ -5894,7 +5903,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
              }
              Pass::Bits(n) => {
                  let _ = writeln!(ll.body, "  store {} %v{k}, ptr {da}, align {}", bits_types(n).0, dalign.min(n));
-@@ -1909,6 +2033,70 @@ impl FnGen<'_, '_> {
+@@ -1909,6 +2037,70 @@ impl FnGen<'_, '_> {
          true
      }
  
@@ -5965,7 +5974,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
      /// For each block, the locals whose drop flag may be set at its terminator: a write to a
      /// local (an assign to it or a part, a call result) may set its flag; a move of the whole
      /// local or its drop clears it. A move this does not model counts as still set, so a
-@@ -2620,9 +2808,8 @@ impl FnGen<'_, '_> {
+@@ -2620,9 +2812,8 @@ impl FnGen<'_, '_> {
          true
      }
  
@@ -5977,7 +5986,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
      fn ll_native_builtin(&mut self, ll: &mut Ll, b: Builtin, args: &[Operand], dest: &Place) -> bool {
          use Builtin as B;
          let p = self.p;
-@@ -2630,10 +2817,77 @@ impl FnGen<'_, '_> {
+@@ -2630,10 +2821,77 @@ impl FnGen<'_, '_> {
              return false;
          }
          let Some(dp) = self.ll_plan(ll, dest) else { return false };
@@ -6056,7 +6065,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
          let usize_dest = dp.ty == CTy::Int(IntTy::Usize);
          let bool_dest = dp.ty == CTy::Bool;
          // The value: `Word(i64 value)` or `Str(ptr, len)`.
-@@ -2939,7 +3193,7 @@ fn source_fn_attrs(p: &Program, f: LocalDefId) -> String {
+@@ -2939,7 +3197,7 @@ fn source_fn_attrs(p: &Program, f: LocalDefId) -> String {
                  if let crate::ast::AttrInput::List(_, trees) = &a.input {
                      for t in trees {
                          if let TokenTree::Token(t) = t
@@ -6065,7 +6074,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
                          {
                              match p.name(n) {
                                  "always" => how = " alwaysinline",
-@@ -3066,11 +3320,16 @@ fn ll_proto(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3066,11 +3324,16 @@ fn ll_proto(p: &Program, f: LocalDefId, id: &str) -> String {
  
  /// The LLVM declaration of written fn `f`'s internal ABI entry `fl_<id>`: the types and
  /// extension attributes of its definition (`FnGen::ll_define`).
@@ -6084,7 +6093,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
          Pass::Scalar(t, ext) => {
              if ext.is_empty() {
                  t.to_string()
-@@ -3087,7 +3346,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3087,7 +3350,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
          Pass::Skip => "void".into(),
      };
      for &t in &info.params {
@@ -6093,7 +6102,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
              Pass::Skip => {}
              Pass::Scalar(t, ext) => params.push(if ext.is_empty() { t.to_string() } else { format!("{t} {ext}") }),
              Pass::Bits(n) => params.push(bits_types(n).0.into()),
-@@ -3098,7 +3357,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3098,7 +3361,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
      if crate::check::caller::is_track_caller(p, f) {
          params.push("ptr, i64".into());
      }
@@ -6102,7 +6111,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
  }
  
  /// The line that ends an LLVM unit's plain C prelude (only its wrappers' types): what
-@@ -3253,6 +3512,16 @@ impl CRefs {
+@@ -3253,6 +3516,16 @@ impl CRefs {
          self.tramps.extend(&other.tramps);
      }
  
@@ -6119,7 +6128,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
      /// The C of LLVM fn `id`'s `code` this build needs: its wrapper when some text calls it
      /// or its trampoline is needed (the trampoline calls the wrapper), the trampoline when
      /// some text names it, the `fl_` prototype with the wrapper. Empty when neither.
-@@ -3351,6 +3620,11 @@ impl Adapters {
+@@ -3351,6 +3624,11 @@ impl Adapters {
  /// The `.ll` text of one release fn unit: the declarations its fns name (each once) and
  /// their definitions, then an `available_externally` copy of each fn in `inl`
  /// (`ll_inline_set`). Empty when no fn of the unit has LLVM IR.
@@ -6131,7 +6140,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
  pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> String {
      if slots.iter().all(|&s| fns[s].ll.is_empty()) {
          return String::new();
-@@ -3371,24 +3645,37 @@ pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> S
+@@ -3371,24 +3649,37 @@ pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> S
          .iter()
          .chain(inl)
          .filter_map(|&s| {
@@ -6177,7 +6186,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
      }
      // `LUST_LL_COPY=internal` (measurement): copies are the unit's own internal fns instead,
      // as release C's static copies are, so a training build counts each unit's copy in its
-@@ -3467,6 +3754,36 @@ mod tests {
+@@ -3467,6 +3758,36 @@ mod tests {
          assert_eq!(out, want);
      }
  

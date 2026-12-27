@@ -4962,13 +4962,14 @@ fn cargo_native_pure_library_checks_guards_before_emitting_division() {
     f.source("Cargo.toml", "[package]\nname=\"caller\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n[dependencies]\nquotas={path=\"quotas\"}\n");
     f.source("quotas/Cargo.toml", "[package]\nname=\"quotas\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
     let policy = r#"#![no_std]
+pub fn debit(balance: u8, charge: u8) -> u8 { if charge > balance { balance } else { balance - charge } }
 pub fn share(n: u16) -> u16 { if n == 0 { 0 } else { 12345 / n } }
 pub fn leftover(n: u16) -> u16 { if n != 0 { 12345 % n } else { 0 } }
 pub fn ratio(a: i8, d: i8) -> i8 { if d > 0 { a / d } else { 0 } }
 pub fn balance(a: i8, d: i8) -> i8 { if 0 >= d { 0 } else { a % d } }
 "#;
     f.source("quotas/src/lib.rs", policy);
-    f.source("src/main.rs", "fn main(){ let _n = quotas::share(0) ^ quotas::leftover(7); let _s = quotas::ratio(17,3) ^ quotas::balance(17,3); }\n");
+    f.source("src/main.rs", "fn main(){ let _budget = quotas::debit(4,2); let _n = quotas::share(0) ^ quotas::leftover(7); let _s = quotas::ratio(17,3) ^ quotas::balance(17,3); }\n");
     let proof_log = f.root.join("proofs");
     let compile = |op: &str| {
         let mut cmd = f.native_cargo();
@@ -4986,6 +4987,15 @@ pub fn balance(a: i8, d: i8) -> i8 { if 0 >= d { 0 } else { a % d } }
     f.succeeds("run", &mut Command::new(&program));
     let archive = cargo_library_archive(&built, "quotas");
     let consumer = f.source("reader.rs", r#"fn main() {
+    for balance in 0..=u8::MAX {
+        for charge in 0..=u8::MAX {
+            let remaining = quotas::debit(balance, charge);
+            assert_eq!(remaining, balance.checked_sub(charge).unwrap_or(balance));
+            if charge <= balance {
+                assert_eq!(u16::from(remaining) + u16::from(charge), u16::from(balance));
+            }
+        }
+    }
     for n in 0..=u16::MAX {
         assert_eq!(quotas::share(n), 12345u16.checked_div(n).unwrap_or(0));
         assert_eq!(quotas::leftover(n), 12345u16.checked_rem(n).unwrap_or(0));
@@ -5011,6 +5021,8 @@ pub fn balance(a: i8, d: i8) -> i8 { if 0 >= d { 0 } else { a % d } }
     let proofs = std::fs::read_to_string(&proof_log).unwrap();
     assert_eq!(proofs.lines().count(), 4);
     for (label, invalid) in [
+        ("underfunded", policy.replace("charge > balance", "charge < balance")),
+        ("wrong-debit", policy.replace("balance - charge", "charge - balance")),
         ("inverted", policy.replace("n == 0", "n != 0")),
         ("min-div", policy.replace("d > 0", "d != 0")),
         ("min-rem", policy.replace("0 >= d", "0 == d")),
