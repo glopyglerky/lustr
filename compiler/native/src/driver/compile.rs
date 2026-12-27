@@ -5847,7 +5847,9 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
                 *l = line_base_of(front, i);
             }
         }
-        super::release_c::groups(&caches.out, names, &file, &line, dev_debug)
+        let test_debug = rust_debug && cargo_codegen.is_none() && cargo_test.is_some()
+            && req.emit_c.is_none() && !req.cc;
+        super::release_c::groups(&caches.out, names, &file, &line, dev_debug, test_debug)
     };
     let gen_unit = |u: usize, overlay: bool| match u {
         0 => main_unit(&registered),

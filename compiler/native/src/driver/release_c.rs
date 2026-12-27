@@ -97,12 +97,14 @@ pub fn elf_target(triple: &str) -> bool {
     !["apple", "darwin", "windows", "wasm", "uefi"].iter().any(|os| t.contains(os))
 }
 
-pub fn groups(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &[u32], dev_debug: bool) -> Vec<(String, Vec<usize>)> {
-    group_fns(out, names, file, line, unit_bytes(), unit_cap(dev_debug))
+pub fn groups(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &[u32], dev_debug: bool, test_debug: bool) -> Vec<(String, Vec<usize>)> {
+    let batch = test_debug && std::env::var_os("LUST_RELEASE_UNIT_KB").is_none()
+        && std::env::var_os("LUST_RELEASE_UNIT_CAP_KB").is_none();
+    group_fns(out, names, file, line, unit_bytes(), unit_cap(dev_debug), batch)
 }
 
 /// `groups` for a unit target and cap (`unit_bytes`, `unit_cap`) of `target` and `cap` bytes.
-fn group_fns(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &[u32], target: usize, cap: usize) -> Vec<(String, Vec<usize>)> {
+fn group_fns(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &[u32], target: usize, cap: usize, batch: bool) -> Vec<(String, Vec<usize>)> {
     let live: Vec<usize> = (0..out.len()).filter(|&s| out[s].has_code()).collect();
     // A fn's size: its C; with the LLVM backend its statement count (`FnOut::ll_cost`) at
     // 200 bytes each, which no lowering, fact or ABI choice moves, so every such variant
@@ -137,6 +139,9 @@ fn group_fns(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &
     if cap > 0 {
         groups = groups.into_iter().flat_map(|g| split_over(g, cap as u64, target / 2, &size)).collect();
     }
+    if batch && llvm {
+        groups = batch_test_units(out, groups, cap);
+    }
     groups
         .into_iter()
         .map(|g| {
@@ -144,6 +149,37 @@ fn group_fns(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &
             (format!("lust_register_g{:016x}", hash64(&ids.join(","))), g.into_iter().map(|(_, s)| s).collect())
         })
         .collect()
+}
+
+/// A test build can pull a handful of functions from each of many modules.
+/// Each separate LLVM unit also starts a C frontend to compile its helpers.
+/// Join adjacent small units before deriving registration names and cache
+/// keys. Use the emitted IR size here because statement counts omit debug
+/// metadata. A large or C-only group stays separate and ends the batch.
+fn batch_test_units(out: &[FnOut], groups: Vec<Vec<(String, usize)>>, cap: usize) -> Vec<Vec<(String, usize)>> {
+    let mut batches = Vec::with_capacity(groups.len());
+    let mut pending = Vec::new();
+    let mut bytes = 0;
+    for group in groups {
+        let size = group.iter().try_fold(0usize, |n, &(_, slot)| {
+            let f = &out[slot];
+            if f.ll.is_empty() { return None; }
+            n.checked_add(f.ll.len())?.checked_add(f.ll_c.len())
+        });
+        let size = size.unwrap_or(usize::MAX);
+        if !pending.is_empty() && size > cap - bytes {
+            batches.push(std::mem::take(&mut pending));
+            bytes = 0;
+        }
+        if size >= cap {
+            batches.push(group);
+        } else {
+            pending.extend(group);
+            bytes += size;
+        }
+    }
+    if !pending.is_empty() { batches.push(pending); }
+    batches
 }
 
 /// The target size of a part of the release C statics in bytes of their C (`LUST_RELEASE_STATICS_KB`,
@@ -231,7 +267,29 @@ mod tests {
     /// The units as sets of fn ids, so two programs with other slot numbers compare: the cuts at
     /// a 128 KB target, without a cap (`a_unit_over_the_cap_splits_where_its_fns_say` has one).
     fn unit_ids(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &[u32]) -> Vec<Vec<String>> {
-        group_fns(out, names, file, line, 128 * 1024, 0).into_iter().map(|(_, g)| g.into_iter().map(|s| names.fns[s].clone().unwrap()).collect()).collect()
+        group_fns(out, names, file, line, 128 * 1024, 0, false).into_iter().map(|(_, g)| g.into_iter().map(|s| names.fns[s].clone().unwrap()).collect()).collect()
+    }
+
+    #[test]
+    fn debug_test_units_preserve_code_order_and_bound_merged_ir() {
+        let (mut out, names, mut files, lines) = program(8, 16);
+        for (slot, f) in out.iter_mut().enumerate() {
+            files[slot] = format!("src/{slot}.rs");
+            f.ll = "x".repeat([7, 9, 4, 0, 3, 20, 8, 7][slot]);
+        }
+        out[7].ll_c = "xx".into();
+        let units = |out: &[FnOut], batch| group_fns(out, &names, &files, &lines, 16, 16, batch);
+        let single = units(&out, false);
+        assert_eq!(single.len(), 8);
+        let merged = units(&out, true);
+        let slots: Vec<_> = merged.iter().map(|(_, slots)| slots.as_slice()).collect();
+        assert_eq!(slots, [&[0, 1][..], &[2], &[3], &[4], &[5], &[6], &[7]]);
+        assert_eq!(merged[1..], single[2..]);
+        assert_ne!(merged[0].0, single[0].0);
+        // A size-preserving edit keeps the cut and registration. The unit's
+        // content fingerprint still depends on the new definition.
+        out[0].ll = "y".repeat(7);
+        assert_eq!(merged, units(&out, true));
     }
 
     #[test]
@@ -240,7 +298,7 @@ mod tests {
         assert_eq!(cap_bytes(true, Some(0)), 0);
         assert_eq!(cap_bytes(true, Some(64)), 64 * 1024);
         let (out, names, file, lines) = program(2048, 2048);
-        let groups = group_fns(&out, &names, &file, &lines, 128 * 1024, cap_bytes(true, None));
+        let groups = group_fns(&out, &names, &file, &lines, 128 * 1024, cap_bytes(true, None), false);
         let mut slots: Vec<_> = groups.iter().flat_map(|(_, slots)| slots.iter().copied()).collect();
         slots.sort_unstable();
         assert_eq!(slots, (0..out.len()).collect::<Vec<_>>());
@@ -293,7 +351,7 @@ mod tests {
     fn a_unit_over_the_cap_splits_where_its_fns_say() {
         let (out, names, file, line) = program(1200, 2048);
         let ids = |out: &[FnOut], cap: usize| -> Vec<Vec<String>> {
-            group_fns(out, &names, &file, &line, 128 * 1024, cap).into_iter().map(|(_, g)| g.into_iter().map(|s| names.fns[s].clone().unwrap()).collect()).collect()
+            group_fns(out, &names, &file, &line, 128 * 1024, cap, false).into_iter().map(|(_, g)| g.into_iter().map(|s| names.fns[s].clone().unwrap()).collect()).collect()
         };
         let cap = 160 * 1024;
         let (whole, parts) = (ids(&out, 0), ids(&out, cap));

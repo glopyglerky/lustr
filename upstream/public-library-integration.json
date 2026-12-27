@@ -286,7 +286,7 @@
     "compiler/native/src/runtime/panic.c": "c8adda29e7987820c4448c1135064e1c0df747d70f67e062931eae8972913e42",
     "compiler/native/src/driver/mod.rs": "0ab8f6f659ce546ffaa162401f02b08fe397384a503556a2f406736d443b32af",
     "compiler/native/src/driver/cache.rs": "60025e108f3dfb944e9fb8a2266c0c02da8eae071cec883434f7d7a8079cdb18",
-    "compiler/native/src/driver/compile.rs": "af79e8e8f76893e3834d453a617d833cf5502b4441019ba87240a4ca741fddeb",
+    "compiler/native/src/driver/compile.rs": "86fa23b09a9b04c21d7450cc2c280208425c3b1af0242fd3e9baddd0b50362b5",
     "compiler/native/src/driver/session.rs": "97dc561780d2ca95e437b61de01186b16fb773d19bc83c01a7e09c8deba8b931",
     "compiler/native/src/driver/imports.rs": "0b3d490a8b3fe776b4cb9a008c1ae5553e415c22558b02b0bb6f8d9dda81af6b",
     "compiler/native/src/resolve/worklist.rs": "a0972c41024e01578d9556e2396c340adb808df6aa63b6416137d2931d355301",

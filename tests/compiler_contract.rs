@@ -5614,3 +5614,45 @@ fn main() {
         assert!(debug.contains(name), "missing {name}");
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_debug_test_units_keep_module_locations_and_rebuild_on_edits() {
+    let f = Fixture::new("test-unit-edits");
+    f.source("Cargo.toml", "[package]\nname=\"pair\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    f.source("src/lib.rs", r#"mod left;
+mod right;
+#[test]
+fn combined() { assert_eq!(left::value() + right::value(), 42); }
+"#);
+    f.source("src/left.rs", "pub fn value() -> u32 { 20 }\n");
+    f.source("src/right.rs", "pub fn value() -> u32 { 22 }\n");
+    let run = |label: &str, passes: bool| {
+        let result = f.invoke(label, f.native_cargo().env("CARGO_PROFILE_TEST_DEBUG", "2").args(["test", "--offline", "--lib"]));
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert_eq!(result.status.success(), passes, "{stdout}\n{}", String::from_utf8_lossy(&result.stderr));
+        assert!(stdout.contains(if passes { "1 passed; 0 failed" } else { "0 passed; 1 failed" }), "{stdout}");
+        assert_eq!(f.engine(), "lust");
+    };
+    run("base", true);
+    f.source("src/left.rs", "pub fn value() -> u32 { 19 }\n");
+    run("changed", false);
+    f.source("src/right.rs", "\n\npub fn value() -> u32 { 23 }\n");
+    run("repaired", true);
+    let artifacts = f.succeeds("artifacts", f.native_cargo().env("CARGO_PROFILE_TEST_DEBUG", "2")
+        .args(["test", "--lib", "--no-run", "--offline", "--message-format=json"]));
+    let exe = artifacts.stdout.split(|&byte| byte == b'\n').find_map(|line| {
+        let record: serde_json::Value = serde_json::from_slice(line).ok()?;
+        (record["reason"] == "compiler-artifact" && record["profile"]["test"] == true)
+            .then(|| record["executable"].as_str().map(PathBuf::from)).flatten()
+    }).expect("Cargo reported the repaired test executable");
+    let out = f.succeeds("lines", Command::new("readelf").args(["--debug-dump=decodedline", "--wide"]).arg(exe));
+    let lines = String::from_utf8_lossy(&out.stdout);
+    for (name, number) in [("left.rs", "1"), ("right.rs", "3")] {
+        assert!(lines.lines().any(|line| {
+            let mut words = line.split_whitespace();
+            words.next().is_some_and(|s| s.ends_with(name)) && words.next() == Some(number)
+        }), "{name} line {number} missing from {lines}");
+    }
+}
