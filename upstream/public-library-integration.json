@@ -297,7 +297,7 @@
     "compiler/native/src/driver/graph.rs": "60e83bdea08e4121a59047085834df3e159af534d96d86399b123b86456d81ff",
     "compiler/native/src/check/generics.rs": "2927e00af10925c2b2c23edf5a547dac67b68557c6126a3bd7f8ffe65c102253",
     "compiler/native/src/check/mod.rs": "af88b646060c1b72ef093af4f8f48a4463acc344c3ae21a99a6ad24051094ab8",
-    "compiler/native/src/driver/patch.rs": "516bc783cccbd2ac988dca8340c7e96b7ab53042c1b32413b6b47f456bbcdefe",
+    "compiler/native/src/driver/patch.rs": "8ac3b054bd6fee984915960528c70a187a8b869c434b5ccab04afe55dce0f61f",
     "compiler/native/src/stdmods.rs": "f96686e0ddad850d11a2b459f4bf28b0f3e7d254f1efda5625d6d241f3978e46",
     "compiler/native/src/stdload.rs": "56a3a6fdaa4e8de3718311629c0207038fd9fc545a94c8ed2092f3c3d6c04e87",
     "compiler/native/library/core/src/pin.rs": "1c21c531f55ac83e3de8148a500b24b54ed829ae588fb67893bf4e14e84817a0",

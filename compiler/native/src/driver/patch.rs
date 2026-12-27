@@ -853,7 +853,10 @@ fn find_edits(front: &mut Front, inputs: u64, root: &str, request_start: SystemT
             Ok(body) => (Some(body), None, None),
             // No fn body holds the edit: it may sit in a fn's header (the
             // item patch), in a derive list, or in code the expander dropped.
-            Err(why @ ("not in a fn body" | "no active item")) => match find_item_edit(front, &text, edit) {
+            // An async body also defines a hidden frame type. Rebuild the
+            // whole function with the existing item patch and validate its
+            // outline before reusing any other resolved item.
+            Err(why @ ("not in a fn body" | "no active item" | "async fn body")) => match find_item_edit(front, &text, edit) {
                 Ok(item) => (None, Some(item), None),
                 Err(Some(item_why)) => return Err(item_why),
                 Err(None) => match find_derive_edit(front, &text, edit) {
@@ -931,6 +934,11 @@ fn find_body_edit(front: &Front, text: &str, edit: Edit) -> Result<NewBody, &'st
         })
         .ok_or_else(|| outside_fn_reason(ast, file, a, b))?;
     let def = fn_def_at(ast, item, sub);
+    // Choose the item patch before lexing a separate body or copying
+    // signature nodes. Captures can refer to the original parameters.
+    if def.qual.is_async {
+        return Err("async fn body");
+    }
     let rpit = def.ret.is_some_and(|t| matches!(ast.ty(t), TyExpr::ImplTrait { .. })).then(|| super::ast_hash::body_scan(ast, def, None).0);
     if !matches!(ast.items[item].kind, ItemKind::Fn(_) | ItemKind::Impl(_)) {
         return Err("not in a fn body");
@@ -988,11 +996,6 @@ fn find_body_edit(front: &Front, text: &str, edit: Edit) -> Result<NewBody, &'st
     // scopes' `allow`s: for a top-level fn, its attributes after its
     // item's own. A method's own attributes are not kept apart, so a
     // method with attributes and a nested fn resolves in full.
-    // An async fn has a synthetic return type and wrapper block. Reparse
-    // the complete item so both are rebuilt together on edits.
-    if def.qual.is_async {
-        return Err("async fn body");
-    }
     let seed: &[crate::ast::Attr] = match sub {
         None => def.attrs.get(ast.items[item].attrs.len()..).unwrap_or(&[]),
         Some(_) => &[],
@@ -1211,8 +1214,10 @@ fn find_item_edit(front: &Front, text: &str, edit: Edit) -> Result<NewItem, Opti
         return Err(Some("item: body impl"));
     }
     let def = fn_def_at(ast, item, sub);
-    // The outline holds the qualifiers, so the new fn is const too.
-    let full = def.qual.is_const || matches!(&ast.items[item].kind, ItemKind::Impl(imp) if imp.trait_ref.is_some());
+    // The outline preserves qualifiers. Revalidate an async item's
+    // semantic dependents even on a body edit, since replacing an await
+    // can change the hidden frame and its auto traits.
+    let full = def.qual.is_const || def.qual.is_async || matches!(&ast.items[item].kind, ItemKind::Impl(imp) if imp.trait_ref.is_some());
     // Body items in the old fn: the header edit keeps them when the body's
     // text stands (checked below, and `same_items` after the parse).
     let has_items = ast.stmt_items.iter().any(|it| it.span.file == file && lo <= it.span.lo && it.span.hi <= hi);
@@ -4180,6 +4185,47 @@ pub fn run() -> i64 {
     n + adder(2)(3) + T.starts().sum::<i64>() + once(String::from(\"ab\"))() as i64 + bag.all().next().copied().unwrap_or(0)
 }
 ";
+
+    #[test]
+    fn async_frame_item_edits_match_cold() {
+        let dir = std::env::temp_dir().join(format!("lust-async-patch-{}", std::process::id()));
+        let root = write_crate(&dir, 2);
+        let module = dir.join("m1.rs");
+        std::fs::write(&module, r#"use std::{future::Future, pin::pin, task::{Context, Poll, Waker}};
+async fn input(n: i64) -> i64 { std::future::ready(n).await }
+async fn compute() -> i64 {
+    let value = input(40).await;
+    value + 2
+}
+pub fn run() -> i64 {
+    let mut f = pin!(compute());
+    let mut cx = Context::from_waker(Waker::noop());
+    let Poll::Ready(value) = f.as_mut().poll(&mut cx) else { panic!() };
+    value
+}
+"#).unwrap();
+        let mut warm = Session::new(dir.join("obj"), true, SessionKey::synthetic(&root, false));
+        let first = check(&mut warm, &root);
+        assert_eq!(first.0, 0, "{}", first.1);
+        for (before, after) in [
+            ("value + 2", "value + 12"),
+            ("input(40)", "input(false)"),
+            ("input(false)", "input(31)"),
+            ("let value = input(31).await;\n    value + 12", "input(41).await"),
+            ("ready(n)", "ready(n + 1)"),
+        ] {
+            let visits = warm_equals_cold(&mut warm, &root, &module, before, after);
+            assert_eq!(field(&visits, "path"), "item", "{visits}");
+            assert_eq!(field(&visits, "scanned"), "1", "{visits}");
+        }
+        assert_eq!(run(&mut warm, &root, Cmd::Build).0, 0);
+        let bin = root.with_extension("bin");
+        let out = run_bin(&bin);
+        let mut cold = Session::new(dir.join("obj-cold-b"), false, SessionKey::synthetic(&root, false));
+        assert_eq!(run(&mut cold, &root, Cmd::Build).0, 0);
+        assert_eq!(out, run_bin(&bin));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A body edit of a fn that returns `impl Trait` takes the body patch.
     /// The kept program stands while the new body reveals the same hidden
