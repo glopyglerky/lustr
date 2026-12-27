@@ -6662,3 +6662,75 @@ fn main() {{ let _remaining = debit(42, 1, 0); }}
     run("repair", "if charge > balance { return balance; } balance - charge", true);
     run("equal", "if charge != balance { 0 } else { balance - charge }", true);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_verified_wide_arithmetic_links_without_panic_helpers() {
+    let f = Fixture::new("verified-wide");
+    let source = r#"#![no_std]
+pub fn debit(balance: u64, charge: u64) -> u64 {
+    if balance >= charge { balance - charge } else { balance }
+}
+pub fn ratio(n: i32, d: i32) -> i32 { if d > 0 { n / d } else { 0 } }
+pub fn remainder(n: i64, d: i64) -> i64 { if d > 0 { n % d } else { 0 } }
+pub fn share(d: u32) -> u32 { if d != 0 { 4294967295 / d } else { 0 } }
+"#;
+    let main = f.source("reader.rs", r#"fn main() {
+    for a in [0, 1, 255, 1 << 32, 1 << 63, u64::MAX - 1, u64::MAX] {
+        for b in [0, 1, 255, 1 << 32, 1 << 63, u64::MAX - 1, u64::MAX] {
+            assert_eq!(funds::debit(a, b), a.checked_sub(b).unwrap_or(a));
+        }
+    }
+    for d in [0, 1, 3, 1 << 31, u32::MAX] {
+        assert_eq!(funds::share(d), u32::MAX.checked_div(d).unwrap_or(0));
+    }
+    for d in [i32::MIN, -1, 0, 1, 3, i32::MAX] {
+        for n in [i32::MIN, -1, 0, 1, i32::MAX] {
+            assert_eq!(funds::ratio(n, d), if d > 0 { n / d } else { 0 });
+        }
+        for n in [i64::MIN, -1, 0, 1, i64::MAX] {
+            assert_eq!(funds::remainder(n, i64::from(d)), if d > 0 { n % i64::from(d) } else { 0 });
+        }
+    }
+}
+"#);
+    for panic in ["abort", "unwind"] {
+        f.source("Cargo.toml", &format!("[package]\nname=\"funds\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[profile.dev]\ndebug=0\noverflow-checks=true\npanic=\"{panic}\"\n[workspace]\n"));
+        let proofs = f.root.join(format!("proofs-{panic}"));
+        let build = || {
+            let mut cmd = f.native_cargo();
+            cmd.args(["build", "--offline", "--message-format=json"])
+                .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+                .env("CARGO_TARGET_DIR", f.root.join(panic))
+                .env("LUSTR_PROOF_PATH", &proofs)
+                .env("LUST_DAEMON_IDLE", "120");
+            cmd
+        };
+        f.source("src/lib.rs", source);
+        let result = f.succeeds(&format!("{panic}-build"), &mut build());
+        let archive = cargo_library_archive(&result, "funds");
+        let accepted = std::fs::read(&proofs).unwrap();
+        let reader = f.root.join(format!("read-{panic}"));
+        let mut sdk = Command::new(std::env::var_os("LUSTR_TEST_ORACLE").unwrap());
+        sdk.env_remove("LD_LIBRARY_PATH").args(["--edition=2024", "-O", "-C"]).arg(format!("panic={panic}"))
+            .arg("--extern").arg(format!("funds={}", archive.display())).arg(&main).arg("-o").arg(&reader);
+        if archive.with_extension("rmeta").exists() {
+            sdk.arg("--extern").arg(format!("funds={}", archive.with_extension("rmeta").display()));
+        }
+        f.succeeds(&format!("{panic}-link"), &mut sdk);
+        f.succeeds(&format!("{panic}-run"), &mut Command::new(reader));
+        f.source("src/lib.rs", &source.replace("balance >= charge", "balance < charge"));
+        let rejected = f.invoke(&format!("{panic}-overdraft"), &mut build());
+        assert_eq!(rejected.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&rejected.stdout).contains("sufficient balance"));
+        // Cargo can remove stale library files before invoking Lustr.
+        // A refused edit must publish neither a Cargo artifact nor a proof.
+        assert!(!String::from_utf8_lossy(&rejected.stdout).contains("compiler-artifact"));
+        assert_eq!(std::fs::read(&proofs).unwrap(), accepted);
+        f.source("src/lib.rs", &source.replace("balance >= charge", "charge <= balance"));
+        let repaired = f.succeeds(&format!("{panic}-repair"), &mut build());
+        assert!(cargo_library_archive(&repaired, "funds").is_file());
+        assert_ne!(std::fs::read(&proofs).unwrap(), accepted);
+    }
+}

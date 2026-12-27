@@ -4300,7 +4300,7 @@ index dcf8c8e922873b5f8c8d8c3c7ebe5299f9b246e2..1ba7cc3683554ef5f9e6e736fc274cb5
  
  /// The LLVM major version of a clang command; an error for another compiler (gcc writes
 diff --git a/src/cgen.rs b/src/cgen.rs
-index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1eb2e1f747 100644
+index ac6965592d3f4cc6ea1969df299fe33c974056b0..2379b8beb10d33b3aa2796f90d6313489f2e6836 100644
 --- a/src/cgen.rs
 +++ b/src/cgen.rs
 @@ -26,6 +26,8 @@ pub mod record;
@@ -4919,7 +4919,22 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
              Rvalue::ItemShim(item, ty) => {
                  let t = cty(&self.body.tys, *ty);
                  self.note_fn_sig(&t);
-@@ -6048,7 +6222,7 @@ impl FnGen<'_, '_> {
+@@ -5701,6 +5875,14 @@ impl FnGen<'_, '_> {
+                     // Overflow checks off: wrapping math in uint64_t (no C signed
+                     // overflow), truncated to the type by the cast.
+                     Add | Sub | Mul if !checks => format!("(({c})((uint64_t)({a}) {} (uint64_t)({b})))", op.symbol()),
++                    // A closed proof excludes underflow on an unsigned
++                    // debit and both exceptional cases on division. Keep
++                    // the operation in its Rust operand type, including
++                    // when a C literal would otherwise promote it.
++                    Sub if !i.signed() && self.p.totality.get().is_some() =>
++                        format!("(({c})(({c})({a}) - ({c})({b})))"),
++                    Div | Rem if self.p.totality.get().is_some() =>
++                        format!("(({c})(({c})({a}) {} ({c})({b})))", op.symbol()),
+                     Add => format!("lust_add_{f}({a}, {b}, {loc})"),
+                     Sub => format!("lust_sub_{f}({a}, {b}, {loc})"),
+                     Mul => format!("lust_mul_{f}({a}, {b}, {loc})"),
+@@ -6048,7 +6230,7 @@ impl FnGen<'_, '_> {
          let TyKind::FnPtr(sig) = tys.kind(fp_ty) else { unreachable!("ItemShim to a non fn pointer type") };
          let sig = tys.sig(sig).value;
          let ins: Vec<Ty> = tys.tys_of(sig.inputs).to_vec();
@@ -4928,7 +4943,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
          let mut locals = vec![decl(sig.output)];
          locals.extend(ins.iter().map(|&t| decl(t)));
          let body = Body {
-@@ -6079,7 +6253,7 @@ impl FnGen<'_, '_> {
+@@ -6079,7 +6261,7 @@ impl FnGen<'_, '_> {
          // The shim's params have no drop flags: the builtin takes each by
          // a plain read (a by-value one, `drop`'s, is consumed there).
          let ops: Vec<Operand> = (1..=ins.len()).map(|i| Operand::Copy(Place::local(i as Local))).collect();
@@ -4937,7 +4952,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
          let mut post: Vec<String> = Vec::new();
          let value = if b == Builtin::PrimFromCast {
              g.rvalue(&Rvalue::Cast(ops[0].clone(), sig.output), &loc, &mut post)
-@@ -6107,7 +6281,7 @@ impl FnGen<'_, '_> {
+@@ -6107,7 +6289,7 @@ impl FnGen<'_, '_> {
              let params = if decls.is_empty() { "void".to_string() } else { decls.join(", ") };
              (format!("static {rt} {name}({params})"), "return r;".to_string())
          };
@@ -4946,7 +4961,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
          let _ = writeln!(
              self.prelude,
              "{}{head} {{{exc}{inits}\n{}  {rt} r = {value};\n{}  {tail}\n}}",
-@@ -6530,7 +6704,7 @@ impl FnGen<'_, '_> {
+@@ -6530,7 +6712,7 @@ impl FnGen<'_, '_> {
              B::FromStrRadix(it) => {
                  // core panics on a radix outside 2..=36 before parsing,
                  // at its `from_str_radix` line for the type's sign.
@@ -4955,7 +4970,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                  let _ = writeln!(self.out, "    lust_radix_check({}, {sloc});", vals[1]);
                  self.parse_int_c(it, &str_of(&vals[0], &tys[0]), &vals[1])
              }
-@@ -7224,9 +7398,9 @@ impl FnGen<'_, '_> {
+@@ -7224,9 +7406,9 @@ impl FnGen<'_, '_> {
                  let (d, n, t) = (self.tmp(), self.tmp(), self.tmp());
                  let dt = ctype(&tys[1]);
                  let (helper, sloc) = if b == B::CharEncodeUtf8 {
@@ -4967,7 +4982,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                  };
                  let _ = writeln!(
                      self.out,
-@@ -7252,7 +7426,7 @@ impl FnGen<'_, '_> {
+@@ -7252,7 +7434,7 @@ impl FnGen<'_, '_> {
                  format!("(((*{0} >= '0' && *{0} <= '9') || ((*{0} | 32) >= 'a' && (*{0} | 32) <= 'f')))", vals[0])
              }
              B::CharIsAsciiControl => format!("(*{0} < 32u || *{0} == 127u)", vals[0]),
@@ -4976,7 +4991,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
              // `abs` and `pow` inherit the caller's overflow checks
              // (`#[rustc_inherit_overflow_checks]`): off, they wrap.
              B::Abs if !self.p.overflow_checks => {
-@@ -7336,8 +7510,13 @@ impl FnGen<'_, '_> {
+@@ -7336,8 +7518,13 @@ impl FnGen<'_, '_> {
              // check of a panic left pending by the range check; elsewhere a panic never returns.
              B::VecDrain | B::StringDrain => {
                  let f = if matches!(b, B::VecDrain) { "lust_vec_drain" } else { "lust_string_drain" };
@@ -4992,7 +5007,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
              }
              B::VecDrainLen => format!("({0}->back - {0}->front)", vals[0]),
              B::VecDrainNext | B::VecDrainNextBack => {
-@@ -7530,8 +7709,8 @@ impl FnGen<'_, '_> {
+@@ -7530,8 +7717,8 @@ impl FnGen<'_, '_> {
                      rt = ctype(&rc),
                      et = ctype(e),
                      // `swap` is not track_caller: its two `borrow_mut`s panic in cell.rs.
@@ -5003,7 +5018,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                  );
                  "((lust_Unit){})".into()
              }
-@@ -7562,7 +7741,7 @@ impl FnGen<'_, '_> {
+@@ -7562,7 +7749,7 @@ impl FnGen<'_, '_> {
                          ctype(cell),
                          vals[0],
                          // `take` is not track_caller: its `replace` panics in cell.rs.
@@ -5012,7 +5027,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                      );
                  } else {
                      let _ = writeln!(self.out, "    {et}* {c} = {}; {et} {old} = *{c}; *{c} = {def};", vals[0]);
-@@ -8034,7 +8213,7 @@ impl FnGen<'_, '_> {
+@@ -8034,7 +8221,7 @@ impl FnGen<'_, '_> {
                  // Read the index and the value before the shift: both can
                  // read the Vec itself, as in `v.insert(0, v[1])`.
                  let _ = writeln!(self.out, "    uint64_t {ti} = {i}; {et} {tx} = {x};");
@@ -5021,7 +5036,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                      // A bad index panics with the value still owned by `insert`: a guard
                      // drops it as the panic unwinds.
                      let (gd, gdis) = self.zc_guard(&tx, e);
-@@ -8044,14 +8223,14 @@ impl FnGen<'_, '_> {
+@@ -8044,14 +8231,14 @@ impl FnGen<'_, '_> {
                      );
                      return "((lust_Unit){})".into();
                  }
@@ -5038,7 +5053,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                      let _ = writeln!(self.out, "    }}");
                  }
                  "((lust_Unit){})".into()
-@@ -8094,7 +8273,7 @@ impl FnGen<'_, '_> {
+@@ -8094,7 +8281,7 @@ impl FnGen<'_, '_> {
                  let _ = writeln!(
                      self.out,
                      "    if ({i} >= {vv}->len) lust_panic_nn(\"swap_remove index (is \", {i}, \") should be < len (is \", {vv}->len, \")\", {});\n    {et} {t} = (({et}*){vv}->ptr)[{i}];\n    (({et}*){vv}->ptr)[{i}] = (({et}*){vv}->ptr)[{vv}->len - 1];\n    {vv}->len--;",
@@ -5047,7 +5062,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                  );
                  t
              }
-@@ -8168,11 +8347,11 @@ impl FnGen<'_, '_> {
+@@ -8168,11 +8355,11 @@ impl FnGen<'_, '_> {
                      );
                  }
                  let _ = writeln!(self.out, "    if ({n} <= {vv}->len) {{ {vv}->len = {n}; }} else {{");
@@ -5061,7 +5076,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                      // After a capacity overflow panic (panic=unwind) the Vec is
                      // unchanged and the value is dropped; `(void)` keeps
                      // `wrap_calls` from unwinding before that drop (the
-@@ -8194,7 +8373,7 @@ impl FnGen<'_, '_> {
+@@ -8194,7 +8381,7 @@ impl FnGen<'_, '_> {
                          mangle(e)
                      );
                  }
@@ -5070,7 +5085,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                      if needs_drop_c(self.p, e) {
                          self.want(Glue::Drop, e);
                          // The frame holds the exception while the drop runs.
-@@ -8237,7 +8416,7 @@ impl FnGen<'_, '_> {
+@@ -8237,7 +8424,7 @@ impl FnGen<'_, '_> {
                  let f = self.adapter_callee(&ops[1]);
                  let (w, r, c) = (self.tmp(), self.tmp(), self.tmp());
                  let mut body = String::new();
@@ -5079,7 +5094,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                  let rg = if zc { self.tmp() } else { String::new() };
                  if zc {
                      body.push_str("    {\n");
-@@ -8264,7 +8443,7 @@ impl FnGen<'_, '_> {
+@@ -8264,7 +8451,7 @@ impl FnGen<'_, '_> {
                  // removed. Either way the rest moves down behind the kept
                  // ones (std's `BackshiftOnDrop`), so nothing is lost.
                  let mine = "lust_unw_pending && lust_unw_mine()";
@@ -5088,7 +5103,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                      let _ = writeln!(body, "      if ({mine}) break;");
                  }
                  // A removed element drops as soon as it is rejected,
-@@ -8275,7 +8454,7 @@ impl FnGen<'_, '_> {
+@@ -8275,7 +8462,7 @@ impl FnGen<'_, '_> {
                          // The element counts removed while its drop runs.
                          format!("{r}++; drop_{}(&(({et}*){vv}->ptr)[{r} - 1]); {r}--; ", mangle(e))
                      } else {
@@ -5097,7 +5112,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                          format!("(void)(drop_{}(&(({et}*){vv}->ptr)[{r}]), 0);{after} ", mangle(e))
                      }
                  } else {
-@@ -8288,7 +8467,7 @@ impl FnGen<'_, '_> {
+@@ -8288,7 +8475,7 @@ impl FnGen<'_, '_> {
                  let _ = writeln!(body, "    }}");
                  if zc {
                      let _ = writeln!(body, "    {rg}.armed = 0; {vv}->len = {w};");
@@ -5106,7 +5121,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                      let n = self.tmp();
                      let _ = writeln!(body, "    uint64_t {n} = {vv}->len - {r}; {vv}->len = {w} + {n};");
                      let _ = writeln!(body, "    if ({n} && {w} != {r}) lust_memmove((({et}*){vv}->ptr) + {w}, (({et}*){vv}->ptr) + {r}, {n} * sizeof({et}));");
-@@ -8299,7 +8478,7 @@ impl FnGen<'_, '_> {
+@@ -8299,7 +8486,7 @@ impl FnGen<'_, '_> {
                      self.want(Glue::Drop, &tys[1]);
                      if zc {
                          let _ = writeln!(body, "   {env_disarm} drop_{}(&{c});", mangle(&tys[1]));
@@ -5115,7 +5130,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                          let drop_c = self.unw_cleanup_drop(&c, &tys[1]);
                          let _ = writeln!(body, "    if ({mine}) {{{drop_c} }} else drop_{}(&{c});", mangle(&tys[1]));
                      } else {
-@@ -8592,7 +8771,7 @@ impl FnGen<'_, '_> {
+@@ -8592,7 +8779,7 @@ impl FnGen<'_, '_> {
                      "    {{ uint32_t d = lust_digit({}, {}, {}); if (d != 0xFFFFFFFFu) {{ {field} = d;{some} }} }}",
                      vals[0],
                      vals[1],
@@ -5124,7 +5139,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                  );
                  t
              }
-@@ -8735,8 +8914,8 @@ impl FnGen<'_, '_> {
+@@ -8735,8 +8922,8 @@ impl FnGen<'_, '_> {
                  let op = if b == B::WrappingDiv { 3 } else { 4 };
                  let (o, rc) = checked_call(self, &ua, &ub, op);
                  let msg = div0(b);
@@ -5135,7 +5150,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
                  let _ = writeln!(self.out, "    if ({rc} < 0) lust_panic_cstr(\"{msg}\", {at});");
                  format!("(({ct}){o})")
              }
-@@ -9063,8 +9242,8 @@ impl FnGen<'_, '_> {
+@@ -9063,8 +9250,8 @@ impl FnGen<'_, '_> {
              let (o, rc) = (self.tmp(), self.tmp());
              let _ = writeln!(self.out, "    uint64_t {o}; int {rc} = lust_checked_op({ua}, {ub}, {bits}, {}, {op}, &{o});", sgn as i32);
              let div0msg = if op == 4 { "attempt to calculate the remainder with a divisor of zero" } else { "attempt to divide by zero" };
@@ -5146,7 +5161,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
              let _ = writeln!(self.out, "    if ({rc} < 0) lust_panic_cstr(\"{div0msg}\", {at});");
              if matches!(b, B::SaturatingAdd | B::SaturatingSub | B::SaturatingMul | B::SaturatingDiv) {
                  // Clamp to the endpoint the true result passes.
-@@ -10355,6 +10534,59 @@ fn strip_impl_blocks(src: &str) -> String {
+@@ -10355,6 +10542,59 @@ fn strip_impl_blocks(src: &str) -> String {
  /// (`runtime_decls`), from the compiler's predefined types.
  const INT_TYPEDEFS: &str = "typedef signed char int8_t; typedef unsigned char uint8_t; typedef short int16_t; typedef unsigned short uint16_t;\ntypedef int int32_t; typedef unsigned int uint32_t;\n#ifdef __INT64_TYPE__\ntypedef __INT64_TYPE__ int64_t; typedef unsigned __INT64_TYPE__ uint64_t;\n#else\ntypedef long long int64_t; typedef unsigned long long uint64_t;\n#endif\n#ifdef __SIZE_TYPE__\ntypedef __SIZE_TYPE__ size_t; typedef __PTRDIFF_TYPE__ ptrdiff_t; typedef __UINTPTR_TYPE__ uintptr_t; typedef __INTPTR_TYPE__ intptr_t;\n#else\ntypedef unsigned long size_t; typedef long ptrdiff_t; typedef unsigned long uintptr_t; typedef long intptr_t;\n#endif\n#define INT64_MIN (-9223372036854775807LL-1)\n#ifndef NULL\n#define NULL ((void*)0)\n#endif\n";
  
@@ -5206,7 +5221,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
  fn runtime_decls() -> &'static str {
      static DECLS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
      DECLS.get_or_init(|| {
-@@ -10427,6 +10659,15 @@ pub fn runtime_unit() -> String {
+@@ -10427,6 +10667,15 @@ pub fn runtime_unit() -> String {
      format!("#define LUST_IMPL 1\n{}", runtime_source(true))
  }
  
@@ -5222,7 +5237,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
  /// The source files panic locations name: every file's path (index 0 is
  /// the crate root) and each slot's file index.
  pub struct SlotFiles<'a> {
-@@ -10444,6 +10685,8 @@ pub struct UnwindInit {
+@@ -10444,6 +10693,8 @@ pub struct UnwindInit {
      pub tables: bool,
      pub ids: [u64; 4],
      pub hook_runner: Option<u32>,
@@ -5231,7 +5246,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
  }
  
  /// The `main_unit` argument for `p` (`slot_of` maps a fn to its slot).
-@@ -10461,7 +10704,11 @@ pub fn unwind_init(p: &Program, slot_of: impl Fn(LocalDefId) -> u32) -> Option<U
+@@ -10461,7 +10712,11 @@ pub fn unwind_init(p: &Program, slot_of: impl Fn(LocalDefId) -> u32) -> Option<U
          .map(|i| slot_of(LocalDefId(i as u32)));
      let (a, b) = crate::check::any::type_id_words(p, &p.tys, REF_STR);
      let (c, d) = crate::check::any::type_id_words(p, &p.tys, STRING);
@@ -5244,7 +5259,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
  }
  
  /// The location unit: the per-slot line and file tables and
-@@ -10503,11 +10750,21 @@ pub fn loc_unit(files: &SlotFiles, slot_lines: &[u32]) -> String {
+@@ -10503,11 +10758,21 @@ pub fn loc_unit(files: &SlotFiles, slot_lines: &[u32]) -> String {
  /// sets up the runtime's panic payloads and hook runner; under
  /// panic=unwind a `main` that ends by a panic exits 101.
  pub fn main_unit(main_slot: u32, overlays: &[usize], init: Option<UnwindInit>) -> String {
@@ -5267,7 +5282,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
              format!("\n  lust_unw_init({}, {a}ull, {b}ull, {c}ull, {d}ull);", if unwind && tables { 2 } else { unwind as u8 }),
              hook_runner.map_or(String::new(), |s| {
                  // Release C names the runner directly (only its address is taken here).
-@@ -10518,20 +10775,32 @@ pub fn main_unit(main_slot: u32, overlays: &[usize], init: Option<UnwindInit>) -
+@@ -10518,20 +10783,32 @@ pub fn main_unit(main_slot: u32, overlays: &[usize], init: Option<UnwindInit>) -
      };
      let mut c = unit_header();
      c.push_str("void lust_loc_init(void);\nvoid lust_kstatics_init(void);\n");
@@ -5306,7 +5321,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
          // Main runs under a catch point (std's lang_start catches its panic).
          let _ = writeln!(
              c,
-@@ -10550,6 +10819,11 @@ pub fn main_unit(main_slot: u32, overlays: &[usize], init: Option<UnwindInit>) -
+@@ -10550,6 +10827,11 @@ pub fn main_unit(main_slot: u32, overlays: &[usize], init: Option<UnwindInit>) -
      if !runner.is_empty() {
          c.push('\n');
      }
@@ -5318,7 +5333,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
      if tables {
          c.push_str("  int rc = 0;\n  if (lust_unw_try(lust_main_thunk, &rc)) rc = lust_unw_main_caught();\n  lust_tls_exit();\n  lust_flush();\n  return rc;\n}\n");
          return c;
-@@ -10582,6 +10856,45 @@ pub fn table_unit(capacity: usize, fn_units: &[usize]) -> String {
+@@ -10582,6 +10864,45 @@ pub fn table_unit(capacity: usize, fn_units: &[usize]) -> String {
      c
  }
  
@@ -5364,7 +5379,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
  /// The shared glue unit. With a frozen shared set it holds only those keys; the rest of the
  /// glue is static in the function units (see `GlueSet`).
  pub fn glue_unit(p: &Program, g: &GlueSet) -> String {
-@@ -12032,7 +12345,7 @@ pub fn fn_unit_parts(
+@@ -12032,7 +12353,7 @@ pub fn fn_unit_parts(
          let f = &fns[s];
          let m = c.len();
          // An LLVM fn's C is its C ABI wrapper and trampoline: kept only when a text names them.
@@ -5373,7 +5388,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
              (Some(r), false, Some(id)) => c.push_str(&r.c_body(text_of(s), &id)),
              (_, _, Some(id)) if copy_hot.is_some_and(|h| !is_hot(&h.hot, &id)) => c.push_str(&cold_cleanup(text_of(s), &id)),
              _ => c.push_str(text_of(s)),
-@@ -12044,46 +12357,11 @@ pub fn fn_unit_parts(
+@@ -12044,46 +12365,11 @@ pub fn fn_unit_parts(
      // table; on Err print `Error: {err:?}` to stderr and exit 1, as
      // Rust does; an `ExitCode` is the exit status. Registered below
      // in `lust_main_entry_p`, which the main unit prefers over the
@@ -5422,7 +5437,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
      }
      record::piece(record::Kind::Entry, 0, &c[entry_at..]);
      let register_at = c.len();
-@@ -13126,7 +13404,7 @@ fn glue_def_value(
+@@ -13126,7 +13412,7 @@ fn glue_def_value(
      match g {
          Glue::CloneFrom => unreachable!("clonefrom glue returns above"),
          Glue::Drop => {
@@ -5431,7 +5446,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
              match t {
                  CTy::String => body.push_str("  lust_string_drop(p);\n"),
                  CTy::Hash(k, _) if hash::is_table(*k) => body.push_str(&hash::drop_body(p, t, &mut need)),
-@@ -13364,7 +13642,7 @@ fn glue_def_value(
+@@ -13364,7 +13650,7 @@ fn glue_def_value(
              } else {
                  body = body.replace(UNW_DSTEP, "").replace("UNW_DSTEP ", "");
              }
@@ -5440,7 +5455,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
          }
          Glue::Clone => {
              let _ = writeln!(protos, "{ct} clone_{m}({ct} *p);");
-@@ -14261,7 +14539,7 @@ mod tests {
+@@ -14261,7 +14547,7 @@ mod tests {
          let span = Span::new(FileId(0), 0, 0);
          let elems = body.tys.intern_tys(&[STRING, int(IntTy::U8)]);
          let tuple_ty = body.tys.intern(TyKind::Tuple(elems));
@@ -5449,7 +5464,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
          body.locals = vec![local(UNIT), local(tuple_ty), local(STRING)];
          body.blocks = vec![BlockData {
              stmts: vec![Stmt {
-@@ -14781,9 +15059,9 @@ mod tests {
+@@ -14781,9 +15067,9 @@ mod tests {
              let shards = names::glue_shards(&program, &glue, &outs, 1);
              let drop_hooks = format!("void drop_{}_(", ctype(&CTy::Adt(hooks)));
              let shard = shards.iter().find(|s| s.lines().any(|l| l.starts_with(&drop_hooks) && l.ends_with('{'))).expect("a shard defines the struct's drop glue");
@@ -5461,7 +5476,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..23a981106abab1e6531f5fa9c9d95e1e
              let keys = names::glue_shard_keys(&glue, &outs, 1);
              let made = names::glue_shard_texts(&program, &glue, &keys, &[], true);
              assert_eq!(made.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), shards, "a record does not change a shard");
-@@ -14898,7 +15176,7 @@ mod tests {
+@@ -14898,7 +15184,7 @@ mod tests {
          let inputs = body.tys.intern_tys(&[i64_ty]);
          let sig = body.tys.intern_sig(Binder::plain(FnSig::plain(inputs, i64_ty)));
          let fnptr_ty = body.tys.intern(TyKind::FnPtr(sig));
