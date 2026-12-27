@@ -25,6 +25,13 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+P1/P2 accept Cargo's absolute incremental cache directory when linking
+ordinary native binaries with `panic=abort`. The native session already
+owns reuse in that mode. The bool and char consumer now tests both
+incremental settings and checks an edited executable in the incremental
+case. The earlier developer run inherited `CARGO_INCREMENTAL=0` and missed
+the refusal exposed by the clean release test.
+
 P4/P5 extend the scalar proof in `43efa54a` with separate exclusion of
 zero and negative one for signed division and remainder, plus independent
 witnesses for distinct assertions. The LLVM path requires the current

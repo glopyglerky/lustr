@@ -4008,20 +4008,27 @@ pub fn all(a: bool, b: bool, c: bool, d: bool, e: bool, f: bool, g: bool, h: boo
     oracle.env("RUSTC", &sdk).env("CARGO_TARGET_DIR", f.root.join("oracle"));
     let expected = f.succeeds("oracle", oracle.args(["run", "--offline", "--quiet"])).stdout;
     assert!(String::from_utf8_lossy(&expected).contains("true 🦀 3 true"));
-    for lane in ["debug", "release", "abort"] {
+    for lane in ["debug", "release", "abort", "abort-incremental"] {
         let target = f.root.join(lane);
         let mut cargo = f.native_cargo();
         cargo.args(["build", "--frozen", "--message-format=json"]).env("CARGO_TARGET_DIR", &target)
             .env_remove("CARGO_PROFILE_DEV_DEBUG");
         if lane == "release" { cargo.arg("--release"); }
-        if lane == "abort" {
-            cargo.env("CARGO_PROFILE_DEV_DEBUG", "0").env("CARGO_PROFILE_DEV_PANIC", "abort");
+        if lane.starts_with("abort") {
+            cargo.env("CARGO_PROFILE_DEV_DEBUG", "0").env("CARGO_PROFILE_DEV_PANIC", "abort")
+                .env("CARGO_INCREMENTAL", if lane == "abort" { "0" } else { "1" });
         }
         let output = f.succeeds(lane, &mut cargo);
         let archive = cargo_library_archive(&output, "decisions");
         let profile = if lane == "release" { "release" } else { "debug" };
         let mut native = Command::new(target.join(profile).join("decisions"));
         assert_eq!(f.succeeds(&format!("run-{lane}"), &mut native).stdout, expected);
+        if lane == "abort-incremental" {
+            f.source("src/main.rs", &main.replace("fn main() {", "fn main() { println!(\"edited\");"));
+            f.succeeds("rebuild-abort", &mut cargo);
+            assert_eq!(f.succeeds("run-edited", &mut native).stdout, [b"edited\n".as_slice(), &expected].concat());
+            f.source("src/main.rs", main);
+        }
         let binary = f.root.join(format!("reader-{lane}"));
         let mut original = Command::new(&sdk);
         original.env_remove("LD_LIBRARY_PATH").args(["--edition=2024", "-O", "--extern"])
@@ -4029,7 +4036,7 @@ pub fn all(a: bool, b: bool, c: bool, d: bool, e: bool, f: bool, g: bool, h: boo
         if archive.with_extension("rmeta").is_file() {
             original.arg("--extern").arg(format!("decisions={}", archive.with_extension("rmeta").display()));
         }
-        if lane == "abort" { original.arg("-Cpanic=abort"); }
+        if lane.starts_with("abort") { original.arg("-Cpanic=abort"); }
         f.succeeds(&format!("compile-{lane}"), &mut original);
         assert_eq!(f.succeeds(&format!("read-{lane}"), &mut Command::new(binary)).stdout, expected);
     }

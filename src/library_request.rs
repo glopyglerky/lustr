@@ -185,9 +185,10 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     };
     for (key,value) in &codegen {
         let represented = match key.as_str() {
-            // Cargo provides an optional on-disk incremental cache location.
-            // Reuse belongs to the native session rather than Rust's on-disk cache.
-            "incremental" => (check || !binary || panic == "panic=unwind")
+            // Cargo also supplies this directory for panic=abort. The
+            // native session owns incremental reuse for either strategy.
+            // Keep the standalone request restrictions independent.
+            "incremental" => (!standalone || check || !binary || panic == "panic=unwind")
                 && std::path::Path::new(value).is_absolute(),
             "overflow-checks" | "debug-assertions" => matches!(value.as_str(),"yes"|"no"|"on"|"off"|"true"|"false"|"y"|"n"),
             _ => false,
@@ -432,6 +433,19 @@ mod tests {
         assert_eq!(sent_options(request(check, &split).unwrap()), *b"022");
         for bad in ["-Cdebuginfo=3", "-Csplit-debuginfo=separate", "-Cstrip=all"] {
             assert!(request(check, &[bad, "-g"]).is_none(), "malformed flag {bad}");
+        }
+    }
+
+    #[test]
+    fn cargo_abort_links_keep_their_panic_policy_with_incremental_enabled() {
+        let link = "dep-info,link";
+        let options = ["-Cpanic=abort", "-Cstrip=debuginfo"];
+        let ordinary = request(link, &options).unwrap();
+        let cached = request(link, &[options[0], options[1], "-C", "incremental=/tmp/build cache"]).unwrap();
+        assert!(cached.args.iter().any(|value| value == "panic=abort"));
+        assert_eq!(cached.args, ordinary.args);
+        for invalid in ["-Cincremental=", "-Cincremental=relative"] {
+            assert!(request(link, &[options[0], invalid]).is_none());
         }
     }
 

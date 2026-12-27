@@ -253,7 +253,7 @@
     "src/main.rs": "1522017f05f1a197c9e6d6cb1e7426a413e4decc367f319e1863196a1f868291",
     "src/native_queries.rs": "864c7702c6898d4b74d32ac0a0061d1dd63ead2644aefb5701850961f3be6709",
     "src/library_contract.rs": "40312e9a3147d919a0bda3772af3e3dbcf376c6138f1a7fa7500b4e12129bd6b",
-    "src/library_request.rs": "6422cb1908e9ed194ab98f645190276a244427678f9ee1cafc4eac085f487fd5",
+    "src/library_request.rs": "63368826bd84645ea8bb327c4b6d474bce407c0fc7098e81e801041894bc8565",
     "compiler/native/Cargo.toml": "c8f45847dd7c5527d3e57b5a801afc12c250d9f00ebe6450c0df43c174e50f9c",
     "compiler/native/Cargo.lock": "f44ba80228a26c86c40660ee07c2d948d69dee0ed8c968c1e67a00e45d8f3773",
     "compiler/native/build.rs": "16bdbbfde061a9b3bf59804c83d129195f9b2f97edee28f904b9877321008cc7",
