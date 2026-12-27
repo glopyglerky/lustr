@@ -25,6 +25,17 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 27, `b71c5567` with blueFe `ab6df36e`. P1/P2 now publish and
+consume plain generic records and by-value inherent methods on a
+single-field scalar receiver. P4/P5 cover constant strides on every
+branch back to a countdown header, and the pending/ready decisions
+for a child and its continuation. P6 handles sequential typed awaits,
+including imported receivers across suspension. P9 reuses test helper
+code and avoids repeating fresh output inference on nested futures.
+The [current results](native-verification.md#branching-countdowns-and-nested-futures)
+separate native coverage, retained metadata checks, limited proofs and
+performance. The installed native failure list still includes 22 tests.
+
 P9 at `dadcd021` groups small debug test units before deriving registration
 names. P4/P5 prove both buffering transitions. The [matched runs](native-verification.md#debug-test-build-times)
 show a cold gain on 32 modules, a warm regression and an inconclusive
@@ -405,6 +416,17 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 27, compiler `b71c5567`. The first inherent-method case below
+is integrated and the full provider still fails declaration completion.
+Continue P1/P2 by carrying more than one inherent impl through both readers
+and handling non-scalar fields, borrowed receivers, generic method bodies
+and their real metadata. Preserve the cross-crate move and identity checks,
+including SDK consumption and failed-edit recovery. Recheck the unchanged
+provider with both Cargo operations. P5/P6 still need general suspension,
+macro production and expansion, resource and loop invariants, and backend
+proofs. P9 still needs lower fresh-check and debug test costs. The speed
+and release gates remain open.
 
 December 27, compiler `dadcd021` with fixture and contract repairs through
 `2a829afd`. P9 still needs a way to reuse unchanged work inside a debug

@@ -12,55 +12,75 @@ and their required dependencies, with pinned provenance and licenses.
 
 **Full Rust without the Rust driver is still in development.** Set
 `LUSTR_DENY_RUST_DRIVER=1` and use a fresh Cargo target directory to check which
-compilations run independently. Lustr can now poll and cancel native futures,
-including a consumer of [public record metadata](docs/compiler-set/native-verification.md#native-async-and-records).
-The unchanged platform library's 18 unit tests pass in both the default
+compilations run independently. A [two-crate program](docs/compiler-set/native-verification.md#generic-records-and-sequential-suspension)
+now imports a generic record, suspends twice and calls an imported method
+on the retained receiver.
+The unchanged platform library's 19 unit tests pass in both the default
 test and release profiles. Publishing that full library for another
 crate still fails.
 
 **Native compile-time verification is available for scalar Cargo programs.**
 The [pure contract](docs/compiler-set/native-verification.md) checks function
 effects, guarded signed and unsigned division and remainder, assertions,
-termination including guarded unsigned countdowns, and the exact provider
+termination including [branched countdowns](docs/compiler-set/native-verification.md#branching-countdowns-and-nested-futures), and the exact provider
 bytes used across crates. It refuses unsupported operations. General Rust and full program correctness remain open.
 
 ## Numbers
 
-### Warm edits compared with Lust and native Rust
+### Cold and warm compilation compared with Lust and native Rust
 
-On a Rust 2024 workload with 512 helpers, the optimized driver-free build
-checked a one-literal edit in **4.32 ms** and built it in **7.17 ms** at
-the median. These are direct compiler measurements. Each time cell shows
-**median / p95** in milliseconds. Speedup divides the reference compiler's
-total time by Lustr's total for the same requests. Above 1× means Lustr
-was faster.
+On a Rust 2024 program with 512 called helpers, Lustr built a fresh
+executable in **46.27 ms** and rebuilt it after an edit in **7.22 ms**
+at the median. These direct compiler measurements cover the common
+subset. Each time cell gives **median / p95** in milliseconds. Speedup
+divides the reference compiler's total elapsed time by Lustr's for the
+same requests. A value above 1× favors Lustr.
 
-| Warm request | Lustr ms | Lust ms | Native `rustc` ms | vs Lust | vs `rustc` |
+| Direct request | Lustr ms | Lust ms | Native `rustc` ms | vs Lust | vs `rustc` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Check after edit | 4.32 / 6.09 | 4.34 / 6.62 | 29.81 / 32.86 | 1.004× | 6.54× |
-| Build after edit | 7.17 / 12.80 | 6.82 / 12.54 | 78.07 / 129.74 | 0.952× | 10.95× |
-| Check unchanged | 3.48 / 5.60 | 3.66 / 6.28 | 25.24 / 27.74 | 1.045× | 6.78× |
-| Build unchanged | 4.95 / 9.74 | 5.10 / 10.12 | 64.10 / 109.72 | 1.108× | 12.76× |
+| Check fresh | 14.42 / 17.48 | 13.42 / 15.65 | 34.68 / 37.56 | 0.926× | 2.34× |
+| Build fresh | 46.27 / 50.04 | 46.59 / 50.95 | 83.11 / 88.25 | 1.004× | 1.80× |
+| Check after edit | 4.06 / 6.16 | 4.26 / 6.90 | 29.83 / 32.34 | 1.032× | 6.90× |
+| Build after edit | 7.22 / 8.79 | 7.11 / 9.11 | 80.81 / 91.27 | 0.999× | 11.28× |
+| Check unchanged | 3.44 / 4.88 | 3.61 / 5.62 | 25.22 / 27.63 | 1.054× | 7.10× |
+| Build unchanged | 5.10 / 6.44 | 5.22 / 7.76 | 65.89 / 74.56 | 1.078× | 12.93× |
 
-**Edited builds took about 5% longer than Lust on this run.** The paired
-95% bootstrap interval was 0.916–0.989×. Checks were close to parity
-at 0.954–1.060×. Against rustc the intervals were 6.28–6.82× for checks
-and 10.56–11.35× for builds. The [earlier runs](docs/compiler-set/native-verification.md#optimized-package-comparisons)
-show how these results varied on a shared host.
+**Fresh checks took about 8% longer than Lust.** Cold and edited builds
+were close to parity on this workload. The paired 95% bootstrap intervals
+against Lust were
+0.889–0.965× for cold checks, 0.984–1.021×
+for cold builds, 0.994–1.071× for edited checks and
+0.964–1.034× for edited builds. Against rustc, the
+intervals for edited checks and builds were 6.691–7.115×
+and 10.932–11.662×. The [prior package](docs/compiler-set/native-verification.md#previous-direct-comparison)
+shows how the results varied on this shared Linux x86-64 host.
 
-Each row used 144 requests per compiler on Linux x86-64 with
-[Lustr `89c0f9e8`](https://github.com/glopyglerky/lustr/commit/89c0f9e8c67daa9354d54b2ae705128d9fe08d87),
+The [benchmark](docs/compiler-set/evidence/native-verification-20261227/direct-workers.py) rotates all six compiler orders
+for [Lustr `b71c5567`](https://github.com/glopyglerky/lustr/commit/b71c556792de5f865dce30373692fd680bb72df9),
 [Lust `240e08d9`](https://github.com/t3dotgg/lust-lang/tree/240e08d91d4aed0299639f6f11fd522912b248f9)
-and incremental `rustc 1.102.0-nightly` (`5b7b37aef`). The
-[benchmark](docs/compiler-set/evidence/retained-cargo-20261226/direct.py) rotated all six orders 24 times, used separate
-warm caches, enabled overflow checks, debug assertions and unwinding,
-and checked executable output outside the timer. See the [package and statistics](docs/compiler-set/evidence/retained-cargo-20261226/optimized-89c0f9e8.json)
-and [direct requests](docs/compiler-set/evidence/retained-cargo-20261226/direct-89c0f9e8.jsonl.gz).
+and `rustc 1.102.0-nightly` (`5b7b37aef`). Each [cold row](docs/compiler-set/evidence/native-verification-20261227/direct-cold-b71c5567.json)
+uses 60 fresh work directories and compiler sessions with filesystem
+caches left intact. Each [warm row](docs/compiler-set/evidence/native-verification-20261227/direct-warm-b71c5567.json)
+uses 144 requests with retained workers and incremental rustc. All enable
+overflow checks, debug assertions and unwinding. Executable output is
+checked outside the timer. Download the raw [cold](docs/compiler-set/evidence/native-verification-20261227/direct-cold-b71c5567.jsonl.gz)
+and [warm](docs/compiler-set/evidence/native-verification-20261227/direct-warm-b71c5567.jsonl.gz) requests.
+
+### Nested async builds
+
+A [two-suspension example](docs/compiler-set/evidence/native-verification-20261227/nested-futures.py) exposed repeated work
+while inferring a closure's return type. The median fresh build fell from
+**1065.74 ms** at `dfa29490` to **164.02 ms** at `b71c5567`.
+That is a 6.52× speedup by total time. Native rustc took **113.87 ms** at
+the median. With retained workers disabled, each compiler built the program
+12 times. The [measurements](docs/compiler-set/evidence/native-verification-20261227/nested-b71c5567.json) include only
+build time. Every executable matched the expected polling sequence, value
+and destructor order. Lust has no result for this workload.
 
 ### Warm Cargo edits
 
-The default development profile includes debugging information and Cargo
-artifact work. Each row uses 24 edits per compiler. The async case changes
+These earlier runs use Lustr `89c0f9e8`. The default development profile
+includes debugging information and Cargo artifact work. Each row uses 24 edits per compiler. The async case changes
 a literal after a typed await and keeps the provider fixed. Each build must
 produce the new result. Lust has no corresponding Cargo data in this run.
 
@@ -81,22 +101,24 @@ and build speed by **1.02×** in a [paired comparison of two Lustr revisions](do
 
 ### Cargo test builds
 
-The [latest test build comparison](docs/compiler-set/native-verification.md#debug-test-build-times)
-measures batching of small LLVM units. Each time is the median in
-milliseconds. The ratios compare total elapsed times with Lustr at
-`dadcd021`. Both versions exclude the Rust driver.
+Lustr reuses compiled helper code across debug test builds. On a
+[32-module library](docs/compiler-set/evidence/native-verification-20261227/test-helpers.py),
+edited test builds took **20.2% less total time** than the earlier
+optimized Lustr package. Fresh builds took about 4% longer. **Native Rust
+remained faster on all three test workloads.** Times are medians in milliseconds.
+Ratios use total elapsed times as above.
 
-| Default test profile | Lustr `dadcd021` | Lustr `89c0f9e8` | Native `rustc` | vs prior Lustr | vs `rustc` |
+| Default test profile | Lustr `b71c5567` | Lustr `dadcd021` | Native `rustc` | vs prior Lustr | vs `rustc` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 32 modules, cold | 346 | 547 | 190 | 1.81× | 0.59× |
-| 32 modules, edited | 186 | 172 | 105 | 0.94× | 0.58× |
-| Platform library, cold | 1,165 | 1,271 | 687 | 1.07× | 0.58× |
+| 32 modules, cold | 276.91 | 274.33 | 151.22 | 0.96× | 0.59× |
+| 32 modules, edited | 119.52 | 151.10 | 86.48 | 1.25× | 0.73× |
+| Platform library, cold | 929.82 | 987.37 | 579.82 | 1.06× | 0.64× |
 
-**Native Rust won all three test build comparisons.** Batching sped up
-fresh builds of the public library but added about 7% to total edit time.
-On the private project Lustr beat its previous build in 13 of 18 trials.
-The 95% interval of 0.98–1.16× includes parity. Each platform executable
-passed all 18 tests. Test execution was outside the timer.
+The [public comparison](docs/compiler-set/evidence/native-verification-20261227/test-helpers-b71c5567.json) includes six
+fresh builds and 48 edits per compiler. The [private platform comparison](docs/compiler-set/evidence/native-verification-20261227/platform-tests-b71c5567.json)
+includes 18 fresh builds per compiler. Each platform binary passed all 19
+tests. Only compilation and Cargo artifact work were timed. Both Lustr
+packages exclude the Rust driver. A compatibility test run shared this host.
 
 ### Cargo with proof checks enabled
 
@@ -125,18 +147,18 @@ Full Rust coverage and overall performance qualification are still in progress.*
 The integration branch is [`next`](https://github.com/glopyglerky/lustr/tree/next).
 Each qualification record applies to its recorded source, package and workload.
 
-The driver-free package [reported 67 passes and 22 failures in 89 installed tests](docs/compiler-set/native-verification.md#installed-package-coverage).
-The separate compatibility package reported 89 passes with the Rust
+The driver-free package [reported 72 passes and 22 failures in 94 installed tests](docs/compiler-set/evidence/native-verification-20261227/coverage-b71c5567.json).
+The separate compatibility package reported 94 passes with the Rust
 driver available. Some tests skip work when optional tools are absent.
-Open native gaps include procedural macros, generic library metadata,
+Open native gaps include procedural macros, general generic library metadata,
 unsafe and foreign calls, and additional targets.
 
 | Capability | Implemented and exercised scope |
 | --- | --- |
 | Public scalar Cargo path | Native metadata, libraries and programs with integer, boolean and character signatures, branches and selected wrapping arithmetic. |
-| Public records | Native providers and consumers preserve nominal type identity, ownership, field order and scalar field types across Cargo edits. |
-| Native async | Free async functions, blocks, ready values, tail awaits and a leading await binding or statement support explicit polling with a no-op waker. General suspension points, custom futures and executors remain open. |
-| Compile-time verification | Optional scalar purity and termination checks with worker-held dependency proofs. [Scope and limitations](docs/compiler-set/native-verification.md). |
+| Public records | Native providers and consumers preserve identity and ownership for named scalar and generic records. One inherent impl can expose by-value methods on a single-field scalar record. |
+| Native async | Explicit polling, `poll_fn`, sequential await bindings and statements, tail awaits, retained locals and cancellation. General suspension points, custom futures and executors remain open. |
+| Compile-time verification | Optional scalar purity, constant-stride countdowns with branches and worker-held dependency proofs. Separate checks cover two frame transitions and five emitted functions. [Scope and limitations](docs/compiler-set/native-verification.md). |
 | Linux x86-64 native unwind | Native executable and library tests cover frame walking, panic propagation, destructor cleanup and catching in represented configurations. |
 | Imported associated types | Cargo provider and consumer tests exercise lifetime-generic associated types through native checking and linking. |
 | Default Cargo profiles | Represented programs have native check, build, run and test paths. Native Rust debug information covers the types and locations exercised by the debugger tests. |

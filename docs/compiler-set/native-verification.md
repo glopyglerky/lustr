@@ -95,10 +95,15 @@ input or that the quotient meets a product requirement.
   this proof language. A rejection may indicate insufficient proof.
 * **Termination.** The compiler checks a strict ranking on the call graph
   and on the normal control-flow graph after accounting for proved loops.
-  A direct test against zero can guard an unsigned countdown. The body
-  must have one entry and a straight-line path back to the header, with
-  exactly one decrement by one, no other write to the counter and no
-  unproved effect. The remaining edges must still admit a strict ranking.
+  A comparison must imply a lower bound sufficient to subtract a
+  positive constant from an unsigned counter. For example, `n >= 3`
+  permits subtracting three, while `n > 0` alone does not. The body must
+  have one entry. Each path to the header, including a `continue`,
+  must perform exactly one safe subtraction and no other counter write.
+  Branches may use different steps. At a join, every predecessor must
+  agree on whether the decrement has happened. A missing predecessor,
+  a second decrement or a cycle inside the body fails this check.
+  The remaining edges must still admit a strict ranking.
   Recursion, arbitrary cycles and general loop invariants remain open.
 
   ```rust
@@ -201,6 +206,195 @@ a verification contract. The raw JSON lines omit process IDs. The workspace
 report carries their uncompressed SHA-256 digest. Cargo no-ops did no
 compiler work. Provider type changes invalidated consumers. Rejected edits
 preserved the previous binary and repairs were compiled and executed.
+
+## Branching countdowns and nested futures
+
+[Compiler b71c5567](https://github.com/glopyglerky/lustr/commit/b71c556792de5f865dce30373692fd680bb72df9)
+and [blueFe ab6df36e](https://github.com/glopyglerky/blueFe/commit/ab6df36ed0c1ed7cfaabab299e9baaffe98b5062)
+extend the [previous package](#generic-records-and-sequential-suspension).
+The [current coverage record](evidence/native-verification-20261227/coverage-b71c5567.json)
+includes the complete installed failure list and the two package modes.
+
+```rust
+fn drain(mut n: u32) -> u32 {
+    while n >= 7 {
+        if n == 9 {
+            n -= 1;
+            continue;
+        }
+        if n == 7 { n -= 6; } else { n = n.wrapping_sub(5); }
+    }
+    n
+}
+```
+
+The guard supplies a lower bound of seven. The verifier walks each
+straight-line segment once, carrying one bit that records whether the
+counter has decreased. It schedules a join only when every incoming edge
+agrees on that bit. It requires the bit on each edge back to the header.
+For this example the possible decrements are one, six and five. Replacing
+one branch with `continue` before its decrement, leaving the counter
+unchanged or subtracting eight invalidates the proof. A call with zero
+cannot reveal those faults at runtime.
+
+The [Verus checks](evidence/native-verification-20261227/branch-decisions.json)
+reported 28 verified obligations and rejected 19 mutated programs.
+The production segment decision and its progress lemma establish that,
+starting from a guarded value, a segment either preserves the value and
+progress bit, or safely decreases the counter and sets the bit. The proof
+assumes the extracted changes describe the real operations. It leaves
+graph extraction, the scheduler, arbitrary loop invariants, resource
+protocols and general backend correctness open. Separate [ABI validation](evidence/native-verification-20261227/abi-b71c5567.json)
+repeats the five-function check below on the current optimized package.
+
+The [two-crate control log](evidence/native-verification-20261227/verification-b71c5567.jsonl.gz)
+has 48 requests in each lane. The SDK accepts well-typed programs that
+violate the optional contract. The native verifier refuses those programs.
+Both reject argument and provider type mismatches. The [record](evidence/native-verification-20261227/records-b71c5567.jsonl.gz)
+and [frame](evidence/native-verification-20261227/frames-b71c5567.jsonl.gz) runs
+exercise separate edits. [Replay](#replay) with these two commits to
+reproduce the current checks.
+
+### Verification across independent targets
+
+When normalized crate names are unique, blueFe now allows two concurrent
+Cargo jobs. It matches each artifact to its proof before checking source
+and output digests, dependency order and coverage. It keeps proof order
+intact, so a client cannot claim a provider that appears later. Repeated
+names keep the serial path. A rejected workspace produces no report.
+
+In [eight alternating pairs](evidence/native-verification-20261227/parallel-ab6df36e.json)
+on a shared host, the median check fell from 127.64 to 101.25 ms. The
+ratio of summed check times was 1.28×. The median build took 4.21 s with
+one job and 4.24 s with two. Total times including discovery and proof
+validation were within 1%. Each trial used a fresh workspace of 12
+independent libraries with 15 scalar functions each and the driver-free
+`dfa29490` package. The large package build was running on the same host.
+
+### Nested async compilation
+
+A delayed closure output can keep a trait obligation pending. Previously
+each attempt allocated a fresh inference variable and counted its new
+identity as progress. In the repeat check, the solver now compares such
+variables by their slot and kind within that attempt. It keeps existing
+variables, compound arguments and constants exact. Selection and all
+nested predicates retain the original identities.
+
+The [reproducer](evidence/native-verification-20261227/nested-futures.py)
+tests two polls returning pending, resumption, the computed answer,
+explicit cancellation and the exact destructor order. It times 12 fresh
+builds per compiler with retained workers disabled, rotating all six
+orders twice. [Results](evidence/native-verification-20261227/nested-b71c5567.json)
+show a 6.52× improvement over the previous package by total build time.
+The reference compiler remained faster. Run it from the
+repository root with the two optimized kits and independent SDK.
+
+```sh
+d=docs/compiler-set/evidence/native-verification-20261227
+python3 "$d/nested-futures.py" --before "$KIT_DFA29490" --after "$KIT_B71C5567" \
+  --sdk "$SDK" --output "$WORK/nested.json"
+```
+
+## Generic records and sequential suspension
+
+The [compiler at dfa29490](https://github.com/glopyglerky/lustr/commit/dfa29490ec879961a5d890fc39a80d3e03346d5b)
+pairs with [blueFe at 49f61a0f](https://github.com/glopyglerky/blueFe/commit/49f61a0f06d6bbf5424e7605ee867e7c19f48856).
+The [qualification record](evidence/native-verification-20261227/coverage-dfa29490.json)
+separates driver-free results from the compatibility package. The independent
+SDK supplies expectations and reads Lustr artifacts in interoperability tests.
+The native-only package contains no Rust driver.
+
+* A provider can export a root named record with default representation
+  and public fields that use scalars or plain type parameters. Each of up
+  to 16 implicitly sized type parameters must occur directly in a field.
+  Consumers can instantiate the record with another record or a scalar.
+  This covers both ordinary and `no_std` providers.
+* One inherent implementation can publish public by-value methods on a
+  non-generic record with one scalar field. Arguments and results must be
+  supported scalars. The native importer keys method lookup by both the
+  receiver definition and the method name. It moves the entire receiver
+  before reading its field. A separate SDK consumer exercises method and
+  associated function syntax. General impls, borrowed receivers and
+  generic functions remain outside this provider path.
+* Sequential top-level await bindings, statements and tail awaits retain
+  live locals across polls. A blueFe consumer carries an imported receiver
+  across two suspensions, then calls its method. It returns 42. Changing
+  an argument to the wrong type fails and preserves the last executable.
+  Repairing the input produces 38. Other tests compare cancellation and
+  destructor order. General suspension within expressions, self-references,
+  arbitrary pinned futures, executors and general procedural macros remain open.
+
+### What is proved
+
+The [Verus run](evidence/native-verification-20261227/frame-decisions.json)
+verified 25 obligations and rejected 17 mutations. It covers the positive
+constant countdown bound and descent argument, including inclusive and
+reversed comparisons. It also checks two [frame operations](../../compiler/native/library/core/src/future.rs).
+A pending poll retains the exact child and continuation. A ready poll
+releases the child and transfers the continuation with the value, assuming
+the continuation is present. This leaves the caller's invariant, capture
+selection, destructor execution, arbitrary loops and resource protocols open.
+
+The [ABI check](evidence/native-verification-20261227/abi-dfa29490.json)
+uses the [harness at 8aeba2dc](https://github.com/glopyglerky/lustr/tree/8aeba2dc2ab171ccc6d176d9575d8dac2196756c/tools/verification/abi).
+For five functions including an inherent method, it compares the emitted
+LLVM operations with a specification for every boolean and valid Unicode
+scalar pair. It also executes the linked object code for all 11,120,640
+cases and rejects an inverted comparison. This is separate translation
+validation on Linux x86-64. General code generation, linking and the
+compiler itself remain unproved. The pure contract continues to report
+`backend_verified: false`.
+
+### Previous direct comparison
+
+On `dfa29490`, [fresh requests](evidence/native-verification-20261227/direct-cold-dfa29490.json)
+used 60 fresh workers per compiler and operation. Lustr reached 0.945×
+Lust on checks and 0.995× on builds. For [warm edits](evidence/native-verification-20261227/direct-warm-dfa29490.json)
+the ratios were 0.987× and 1.018×. Against rustc the respective cold
+ratios were 2.49× and 1.76×, and warm edits measured 6.16× and 11.25×.
+The [cold](evidence/native-verification-20261227/direct-cold-dfa29490.jsonl.gz)
+and [warm](evidence/native-verification-20261227/direct-warm-dfa29490.jsonl.gz)
+logs include all requests, including invalid input and recovery on warm workers.
+
+The [earlier platform snapshot](evidence/native-verification-20261227/platform-tests-dfa29490.json)
+had 18 tests. The project changed during the work. A comparison against
+the installed `b71c5567` package initially expected 18 and failed after
+the suite grew to 19. The repeat comparison used a fresh SDK build from
+the same 25 input files as the native runs. The three lists of 19
+passing tests matched. The [current platform benchmark](evidence/native-verification-20261227/platform-tests-b71c5567.json)
+uses that 19-test snapshot for every compiler. The two snapshots cannot
+establish an effect from changing the compiler.
+
+### Replay
+
+Use separate fresh output directories for each command. Set `KIT` to the
+driver-free toolchain directory, `SDK` to the pinned reference toolchain,
+`BLUEFE` to the paired checkout and `SOURCE` to a clean compiler checkout
+at `dfa29490`. Run the ABI command from the newer harness checkout.
+
+```sh
+python3 "$BLUEFE/tools/bluefe-lustr-pairing.py" --native-only --require-independent \
+  --lustr-source "$SOURCE" --lustr-revision "$(git -C "$SOURCE" rev-parse HEAD)" \
+  --sdk "$SDK" --toolchain "$KIT" --output "$WORK/pair"
+python3 "$BLUEFE/tools/bluefe-lustr-verification.py" --sdk "$SDK" \
+  --toolchain "$KIT" --output "$WORK/proof"
+python3 tools/verification/abi/verify.py --kit "$KIT"
+```
+
+The [direct benchmark](evidence/native-verification-20261227/direct-workers.py)
+requires `WORK` to be an empty directory with a short path for Unix sockets.
+Set `PRISTINE` to the pinned Lust installation. For the separate test build
+benchmark, `BEFORE` points to an optimized driver-free kit at `dadcd021`
+and `KIT_B71C5567` to the kit at `b71c5567`. The [prior helper run](evidence/native-verification-20261227/test-helpers-dfa29490.json)
+used the same script with the candidate commit pinned to `dfa29490`.
+
+```sh
+export SDK PRISTINE WORK LUSTR_KIT="$KIT"
+d=docs/compiler-set/evidence/native-verification-20261227
+python3 "$d/direct-workers.py" cold 60 > "$WORK/cold.jsonl"
+python3 "$d/direct-workers.py" warm 144 > "$WORK/warm.jsonl"
+python3 "$d/test-helpers.py" --before "$BEFORE" --after "$KIT_B71C5567" --sdk "$SDK" --output "$WORK/tests.json"
+```
 
 ## Native async and records
 
@@ -337,7 +531,7 @@ was timed. Each resulting executable passed the same 18 named tests
 outside the timer. The private workload is unavailable for public replay.
 
 Library check and build still stop on unsupported declaration metadata.
-Even a record with an inherent method lies outside the new metadata path.
+This earlier package also excluded inherent methods. The [newer provider](#generic-records-and-sequential-suspension) covers a limited by-value form.
 The test executable does not publish a general `.rmeta` or `.rlib` for
 downstream clients. The pure proof contract does not extend to these
 async frames, synchronization primitives, resource invariants or the
@@ -472,6 +666,9 @@ rustc --edition 2024 --test crates/lustr-native-core/src/unit_publication.rs -o 
 "$WORK/publication"
 python3 -B tools/verification/abi/verify.py --kit "$PACKAGE/toolchain"
 ```
+
+The [latest run](#branching-countdowns-and-nested-futures) also covers frame
+transitions and branching countdowns. The following results describe the earlier packages.
 
 The [batching proof record](evidence/native-verification-20261227/batch-decisions.json)
 includes the checks below and two additional production functions.

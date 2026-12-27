@@ -2,8 +2,8 @@
 
 Base `3a8d2c63`. This is a development record. Previous qualification and performance results apply to their original sources.
 
-The [December 27 follow-up](native-verification.md#native-async-and-records)
-records native async execution, named record imports, profile checks and
+The [December 27 follow-up](native-verification.md#generic-records-and-sequential-suspension)
+records sequential async execution, generic record imports, inherent methods and
 the outstanding limits on full libraries.
 
 ## Dependency repair
