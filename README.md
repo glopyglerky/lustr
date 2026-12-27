@@ -78,9 +78,25 @@ the ratios were 1.73× for checks and 1.03× for builds.
 
 Reparsing just the edited async function improved check speed by **1.34×**
 and build speed by **1.02×** in a [paired comparison of two Lustr revisions](docs/compiler-set/native-verification.md#async-edit-speed).
-On a [cold platform test build](docs/compiler-set/native-verification.md#platform-tests-and-library-limits),
-Lustr took **797 ms** versus **451 ms** for native Rust at the median
-(0.59×). Both ran all 18 tests successfully.
+
+### Cargo test builds
+
+The [latest test build comparison](docs/compiler-set/native-verification.md#debug-test-build-times)
+measures batching of small LLVM units. Each time is the median in
+milliseconds. The ratios compare total elapsed times with Lustr at
+`dadcd021`. Both versions exclude the Rust driver.
+
+| Default test profile | Lustr `dadcd021` | Lustr `89c0f9e8` | Native `rustc` | vs prior Lustr | vs `rustc` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 32 modules, cold | 346 | 547 | 190 | 1.81× | 0.59× |
+| 32 modules, edited | 186 | 172 | 105 | 0.94× | 0.58× |
+| Platform library, cold | 1,165 | 1,271 | 687 | 1.07× | 0.58× |
+
+**Native Rust won all three test build comparisons.** Batching sped up
+fresh builds of the public library but added about 7% to total edit time.
+On the private project Lustr beat its previous build in 13 of 18 trials.
+The 95% interval of 0.98–1.16× includes parity. Each platform executable
+passed all 18 tests. Test execution was outside the timer.
 
 ### Cargo with proof checks enabled
 
@@ -109,9 +125,11 @@ Full Rust coverage and overall performance qualification are still in progress.*
 The integration branch is [`next`](https://github.com/glopyglerky/lustr/tree/next).
 Each qualification record applies to its recorded source, package and workload.
 
-The driver-free package [reported 65 passes and 22 failures in 87 installed tests](docs/compiler-set/native-verification.md#installed-package-coverage).
-This includes tests that expect the compatibility driver and genuine gaps
-in native compilation. Some tests skip work when optional tools are absent.
+The driver-free package [reported 67 passes and 22 failures in 89 installed tests](docs/compiler-set/native-verification.md#installed-package-coverage).
+The separate compatibility package reported 89 passes with the Rust
+driver available. Some tests skip work when optional tools are absent.
+Open native gaps include procedural macros, generic library metadata,
+unsafe and foreign calls, and additional targets.
 
 | Capability | Implemented and exercised scope |
 | --- | --- |

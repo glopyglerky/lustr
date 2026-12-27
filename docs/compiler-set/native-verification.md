@@ -328,7 +328,7 @@ is a prebuilt archive. Cross-crate ThinLTO and fat LTO remain open.
 
 The [cold test build comparison](evidence/native-verification-20261227/test-build-89c0f9e8.json)
 timed six pairs in alternating order. Median time was 797.07 ms for
-Lustr and 450.94 ms for the SDK (0.59× by the ratio of medians).
+Lustr and 450.94 ms for the SDK (0.59× by total elapsed time).
 Each run used a fresh copy of the same sources and manifests, an empty
 target directory and a new worker and cache for Lustr. The operating
 system file cache was left intact. Both used the same Cargo binary and
@@ -345,7 +345,103 @@ backend. The private source and test names are excluded from the public
 evidence. The earlier optimized timing records remain tied to their own
 revisions.
 
+### Debug test build times
+
+[This package](https://github.com/glopyglerky/lustr/commit/dadcd021d76a02e3c593f57c16a542b83dfa2bf5)
+batches small debug test units. The comparison uses `89c0f9e8` and
+`dadcd021` with the same Cargo binary and an independent pinned SDK.
+Both Lustr packages exclude the Rust driver. All three keep the default
+test profile. Each group of three runs uses the same absolute workspace
+path with a fresh copy for each compiler, a fresh target directory and
+separate Lustr caches and daemons. Order rotates through all six
+permutations. The operating system file cache is shared.
+
+The [public driver](evidence/native-verification-20261227/test-units.py)
+creates 32 source modules. It times `cargo test --lib --no-run --offline
+--message-format=json` once from scratch and eight more times after
+successive same-width changes to a single module. After each build it
+runs the test executable and checks the sum computed across all the
+modules. The [162 public measurements](evidence/native-verification-20261227/test-units-dadcd021.json)
+include six cold builds and 48 edits per compiler. For a replay set
+`before` and `after` to the optimized native-only package directories
+for the two revisions in the order above.
+
+```sh
+python3 docs/compiler-set/evidence/native-verification-20261227/test-units.py \
+  --before "$before/toolchain" --after "$after/toolchain" --sdk "$sdk" \
+  --output "$work/test-units.json"
+```
+
+The [54 private measurements](evidence/native-verification-20261227/test-build-dadcd021.json)
+use the unchanged platform project and the frozen test command above.
+Each compiler built the tests 18 times. We compared the names and
+outcome of all 18 tests against the SDK in every run. A separate process
+trace recorded 137 Clang invocations before batching and 69 after.
+The helper and LLVM jobs each fell from 62 to 28. Traced runs do not
+enter the timing results. Host load and unit boundaries vary, so the
+earlier two-compiler experiment is a separate observation.
+
+| Test build | Earlier Lustr / new Lustr | SDK / new Lustr |
+| --- | ---: | ---: |
+| Public cold | 1.81× (1.53–2.10) | 0.59× (0.51–0.69) |
+| Public edits | 0.94× (0.88–0.99) | 0.58× (0.52–0.64) |
+| Platform cold | 1.07× (0.98–1.16) | 0.58× (0.53–0.62) |
+
+Ratios divide total times. Approximate 95% intervals use 20,000 paired
+bootstrap samples. Resample entire public workspaces or private triples
+with replacement, keeping all three compiler times together and all
+edits from one workspace together. For each row use Python
+`Random(20261227).choices` to draw the original number of blocks for
+each sample, first for the earlier Lustr ratio and then for the SDK ratio.
+Take sorted indices 499 and 19,499. Six public workspaces give limited
+information about run-to-run variation. The private comparison leaves
+the size and direction of the change uncertain. The public edit cost
+increased. A one-module change can now recompile neighboring functions.
+
 ### Installed package coverage
+
+The [qualification record](evidence/native-verification-20261227/qualification-dadcd021.json)
+for `dadcd021` reports 443 native tests, 109 default public tests and
+73 capability probes passing. The driver-free package reported 67 passes
+and 22 failures in the 89 installed tests. The same 22 test names failed
+in the earlier experiment below. The test harness at `2a829afd` includes
+the new module edit test and the four original async programs as a single
+driver-free contract. Compiler implementation files are identical between
+these two revisions. Changes after `dadcd021` cover fixtures, qualification
+tools, tests and their source identities.
+
+The [strict pairing](evidence/native-verification-20261227/pairing-dadcd021.jsonl.gz)
+and [verified runs](evidence/native-verification-20261227/verified-dadcd021.jsonl.gz)
+cover 36 and 60 requests respectively. The unchanged private project
+again passed all 18 tests in each profile. Its library metadata check and
+build both failed. The release trace recorded 26 ThinLTO units, symbol
+stripping and no ELF static symbol table.
+
+The Linux differential test had incorrectly classified a plain closure
+containing an await as valid Rust. The independent SDK rejects it with
+E0728. That source is now a negative case. An async closure is the valid
+unsupported case. Both and the async trait case passed the default and
+abort differential checks. The [public results checker](../../tools/qualify-capability-results.py)
+pins the reviewed tree with the new negative async declaration. It also
+checks the tree of all remaining entries against pristine Lust and the
+original declaration script's digest. All 18 supported programs matched
+the SDK. The 24 checker tests passed, including a changed mode, removed
+input and attempted reclassification.
+
+The compatibility package at `9a6512d4` includes the Rust driver.
+Five of its initial 88 tests failed. Four had used free async functions to
+exercise the mixed implementation. Those exact inputs now run with the
+driver denied, before and after a body edit, with output compared to the
+SDK. A generic async method exercises the separate mixed ABI, symbol,
+debug and link assertions. The fifth test now reads the exact check
+artifact reported by Cargo. A function body edit can leave the exported
+metadata unchanged. Reuse must match byte equality, and renaming the
+trait and changing its implementation must cause a new metadata read.
+With the revised contracts the compatibility suite reported 89 passes
+and zero failures. This includes the extra driver-free async test. It
+does not establish independent coverage for the rest of the suite.
+
+#### Earlier installed runs
 
 At `89c0f9e8` the [test record](evidence/native-verification-20261227/async-89c0f9e8.json)
 reports 442 native tests and 109 default public tests passing. The two
@@ -377,7 +473,37 @@ rustc --edition 2024 --test crates/lustr-native-core/src/unit_publication.rs -o 
 python3 -B tools/verification/abi/verify.py --kit "$PACKAGE/toolchain"
 ```
 
-The [decision record](evidence/native-verification-20261227/decisions.json)
+The [batching proof record](evidence/native-verification-20261227/batch-decisions.json)
+includes the checks below and two additional production functions.
+The pinned Verus run reported 22 verified obligations and rejected 10
+mutated programs. For debug test builds, the [unit builder](../../compiler/native/src/driver/release_c.rs)
+can group adjacent small LLVM units before naming, fingerprinting or
+compiling them. This avoids repeated Clang startup and helper parsing.
+An explicit unit target or cap keeps the original cuts. The new grouping
+does not apply to regular executables, libraries or optimized test builds.
+
+The harness inserts preconditions and postconditions into the actual
+[batching functions](../../compiler/native/src/driver/test_batch.rs).
+For each positive-weight, nonempty input with a consistent buffer,
+`push` preserves the order and contents of previously emitted groups.
+It either appends the input to the buffer or flushes the buffer and starts
+the next group. A unit at or above the limit goes straight to the output,
+after any pending group. The buffered byte count stays within the cap
+without integer overflow. `finish` emits any remaining buffer exactly once.
+Reversing the append order or changing the limit comparison from `>=`
+to `>` violates the postconditions.
+
+This proof assumes the caller supplies valid weights and groups. The
+caller sums LLVM and helper text lengths with checked addition. A C-only
+group or a sum that overflows receives the maximum weight. The proof
+does not establish that the group inventory contains every function,
+that the estimated size predicts compilation time, or that emitted
+machine code, debug records and cache hits are correct. The
+[installed test](../../tests/compiler_contract.rs) checks a separate
+failure and repair across modules and reads the repaired executable's
+line table.
+
+The [earlier decision record](evidence/native-verification-20261227/decisions.json)
 covers the publication transitions, the rank validator and a path-length
 bound, branch selection, signed comparisons against zero in either order,
 reachability under an exceptional input hypothesis, and

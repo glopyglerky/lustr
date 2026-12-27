@@ -25,6 +25,12 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+P9 at `dadcd021` groups small debug test units before deriving registration
+names. P4/P5 prove both buffering transitions. The [matched runs](native-verification.md#debug-test-build-times)
+show a cold gain on 32 modules, a warm regression and an inconclusive
+change on the platform. Preserve the byte bound and ordering proof while
+reducing recompilation of neighbors on edits. Overall speed remains open.
+
 December 27 update at `89c0f9e8` with blueFe `27a236f1`. P1/P2/P3/P6 added
 driver-free future polling and cancellation, public named records with
 scalar fields, native tests with scoped imports, and optimized ThinLTO
@@ -79,7 +85,7 @@ transition theorem discharges only its named obligation.
 
 The [December 26 implementation record](retained-cargo-20261226.md) updates the
 historical baseline below. The integration branch starts at `3a8d2c63`.
-The current compiler candidate is `030596a0`. The local reference family and
+That comparison used compiler candidate `030596a0`. The local reference family and
 shared bool and char projections extend P1/P2. P3/P9 reuse dominating debug
 declarations, omit unreferenced C adapters on closed debug groups and avoid
 a discovery process for plain host cfg. The 2,048-call stress build passed
@@ -90,7 +96,7 @@ empty impl identity phases from retained edits and preserves item ordinals.
 The paired trace confirmed the four empty phases disappeared. The updated
 P4 no_std test resolves qualified alloc macros in child files and checks
 retained visibility across root edits.
-P9 reuses unchanged helper bitcode on Cargo debug edits. The two latest
+P9 reuses unchanged helper bitcode on Cargo debug edits. Two December 26
 optimized 512-helper comparisons cleared the numerical 10% bounds against
 Lust and beat the pinned SDK. A real multi-file debug build still lost to
 the SDK on median elapsed time. Profile its remaining IR and link costs
@@ -399,6 +405,11 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 27, compiler `dadcd021` with fixture and contract repairs through
+`2a829afd`. P9 still needs a way to reuse unchanged work inside a debug
+test unit. The next P1/P2 provider case below remains open. Preserve
+the named record, strict async pairing and independent metadata checks.
 
 December 27, `next` at `89c0f9e8`. The unchanged platform test target passes
 in both profiles. Keep the [declared metadata boundary](native-verification.md#platform-tests-and-library-limits)

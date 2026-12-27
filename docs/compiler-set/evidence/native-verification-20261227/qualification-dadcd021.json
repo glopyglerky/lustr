@@ -1,0 +1,400 @@
+{
+  "capabilities": {
+    "artifact_results": [
+      {
+        "artifact_sha256": {
+          "native": "2981b9d296066dd7c6faf266fbec23bc20430680ccd9d13d5307cdeb845ab58f",
+          "rust": "0afef3bd4c4442f7d20409974ce4344a312d07110127fb15dc67bbc9b7c2e8c1"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "attributes-path.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "rust": "6918c5819bcf84b70cf6c0cad3e999e030e398d04000f200ae74ae94baaabfe0"
+        },
+        "command": "test",
+        "comparison": "exact test names/statuses and oracle panic exits/messages/locations; only thread identities and first-panic notes normalized; complete nonempty summaries and zero harness exits",
+        "fixture": "attributes-test.rs",
+        "outcomes": {
+          "adds": {
+            "exit_code": 0,
+            "panic": null,
+            "status": "pass"
+          },
+          "panics": {
+            "exit_code": 101,
+            "panic": {
+              "location": "attributes-test.rs:19:5",
+              "message": "boom"
+            },
+            "status": "pass"
+          },
+          "slow": {
+            "exit_code": null,
+            "panic": null,
+            "status": "ignored"
+          },
+          "tests::in_module": {
+            "exit_code": 0,
+            "panic": null,
+            "status": "pass"
+          },
+          "tests::nested::deep": {
+            "exit_code": 101,
+            "panic": {
+              "location": "attributes-test.rs:33:13",
+              "message": "nested"
+            },
+            "status": "pass"
+          }
+        },
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "7462e114cd74b7d877ff7baec57273bea67754604319a934b78ac5d3b7a03e44",
+          "rust": "669097137f049c82dc3d8a191c9c495d4cd2ba31b6b5c28c2d9a478e0c0b3170"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "attributes.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "4243e180914e711410e6e5334dfc1b05d5b703698e8cba56a9d6969ad387118a",
+          "rust": "b2384bbdf6fd0300d95190f0c7fb8f492537d1701a35cd451f30554e4f287598"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "control-flow.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "36e106edf00029f9cd09e6b805d134b26fbfcc8f733350591697a43e195a1c0e",
+          "rust": "d9f28496142ae488c99252a2cea8dbb8ecfbc9e6c87a46ab89e0ad82399f2717"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "derives.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "6e21d70aa903ebf78ba1f72c0522c93d9caa1f937059e5e4fb225c450a94cde4",
+          "rust": "22402ac31492764287f413095b9f920b21a6d0bf3b7d6552baf832ac298995b4"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "expressions.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "17b4f2c59f7992e744797e739b254de1d66c2f6e88674751da86d07c27588662",
+          "rust": "4796d50af1a232a12c8df7c53877055b3d8ca4d45d2438a5a850296d1ea16d5e"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "items.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "77c27b034fd5de4a935ecf137a88444c675d9aa797e07a85b1cc7f9ea0082f98",
+          "rust": "193b4d8687293ce4dd7383e85ec290614e54a8f7f868c94d490d7d868f888a24"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "patterns.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "8069420781fbaf5d69fe4109de8f0992b2a57ca1c70af60554f5de5f57dcab71",
+          "rust": "bd24c9b3aa554e87084e02ec0849b2e61658c1828fd318842dc97ec4e74982b9"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "types-basic.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "94c8be0b4cf3c59bd2e4a4bbe94e157bff52ace8978a6befd5368ec133894e4b",
+          "rust": "9de7e5f015491adf6db2aea9f57c71a777603016639a03093c9b4fa67079801c"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "types-collections.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "bcf569a146d721a961c8940e47c83f8bb4fc8d151e775e7f3c51101f2933e834",
+          "rust": "25af704327e3df43170397cd291b3b754f5879059a6f9fdd3a9245efc7180876"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "types-dyn.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "e4788c3ab4d04a4027f30db16ebbbf16a7314f76b4665807385b9f7ccaf7292b",
+          "rust": "b5f597eb26616dc819def13f650fcd43b9d0e029c0e5c83891c04b03a2568d59"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "types-fns.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "6fada87445afba5ae0e2c61099cfbd104a40a29090673adb66913bb7e244add4",
+          "rust": "200cd050773a78f526eba99bc01376e65c52723a6d1919636d3b60050ffd7a4d"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "types-io-copy.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "80adf3930cf87965eb6a190d0407720628d5d402f6de98e2a9803f4f4cc3ce18",
+          "rust": "3d39c6c6df74ba21a5b984f532c1c5677ece912d27e7a7b73e44483d8542bfe2"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "types-lazy.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "51acc0adb41d04d956dcc4e0a1c91e83d44d644c95891a277e6abed1e6e43c78",
+          "rust": "b96f4dfd6ce261af1f785ee1bbf03125c9f123139d0a9844895a8a16043aab53"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "types-pointers.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "f0ee23023873912d7553f07fcc7d68697730098cc07976a01e174fadbf781668",
+          "rust": "8aff91b4badac507a1b377c94cc6325b0d8d4fc87e9f9cb7be7ed0af9b73d210"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "types-rawptr.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "9bc8740c6131955719ff7a34dd5dbba1335cb949d6ae120a6df6a605af1a870e",
+          "rust": "c6d6874b94b6129ff6de75d9b4ba0c08d53831272cff7a20afd12d2ebc2b0196"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "types-std-misc.rs",
+        "passed": true
+      },
+      {
+        "artifact_sha256": {
+          "native": "00fc0119c7dadff1dae06d9a595796ce69dd45b107395de51989b4e5256104b2",
+          "rust": "178d9b783c9e5f6388afb899f491efec55366daac44930299e04c52e9d4965c2"
+        },
+        "command": "run",
+        "comparison": "exact stdout, stderr and zero exit status",
+        "fixture": "types-threads.rs",
+        "passed": true
+      }
+    ],
+    "expected": [
+      "attributes-path.rs",
+      "attributes-test.rs",
+      "attributes.rs",
+      "control-flow.rs",
+      "derives.rs",
+      "expressions.rs",
+      "items.rs",
+      "patterns.rs",
+      "types-basic.rs",
+      "types-collections.rs",
+      "types-dyn.rs",
+      "types-fns.rs",
+      "types-io-copy.rs",
+      "types-lazy.rs",
+      "types-pointers.rs",
+      "types-rawptr.rs",
+      "types-std-misc.rs",
+      "types-threads.rs"
+    ],
+    "integrated": {
+      "changed_negative": "rejected-async.rs",
+      "fixture_tree": "cc667eea77dccb7a3d4f29f7e3710f3938a5da7f",
+      "unchanged_tree": "41c4f1d0cdb8fc3ce94f74d4a2e1652c690582fc"
+    },
+    "lines": 149,
+    "panic_location_format": "fixture basename, line and column",
+    "probes": 73,
+    "results": 18,
+    "upstream": {
+      "declaration_probe_sha256": "6c1b038396abc5a2b2084067a6e176fa2d2418a3ba8a1c45cc6e14c3a0755a2a",
+      "fixture_tree": "8ab09ce870ed08a5c8bde879565437673f4f6fb1",
+      "revision": "240e08d91d4aed0299639f6f11fd522912b248f9"
+    }
+  },
+  "compatibility_control": {
+    "rust_driver": true,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "ed3d012e3cead808d204e6f9fe518611c14e439f7058f82b487c569cddae01d3",
+      "bin/lust-core": "35d0dea7497e473df060a3e36bbfd05f242ca76ff323872a74bbf2a006e67909",
+      "bin/lustr": "6c00d53c1417d8c104f52341087be34c020e38ce7504ca97f4b545bafd173b52",
+      "lib/liblustr_native_core.so": "8c60dcf515ded9254092c51abe61cd8e53083964e568ddd10522bf9b7799b7df",
+      "libexec/lustr-host-proc-macro/bin/lustr-rustc-host-proc-macro": "fba4a6fa740ec77a560cc1fbf7d589d0928f371e196ef63ccd28f328ff3dbd0b"
+    },
+    "source_commit": "9a6512d4173db87a7fe20694dc4809c0145cc550",
+    "source_tree": "97f37b699a6d6b60b1e3cbbfd83b1564f6013891"
+  },
+  "compiler": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "3e04186699fa9d23e8fd55b7c6a9412c49a22752a26d5db8fb2c763b9ad0769e",
+      "bin/lust-core": "d1fe4c6fdf3749cf42ef928826d7a0f5564c4ab4fc8dd0ed1132e96052c2f737",
+      "bin/lustr": "411bc587e93200086f3082e74397a9539a583e2cdcd6cf5aad8aaf842165f9ed",
+      "lib/liblustr_native_core.so": "48fe211ed0dfe9a027ce06cba0d05767e3e005bd71b6073d235ca43c7a62563e"
+    },
+    "source_commit": "dadcd021d76a02e3c593f57c16a542b83dfa2bf5",
+    "source_tree": "30e72cf4d79b280caf7780de28aed103e476f10e"
+  },
+  "decisions": "batch-decisions.json",
+  "full_compiler_verified": false,
+  "full_rust_coverage": false,
+  "integrated_tests": "2a829afd7edaa35523453dbeabe6f7eb75f9bd6b",
+  "paired_requests": {
+    "filename": "pairing-dadcd021.jsonl.gz",
+    "requests": 36,
+    "uncompressed_sha256": "db42f73d86531936073f2ff3359159396da14d31889db0fb078c1c6d3ac8c6a2"
+  },
+  "pairing": {
+    "async_status": "passed",
+    "bluefe_commit": "27a236f1d640166beea5e0ac72886a3bfc23eff4",
+    "bluefe_dirty": false,
+    "bluefe_rust_source": "5767825cb4234bf1bfd01ed4786ff33a53464208",
+    "compatibility": true,
+    "full_rust_coverage": false,
+    "independent_library": true,
+    "independent_mixed": true,
+    "independent_native": true,
+    "independent_projection": true,
+    "independent_records": true,
+    "installed_sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "3e04186699fa9d23e8fd55b7c6a9412c49a22752a26d5db8fb2c763b9ad0769e",
+      "bin/lust-core": "d1fe4c6fdf3749cf42ef928826d7a0f5564c4ab4fc8dd0ed1132e96052c2f737",
+      "bin/lustr": "411bc587e93200086f3082e74397a9539a583e2cdcd6cf5aad8aaf842165f9ed",
+      "lib/liblustr_native_core.so": "48fe211ed0dfe9a027ce06cba0d05767e3e005bd71b6073d235ca43c7a62563e"
+    },
+    "native_only": true,
+    "pairing_script_sha256": "004319397115bef69db68a16db1b804b493d0310ed381dc95db7bbbce0067912",
+    "performance_qualified": false,
+    "rust_driver_installed": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "bluefe-lustr-pairing-v1",
+    "sdk_sha256": {
+      "cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "driver": "ace7e2aa6ae11ca4c9b1edaf70701fc9390de38dd86bcf16bb8f22d5e658bd72",
+      "llvm": "5b12901d3a06a2eca8eae8e0781f678a6b2213740e2754f90dc22aef3f23dc21",
+      "rustc": "ca9d833d09469a534ca1449e71ca9961608409cdb257df96cf8035338fac28de"
+    },
+    "source_commit": "dadcd021d76a02e3c593f57c16a542b83dfa2bf5",
+    "source_tree": "30e72cf4d79b280caf7780de28aed103e476f10e",
+    "strict_mixed_build": true
+  },
+  "performance_qualified": false,
+  "platform": {
+    "debug_tests": 18,
+    "driver_denied": true,
+    "elf_symtab_present": false,
+    "identical_test_names": true,
+    "lld_strip_all": true,
+    "profile": "workspace release",
+    "provider_build": "refused",
+    "provider_check": "refused",
+    "release_tests": 18,
+    "sdk_tests": 18,
+    "source_published": false,
+    "thin_lto_units": 26
+  },
+  "schema": "test-unit-qualification-v1",
+  "test_results": {
+    "compatibility_after": {
+      "failed": [],
+      "passed": 89
+    },
+    "compatibility_before": {
+      "failed": [
+        "cargo_retains_only_proven_local_impl_facts_across_client_edits",
+        "mixed_cargo_keeps_native_integer_signatures_across_rust_async_calls",
+        "mixed_native_function_retains_original_rust_type_alias",
+        "ordinary_cargo_compiles_a_native_function_with_rust_async_code",
+        "ordinary_cargo_retains_native_conditional_bodies_in_a_mixed_program"
+      ],
+      "passed": 83
+    },
+    "default": {
+      "failed": [],
+      "passed": 109
+    },
+    "driver_free": {
+      "failed": [
+        "cargo_builds_a_host_proc_macro_with_the_pinned_compiler",
+        "cargo_compiles_foreign_functions_attributes_strings_and_callbacks",
+        "cargo_freestanding_executable_combines_native_objects_and_rust",
+        "cargo_generic_library_uses_rust_metadata_and_lust_scalar_code",
+        "cargo_libraries_with_unrepresented_native_metadata_keep_default_profiles",
+        "cargo_library_accepts_an_explicit_rust_archive",
+        "cargo_preserves_unions_crate_policies_and_target_features",
+        "cargo_retains_only_proven_local_impl_facts_across_client_edits",
+        "cargo_runs_proc_macro_unit_tests_with_the_matching_rust_runtime",
+        "cargo_static_library_combines_native_objects_with_rust_async_code",
+        "installed_rust_driver_handles_ordinary_cargo_options_outside_the_native_adapter",
+        "installed_rust_reports_the_requested_non_host_target",
+        "mixed_cargo_keeps_native_integer_signatures_across_rust_async_calls",
+        "mixed_cargo_link_reuse_tracks_transitive_rust_archives",
+        "mixed_native_function_retains_original_rust_type_alias",
+        "ordinary_cargo_checks_unsafe_in_the_pinned_rust_compiler",
+        "ordinary_cargo_compiles_a_native_function_with_rust_async_code",
+        "ordinary_cargo_resolves_transitive_rust_metadata",
+        "ordinary_cargo_retains_native_conditional_bodies_in_a_mixed_program",
+        "ordinary_cargo_runs_mixed_procedural_macros_once",
+        "ordinary_cargo_uses_the_rust_context_for_unrepresented_dependencies",
+        "rust_attribute_named_test_can_change_the_mixed_crate_namespace"
+      ],
+      "passed": 67
+    },
+    "native": {
+      "failed": [],
+      "passed": 443
+    }
+  },
+  "test_scope": "Harness outcomes. Some tests skip optional components that are absent. The compatibility package includes the Rust driver. All timings and platform requests use the driver-free package or the separate SDK.",
+  "verification_requests": {
+    "filename": "verified-dadcd021.jsonl.gz",
+    "requests": 60,
+    "uncompressed_sha256": "18d14a624b690801da36367f9e320f91c4a2888e9e2e370ce3065d9cf0ac579d"
+  },
+  "verus_mutations_rejected": 10,
+  "verus_verified": 22
+}
