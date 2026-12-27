@@ -1502,7 +1502,7 @@ mod tests {
         use crate::protocol::{OptLevel, library_contract::Strip};
         let mode = super::CargoCodegen { level: OptLevel::Aggressive, strip: Strip::Symbols, thin_lto: true };
         let Ok(mut spec) = super::spec_for_native_cargo(crate::protocol::host_triple(), false, false, Some(mode)) else { return };
-        let key = |spec| super::unit_key("int answer(void) { return 42; }", None, spec, false, None, false);
+        let key = |spec: &super::CcSpec| super::unit_key("int answer(void) { return 42; }", None, spec, false, None, false);
         let bitcode = key(&spec);
         for flags in [
             spec.with_cargo_optimization(super::cflags(false)),

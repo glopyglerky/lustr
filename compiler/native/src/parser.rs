@@ -4616,6 +4616,7 @@ impl<'a> Parser<'a> {
     // the frame until the child completes or the frame is cancelled.
     fn async_frame(&mut self, body: BlockId, first: usize, is_move: bool, ret: Option<TyId>, span: Span, captures: Vec<Stmt>) -> ExprId {
         let mut args = Vec::new();
+        let mut params = Vec::new();
         let block = &mut self.ast.blocks[body.0 as usize];
         let forward = block.stmts.is_empty() && block.tail_attrs.is_empty()
             && block.tail.is_some_and(|e| matches!(self.ast.exprs[e.0 as usize], Expr::Await(_)));
@@ -4628,15 +4629,32 @@ impl<'a> Parser<'a> {
             self.ast.exprs[tail.0 as usize] = Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: start };
             args.push(tail);
         } else {
-            if let Some(Stmt::Expr { expr, semi: true, attrs }) = block.stmts.first()
-                && attrs.is_empty()
+            // Only split an unconditional first statement. The existing
+            // let pattern, annotation and else branch remain in the
+            // continuation and are checked against the child's output.
+            let first_await = match block.stmts.first() {
+                Some(Stmt::Expr { expr, semi: true, attrs })
+                | Some(Stmt::Let { init: Some(expr), attrs, .. }) if attrs.is_empty() => Some(*expr),
+                _ => None,
+            };
+            block.stmts.splice(..0, captures);
+            if let Some(expr) = first_await
                 && let Expr::Await(value) = self.ast.exprs[expr.0 as usize]
             {
-                self.ast.exprs[expr.0 as usize] = Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: value };
-                args.push(*expr);
-                block.stmts.remove(0);
+                let result = self.interner.intern("$await_output");
+                let site = self.ast.expr_spans[expr.0 as usize];
+                // Await yields a value. A bare path would be a place, so
+                // `let _ = child.await` would keep the result alive until
+                // the end of the continuation instead of this statement.
+                let output = self.push_expr(Expr::Path(vec![PathSeg::plain(result)]), site);
+                let moved = self.push_block(Block {
+                    inner_attrs: vec![], stmts: vec![], tail: Some(output), tail_attrs: vec![], span: site,
+                });
+                self.ast.exprs[expr.0 as usize] = Expr::Block(moved);
+                let pat = self.push_pat(Pat::Binding { name: result, mutable: false, by_ref: false }, site);
+                params.push(ClosureParam { pat, ty: None, attrs: vec![], span: site });
+                args.push(self.push_expr(Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: value }, site));
             }
-            block.stmts.splice(..0, captures);
         }
         // In an expression context only an immediately-ready child can
         // be eliminated. A concrete Ready<T> parameter enforces this.
@@ -4655,7 +4673,7 @@ impl<'a> Parser<'a> {
         let path = self.future_path(if args.is_empty() { "__lustr_defer" } else { "__lustr_then" });
         let callee = self.push_expr(Expr::Path(path), span);
         let block = self.push_expr(Expr::Block(body), span);
-        args.push(self.push_expr(Expr::Closure { is_move, is_async: false, params: vec![], ret, body: block }, span));
+        args.push(self.push_expr(Expr::Closure { is_move, is_async: false, params, ret, body: block }, span));
         self.push_expr(Expr::Call { callee, args }, span)
     }
 

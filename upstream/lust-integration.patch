@@ -756,10 +756,10 @@ index dff67488d43aedeb037ae494b66fac9fad286d3a..69eee66ae926da4b89f92d934fc0277d
          match &mut this.cell.inner {
 diff --git a/library/core/src/future.rs b/library/core/src/future.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..046a49840ab3e91df1ff6e7805c78d5e139989dc
+index 0000000000000000000000000000000000000000..d389af50b23611edb1c9b4c620a9876f0ffa2eab
 --- /dev/null
 +++ b/library/core/src/future.rs
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,104 @@
 +// Ready and Pending adapted from Rust 5b7b37aefcb5b2fba3c2392bc9065b9e4602d494,
 +// library/core/src/future/{future,ready,pending}.rs (MIT OR Apache-2.0).
 +use core::task::{Poll, Context};
@@ -821,10 +821,10 @@ index 0000000000000000000000000000000000000000..046a49840ab3e91df1ff6e7805c78d5e
 +    run: Option<F>,
 +    output: PhantomData<T>,
 +}
-+pub fn __lustr_then<S: FnOnce() -> A,A: Future,F: FnOnce() -> T,T>(s:S,f:F) -> Then<S,A,F,T> {
++pub fn __lustr_then<S: FnOnce() -> A,A: Future,F: FnOnce(A::Output) -> T,T>(s:S,f:F) -> Then<S,A,F,T> {
 +    Then { start: Some(s), child: None, run: Some(f), output: PhantomData }
 +}
-+impl<S: FnOnce() -> A,A: Future,F: FnOnce() -> T,T> Future for Then<S,A,F,T> {
++impl<S: FnOnce() -> A,A: Future,F: FnOnce(A::Output) -> T,T> Future for Then<S,A,F,T> {
 +    type Output = T;
 +    fn __lustr_resume(&mut self, cx: &mut Context<'_>) -> Poll<T> {
 +        if let Some(start) = self.start.take() {
@@ -834,11 +834,10 @@ index 0000000000000000000000000000000000000000..046a49840ab3e91df1ff6e7805c78d5e
 +        match state {
 +            Poll::Pending => Poll::Pending,
 +            Poll::Ready(value) => {
-+                drop(value);
 +                self.child = None;
 +                // Only Ready consumes run, and also clears child.
 +                let run = self.run.take().unwrap(); //@ never
-+                Poll::Ready(run())
++                Poll::Ready(run(value))
 +            }
 +        }
 +    }
@@ -3376,7 +3375,7 @@ index 660ee1402ee0c03209348a0315eb6ab2e82ce012..20a98fe5af9240c87afc75dc72982e93
      ("`extend` with items of type `&T` into a VecDeque, BTreeSet, BTreeMap, IndexMap, or IndexSet whose element a later use fixes to `T` (their `Extend<&T>`)", "L9001"),
      ("destructuring in `let` without an initializer", "L9001"),
 diff --git a/src/cc.rs b/src/cc.rs
-index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..ad89ae55b8ead0130e49c82f97c6c8361579e8de 100644
+index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..c3edab41afb276de574e63b23c828a4d2d79ff8c 100644
 --- a/src/cc.rs
 +++ b/src/cc.rs
 @@ -19,6 +19,7 @@
@@ -4021,7 +4020,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..ad89ae55b8ead0130e49c82f97c6c836
 +        use crate::protocol::{OptLevel, library_contract::Strip};
 +        let mode = super::CargoCodegen { level: OptLevel::Aggressive, strip: Strip::Symbols, thin_lto: true };
 +        let Ok(mut spec) = super::spec_for_native_cargo(crate::protocol::host_triple(), false, false, Some(mode)) else { return };
-+        let key = |spec| super::unit_key("int answer(void) { return 42; }", None, spec, false, None, false);
++        let key = |spec: &super::CcSpec| super::unit_key("int answer(void) { return 42; }", None, spec, false, None, false);
 +        let bitcode = key(&spec);
 +        for flags in [
 +            spec.with_cargo_optimization(super::cflags(false)),
@@ -20421,7 +20420,7 @@ index 20f43a0f0b85fac8b27e4569d433f3cf101f05eb..8ddcb8d417d43921a731c2fe3a7ba346
 +    protocol::finish(result, false, &req.out, &run_args)
 +}
 diff --git a/src/parser.rs b/src/parser.rs
-index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af5149993d8b546 100644
+index 804532cf1694c50fff28771d72bde34d998afb59..bf7efe5bec5c4ae71c84dedb625a45096e615194 100644
 --- a/src/parser.rs
 +++ b/src/parser.rs
 @@ -5,7 +5,7 @@
@@ -21239,7 +21238,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
                  let anchored = matches!(self.peek(), Tok::Crate | Tok::Super | Tok::SelfLower | Tok::PathSep);
                  let path = self.path(false)?;
                  if self.peek() == Tok::DotDotEq || self.peek() == Tok::DotDot {
-@@ -4461,6 +4606,59 @@ impl<'a> Parser<'a> {
+@@ -4461,6 +4606,77 @@ impl<'a> Parser<'a> {
          self.push_expr(Expr::Closure { is_move: false, is_async: false, params, ret: None, body }, span)
      }
  
@@ -21253,6 +21252,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
 +    // the frame until the child completes or the frame is cancelled.
 +    fn async_frame(&mut self, body: BlockId, first: usize, is_move: bool, ret: Option<TyId>, span: Span, captures: Vec<Stmt>) -> ExprId {
 +        let mut args = Vec::new();
++        let mut params = Vec::new();
 +        let block = &mut self.ast.blocks[body.0 as usize];
 +        let forward = block.stmts.is_empty() && block.tail_attrs.is_empty()
 +            && block.tail.is_some_and(|e| matches!(self.ast.exprs[e.0 as usize], Expr::Await(_)));
@@ -21265,15 +21265,32 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
 +            self.ast.exprs[tail.0 as usize] = Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: start };
 +            args.push(tail);
 +        } else {
-+            if let Some(Stmt::Expr { expr, semi: true, attrs }) = block.stmts.first()
-+                && attrs.is_empty()
++            // Only split an unconditional first statement. The existing
++            // let pattern, annotation and else branch remain in the
++            // continuation and are checked against the child's output.
++            let first_await = match block.stmts.first() {
++                Some(Stmt::Expr { expr, semi: true, attrs })
++                | Some(Stmt::Let { init: Some(expr), attrs, .. }) if attrs.is_empty() => Some(*expr),
++                _ => None,
++            };
++            block.stmts.splice(..0, captures);
++            if let Some(expr) = first_await
 +                && let Expr::Await(value) = self.ast.exprs[expr.0 as usize]
 +            {
-+                self.ast.exprs[expr.0 as usize] = Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: value };
-+                args.push(*expr);
-+                block.stmts.remove(0);
++                let result = self.interner.intern("$await_output");
++                let site = self.ast.expr_spans[expr.0 as usize];
++                // Await yields a value. A bare path would be a place, so
++                // `let _ = child.await` would keep the result alive until
++                // the end of the continuation instead of this statement.
++                let output = self.push_expr(Expr::Path(vec![PathSeg::plain(result)]), site);
++                let moved = self.push_block(Block {
++                    inner_attrs: vec![], stmts: vec![], tail: Some(output), tail_attrs: vec![], span: site,
++                });
++                self.ast.exprs[expr.0 as usize] = Expr::Block(moved);
++                let pat = self.push_pat(Pat::Binding { name: result, mutable: false, by_ref: false }, site);
++                params.push(ClosureParam { pat, ty: None, attrs: vec![], span: site });
++                args.push(self.push_expr(Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: value }, site));
 +            }
-+            block.stmts.splice(..0, captures);
 +        }
 +        // In an expression context only an immediately-ready child can
 +        // be eliminated. A concrete Ready<T> parameter enforces this.
@@ -21292,14 +21309,14 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
 +        let path = self.future_path(if args.is_empty() { "__lustr_defer" } else { "__lustr_then" });
 +        let callee = self.push_expr(Expr::Path(path), span);
 +        let block = self.push_expr(Expr::Block(body), span);
-+        args.push(self.push_expr(Expr::Closure { is_move, is_async: false, params: vec![], ret, body: block }, span));
++        args.push(self.push_expr(Expr::Closure { is_move, is_async: false, params, ret, body: block }, span));
 +        self.push_expr(Expr::Call { callee, args }, span)
 +    }
 +
      fn closure_expr(&mut self, start: Span) -> PResult<ExprId> {
          let is_move = self.eat(Tok::Move);
          let mut params: Vec<ClosureParam> = Vec::new();
-@@ -4489,7 +4687,10 @@ impl<'a> Parser<'a> {
+@@ -4489,7 +4705,10 @@ impl<'a> Parser<'a> {
          if ret.is_some() && self.peek() != Tok::LBrace {
              return Err(syntax(self.span(), "expected `{` after the closure return type"));
          }
@@ -21311,7 +21328,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
          let span = start.to(self.prev_span());
          Ok(self.push_expr(Expr::Closure { is_move, is_async: false, params, ret, body }, span))
      }
-@@ -4799,6 +5000,11 @@ impl<'a> Parser<'a> {
+@@ -4799,6 +5018,11 @@ impl<'a> Parser<'a> {
                          continue;
                      }
                      if self.peek() == Tok::Await {
@@ -21323,7 +21340,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
                          if self.cfg_syntax {
                              self.bump();
                              continue;
-@@ -4982,7 +5188,7 @@ impl<'a> Parser<'a> {
+@@ -4982,7 +5206,7 @@ impl<'a> Parser<'a> {
                      // `match`, a loop, `const { .. }`) ends the arm at its
                      // `}` and needs no `,`, as in rustc; a `.` or `?`
                      // after it continues one expression that does.
@@ -21332,7 +21349,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
                      let const_block = self.peek() == Tok::Const && self.peek_at(1) == Tok::LBrace;
                      let mut block_body =
                          labeled || const_block || matches!(self.peek(), Tok::LBrace | Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For);
-@@ -5233,10 +5439,10 @@ impl<'a> Parser<'a> {
+@@ -5233,10 +5457,10 @@ impl<'a> Parser<'a> {
                  let val = if self.can_start_expr() { Some(self.expr()?) } else { None };
                  Expr::Return(val)
              }
@@ -21345,7 +21362,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
                  self.expect(Tok::Colon, "`:` after a label")?;
                  let label = Label { name, span };
                  return self.block_like_labeled(Some(label), inner_ok);
-@@ -5267,7 +5473,18 @@ impl<'a> Parser<'a> {
+@@ -5267,7 +5491,18 @@ impl<'a> Parser<'a> {
                      return self.closure_expr(start);
                  }
              }
@@ -21365,7 +21382,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
              Tok::Const => {
                  self.bump();
                  if self.peek() == Tok::LBrace {
-@@ -5309,7 +5526,7 @@ impl<'a> Parser<'a> {
+@@ -5309,7 +5544,7 @@ impl<'a> Parser<'a> {
                  self.bump();
                  Expr::Underscore
              }
@@ -21374,7 +21391,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
                  if self.peek_at(1) == Tok::Bang {
                      return self.macro_call();
                  }
-@@ -5353,10 +5570,10 @@ impl<'a> Parser<'a> {
+@@ -5353,10 +5588,10 @@ impl<'a> Parser<'a> {
      /// An optional label after `break` or `continue` (no colon follows it there).
      fn break_label(&mut self) -> Option<Label> {
          match self.peek() {
@@ -21387,7 +21404,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
                  Some(Label { name, span })
              }
              _ => None,
-@@ -5460,7 +5677,7 @@ impl<'a> Parser<'a> {
+@@ -5460,7 +5695,7 @@ impl<'a> Parser<'a> {
      /// True at a `std::mem::offset_of!` or `core::mem::offset_of!` path call.
      fn at_offset_of_path(&self) -> bool {
          let name_at = |j: usize| match self.toks.get(j).map(|t| t.tok) {
@@ -21396,7 +21413,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
              _ => None,
          };
          matches!(name_at(self.pos), Some("std" | "core"))
-@@ -5482,7 +5699,7 @@ impl<'a> Parser<'a> {
+@@ -5482,7 +5717,7 @@ impl<'a> Parser<'a> {
          let mut last_text = String::new();
          loop {
              match self.peek() {
@@ -21405,7 +21422,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
                      last_text = self.interner.get(s).to_string();
                      self.bump();
                  }
-@@ -5497,7 +5714,7 @@ impl<'a> Parser<'a> {
+@@ -5497,7 +5732,7 @@ impl<'a> Parser<'a> {
          }
          self.expect(Tok::Bang, "`!` after a macro name")?;
          // A definition names the macro before its group.
@@ -21414,7 +21431,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
              self.bump();
          }
          let close_of = |t: Tok| match t {
-@@ -5642,7 +5859,7 @@ impl<'a> Parser<'a> {
+@@ -5642,7 +5877,7 @@ impl<'a> Parser<'a> {
                      if self.peek() == close {
                          break;
                      }
@@ -21423,7 +21440,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..650ccba8712185532f83c4e98af51499
                          && self.peek_at(1) == Tok::Eq
                      {
                          let name_span = self.bump().span;
-@@ -5894,16 +6111,21 @@ mod tests {
+@@ -5894,16 +6129,21 @@ mod tests {
      /// the error is L9001, not a parser stack overflow (fx-parsehang).
      #[test]
      fn right_recursion_depth_cap() {

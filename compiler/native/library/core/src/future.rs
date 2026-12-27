@@ -59,10 +59,10 @@ pub struct Then<S,A,F,T> {
     run: Option<F>,
     output: PhantomData<T>,
 }
-pub fn __lustr_then<S: FnOnce() -> A,A: Future,F: FnOnce() -> T,T>(s:S,f:F) -> Then<S,A,F,T> {
+pub fn __lustr_then<S: FnOnce() -> A,A: Future,F: FnOnce(A::Output) -> T,T>(s:S,f:F) -> Then<S,A,F,T> {
     Then { start: Some(s), child: None, run: Some(f), output: PhantomData }
 }
-impl<S: FnOnce() -> A,A: Future,F: FnOnce() -> T,T> Future for Then<S,A,F,T> {
+impl<S: FnOnce() -> A,A: Future,F: FnOnce(A::Output) -> T,T> Future for Then<S,A,F,T> {
     type Output = T;
     fn __lustr_resume(&mut self, cx: &mut Context<'_>) -> Poll<T> {
         if let Some(start) = self.start.take() {
@@ -72,11 +72,10 @@ impl<S: FnOnce() -> A,A: Future,F: FnOnce() -> T,T> Future for Then<S,A,F,T> {
         match state {
             Poll::Pending => Poll::Pending,
             Poll::Ready(value) => {
-                drop(value);
                 self.child = None;
                 // Only Ready consumes run, and also clears child.
                 let run = self.run.take().unwrap(); //@ never
-                Poll::Ready(run())
+                Poll::Ready(run(value))
             }
         }
     }

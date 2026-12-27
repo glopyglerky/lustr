@@ -5389,6 +5389,60 @@ fn main() {
     println!("end");
 }
 "#;
+    let bound = r#"use std::{future::{Future, pending}, pin::pin, task::{Context, Poll, Waker}};
+struct Guard { n: u32 }
+impl Drop for Guard { fn drop(&mut self) { println!("drop {}", self.n); } }
+async fn input(n: u32) -> u32 {
+    println!("child");
+    n + 2
+}
+async fn collect(n: u32) -> u32 {
+    let total: u32 = input(n).await;
+    println!("parent");
+    total + 3
+}
+async fn suspended(g: Guard) -> u32 {
+    let value = pending::<u32>().await;
+    println!("unreachable");
+    value + g.n
+}
+fn main() {
+    let mut f = pin!(collect(37));
+    let mut cx = Context::from_waker(Waker::noop());
+    println!("created");
+    let Poll::Ready(v) = f.as_mut().poll(&mut cx) else { panic!() };
+    println!("{v}");
+    let mut p = Box::pin(suspended(Guard { n: 9 }));
+    assert!(p.as_mut().poll(&mut cx).is_pending());
+    assert!(p.as_mut().poll(&mut cx).is_pending());
+    println!("pending");
+    drop(p);
+    println!("end");
+}
+"#;
+    let discarded = r#"use std::{future::{Future, ready},pin::pin,task::{Context, Waker, Poll}};
+struct Log { id: u32 }
+impl Drop for Log { fn drop(&mut self) { println!("drop {}", self.id); } }
+async fn run() {
+    ready(Log { id: 1 }).await;
+    println!("after");
+}
+async fn wild() {
+    let _ = ready(Log { id: 2 }).await;
+    println!("wild");
+}
+fn main() {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut a = pin!(run());
+    let Poll::Ready(()) = a.as_mut().poll(&mut cx) else { panic!() };
+    let mut b = pin!(wild());
+    let Poll::Ready(()) = b.as_mut().poll(&mut cx) else { panic!() };
+}
+"#;
+    run("bound", bound, Some("created\nchild\nparent\n42\npending\ndrop 9\nend\n"));
+    run("bad-binding", &bound.replace("let total: u32", "let total: bool"), None);
+    run("repaired-binding", &bound.replace("total + 3", "total + 4"), Some("created\nchild\nparent\n43\npending\ndrop 9\nend\n"));
+    run("discarded", discarded, Some("drop 1\nafter\ndrop 2\nwild\n"));
     run("ready", direct, Some("10\n"));
     run("invalid", &direct.replace("7u64", "false"), None);
     run("repair", &direct.replace("7u64", "3u64"), Some("14\n"));
