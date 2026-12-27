@@ -14,6 +14,7 @@ SOURCE = HERE.parents[2] / "crates/lustr-native-core/src/publication_order.rs"
 RANKING = HERE.parents[2] / "compiler/native/src/driver/ranking.rs"
 NONZERO = RANKING.with_name("nonzero.rs")
 PURITY = RANKING.with_name("purity.rs")
+BATCH = RANKING.with_name("test_batch.rs")
 TOOLCHAIN = "1.100.1"
 SPEC = {
     "first": """ensures valid(sidecars, result), position(sidecars, result) == 0,""",
@@ -143,6 +144,39 @@ def nonzero_proof(source):
     return annotate(source, annotations, "nonzero")
 
 
+def batch_proof(source):
+    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', source) or source.count("fn ") != 2:
+        raise ValueError("unexpected batch inventory")
+    annotations = {
+        "-> (Vec<T>, usize)\n// proof: batch": """-> (result: (Vec<T>, usize))
+    requires
+        bytes <= cap,
+        (pending.len() == 0) == (bytes == 0),
+        size > 0,
+        group.len() > 0,
+    ensures
+        result.1 <= cap,
+        (result.0.len() == 0) == (result.1 == 0),
+        if size >= cap {
+            result.0.len() == 0 &&
+            final(batches)@ == if pending.len() > 0 {
+                old(batches)@.push(pending).push(group)
+            } else {
+                old(batches)@.push(group)
+            }
+        } else if bytes + size > cap {
+            final(batches)@ == old(batches)@.push(pending) &&
+            result.0@ == group@ && result.1 == size
+        } else {
+            final(batches)@ == old(batches)@ &&
+            result.0@ == pending@ + group@ && result.1 == bytes + size
+        },""",
+        "-> Vec<Vec<T>>\n// proof: finish": """-> (result: Vec<Vec<T>>)
+    ensures result@ == if pending.len() == 0 { batches@ } else { batches@.push(pending) },""",
+    }
+    return annotate(source, annotations, "batch")
+
+
 def annotate(source, annotations, name):
     for marker, spec in annotations.items():
         if source.count(marker) != 1:
@@ -164,7 +198,15 @@ def prove(root, output):
     ranking = RANKING.read_text()
     nonzero = NONZERO.read_text()
     purity = PURITY.read_text()
-    proof = generate(source) + ranking_proof(ranking) + nonzero_proof(nonzero) + countdown_proof(purity)
+    batch = BATCH.read_text()
+    proof = (generate(source) + ranking_proof(ranking) + nonzero_proof(nonzero)
+             + countdown_proof(purity) + batch_proof(batch))
+    append = "pending.append(&mut group);"
+    if proof.count(append) != 1 or proof.count("if size >= cap {\n        batches.push(group);") != 1:
+        raise ValueError("batch controls missing")
+    reversed_group = proof.replace(append, "group.append(&mut pending); pending = group;")
+    merged_limit = proof.replace("if size >= cap {\n        batches.push(group);",
+                                 "if size > cap {\n        batches.push(group);")
     if proof.count("src == destination") != 1:
         raise ValueError("countdown temporary control missing")
     wrong_temp = proof.replace("src == destination", "src != destination")
@@ -194,7 +236,9 @@ def prove(root, output):
     env.update(RUSTUP_TOOLCHAIN=TOOLCHAIN, VERUS_Z3_PATH=str(root / "z3"))
     with tempfile.TemporaryDirectory(prefix="publication-proof-") as tmp:
         for name, text, expected, phrase in [
-            ("order", proof, 0, "20 verified, 0 errors"),
+            ("order", proof, 0, "22 verified, 0 errors"),
+            ("reversed_group", reversed_group, 1, "postcondition not satisfied"),
+            ("merged_limit", merged_limit, 1, "postcondition not satisfied"),
             ("extra_write", extra_write, 1, "invariant not satisfied"),
             ("wrong_temp", wrong_temp, 1, "invariant not satisfied"),
             ("wrong_order", wrong_order, 1, "postcondition not satisfied"),
@@ -215,7 +259,10 @@ def prove(root, output):
                   proof_sha256=digest(proof.encode()), checker_manifest_sha256=digest(pins.encode()),
                   toolchain=TOOLCHAIN, verified=["first", "advance", "validates", "path_bound", "separates", "no_zero_path",
                                                   "target", "ordered_zero", "covers", "no_failure_path", "descends",
-                                                  "keeps_value", "countdown_descent", "contracted_path_bound"],
+                                                  "keeps_value", "countdown_descent", "contracted_path_bound",
+                                                  "test_batch::push", "test_batch::finish"],
+                  batch_source_sha256=digest(batch.encode()), reversed_group_rejected=True,
+                  merged_limit_rejected=True, full_backend_verified=False,
                   false_success_rejected=True, wrong_temp_rejected=True, extra_write_rejected=True,
                   purity_source_sha256=digest(purity.encode()),
                   one_sided_rejected=True, reversed_test_rejected=True, wrong_order_rejected=True,

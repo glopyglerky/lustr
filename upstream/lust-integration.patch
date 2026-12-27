@@ -15757,7 +15757,7 @@ index bab64be43909404e5ceb7b7fc52b70869ed0bf4b..d29476f42ba539f0a9f67484dd5c0641
                          _ => return None,
                      }
 diff --git a/src/driver/mod.rs b/src/driver/mod.rs
-index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..01df94e574338ad8a822704f3c166fae2d66c272 100644
+index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..8b08a0203aee9707a6a7fb826cda23b951b05788 100644
 --- a/src/driver/mod.rs
 +++ b/src/driver/mod.rs
 @@ -7,6 +7,12 @@ mod ir_cache;
@@ -15773,7 +15773,7 @@ index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..01df94e574338ad8a822704f3c166fae
  mod const_reach;
  pub(crate) mod kept_delta;
  mod kept_derive;
-@@ -22,6 +28,10 @@ mod patch;
+@@ -22,7 +28,12 @@ mod patch;
  pub(crate) mod sig_nodes;
  mod span_shift;
  mod session;
@@ -15782,9 +15782,11 @@ index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..01df94e574338ad8a822704f3c166fae
 +#[path = "../../../../crates/lustr-native-core/src/native_library.rs"]
 +pub(crate) mod library;
  pub(crate) mod release_c;
++mod test_batch;
  pub mod read_cover;
  
-@@ -34,7 +44,52 @@ pub(crate) use patch::drop_unkept;
+ pub use crate::protocol::{Cmd, Request, Response, SessionKey};
+@@ -34,7 +45,52 @@ pub(crate) use patch::drop_unkept;
  /// patch oracle (`item_oracle.rs`) a daemon check request then compares
  /// its answer with a fresh session's.
  pub fn compile(req: &Request, session: &mut Session) -> Response {
@@ -15838,7 +15840,7 @@ index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..01df94e574338ad8a822704f3c166fae
      if item_oracle::on() {
          item_oracle::compare_response(req, session, &resp);
      }
-@@ -45,10 +100,79 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -45,10 +101,79 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
  /// background guard checks: their file can change while they run, so a
  /// second read of it may see other bytes.
  pub fn compile_background(req: &Request, session: &mut Session) -> Response {
@@ -16970,7 +16972,7 @@ index 0000000000000000000000000000000000000000..863d0c7804cefcba355fd74c55585c33
 +    true
 +}
 diff --git a/src/driver/release_c.rs b/src/driver/release_c.rs
-index dd5aadb30e566c3134039d422b0fa0a434e9fa2e..6e789d366b24aa3e4a51b90f90e5168a273daa13 100644
+index dd5aadb30e566c3134039d422b0fa0a434e9fa2e..524972993f72ac300053802a34333f78dd56af00 100644
 --- a/src/driver/release_c.rs
 +++ b/src/driver/release_c.rs
 @@ -97,12 +97,14 @@ pub fn elf_target(triple: &str) -> bool {
@@ -17001,7 +17003,7 @@ index dd5aadb30e566c3134039d422b0fa0a434e9fa2e..6e789d366b24aa3e4a51b90f90e5168a
      groups
          .into_iter()
          .map(|g| {
-@@ -146,6 +151,37 @@ fn group_fns(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &
+@@ -146,6 +151,27 @@ fn group_fns(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &
          .collect()
  }
  
@@ -17021,25 +17023,15 @@ index dd5aadb30e566c3134039d422b0fa0a434e9fa2e..6e789d366b24aa3e4a51b90f90e5168a
 +            n.checked_add(f.ll.len())?.checked_add(f.ll_c.len())
 +        });
 +        let size = size.unwrap_or(usize::MAX);
-+        if !pending.is_empty() && size > cap - bytes {
-+            batches.push(std::mem::take(&mut pending));
-+            bytes = 0;
-+        }
-+        if size >= cap {
-+            batches.push(group);
-+        } else {
-+            pending.extend(group);
-+            bytes += size;
-+        }
++        (pending, bytes) = super::test_batch::push(&mut batches, pending, group, bytes, size, cap);
 +    }
-+    if !pending.is_empty() { batches.push(pending); }
-+    batches
++    super::test_batch::finish(batches, pending)
 +}
 +
  /// The target size of a part of the release C statics in bytes of their C (`LUST_RELEASE_STATICS_KB`,
  /// default 128; 0: one statics unit), `cgen::names::statics_parts`. tsgo's statics were one
  /// 15.6 MB unit (2-4 s under load) that 7 of 12 merges of its replay recompiled for a few
-@@ -158,8 +194,16 @@ pub fn statics_bytes() -> usize {
+@@ -158,8 +184,16 @@ pub fn statics_bytes() -> usize {
  /// The cuts at odds bytes / target leave a long tail of large units (tsgo: units of 1.3-1.9 MB of
  /// C at 3-4 s under load, the slowest compile of many small merges); 256 KB beat 512 and 128 KB
  /// on its replay.
@@ -17058,7 +17050,7 @@ index dd5aadb30e566c3134039d422b0fa0a434e9fa2e..6e789d366b24aa3e4a51b90f90e5168a
  }
  
  /// A unit `g` over `cap` bytes of fn code, cut after each fn whose cut test meets `odds` (the
-@@ -223,7 +267,42 @@ mod tests {
+@@ -223,7 +257,42 @@ mod tests {
      /// The units as sets of fn ids, so two programs with other slot numbers compare: the cuts at
      /// a 128 KB target, without a cap (`a_unit_over_the_cap_splits_where_its_fns_say` has one).
      fn unit_ids(out: &[FnOut], names: &cgen::names::Names, file: &[String], line: &[u32]) -> Vec<Vec<String>> {
@@ -17102,7 +17094,7 @@ index dd5aadb30e566c3134039d422b0fa0a434e9fa2e..6e789d366b24aa3e4a51b90f90e5168a
      }
  
      /// A fn's unit follows from its own identity, size and source order: inserting a fn
-@@ -272,7 +351,7 @@ mod tests {
+@@ -272,7 +341,7 @@ mod tests {
      fn a_unit_over_the_cap_splits_where_its_fns_say() {
          let (out, names, file, line) = program(1200, 2048);
          let ids = |out: &[FnOut], cap: usize| -> Vec<Vec<String>> {
@@ -17231,6 +17223,49 @@ index 8eabf97640455036f5f7c895cd034b98f4c5b9d3..2429eaf91dc0b30954c8bf10e2cf203f
      /// Before a front image save (src/image.rs): joins the session's side
      /// threads, so the image holds no handle of a thread that ends with
      /// this process.
+diff --git a/src/driver/test_batch.rs b/src/driver/test_batch.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc5fe609b0a19e93c179fbc3630295e54de62f1c
+--- /dev/null
++++ b/src/driver/test_batch.rs
+@@ -0,0 +1,37 @@
++//! Stream whole, nonempty groups into debug test units in source order.
++//! A nonempty group always has positive weight, including the sentinel
++//! weight for a group that must be emitted alone. The verification harness
++//! checks the buffer, ordered outputs and arithmetic at both transitions.
++
++pub(super) fn push<T>(
++    batches: &mut Vec<Vec<T>>,
++    mut pending: Vec<T>,
++    mut group: Vec<T>,
++    mut bytes: usize,
++    size: usize,
++    cap: usize,
++) -> (Vec<T>, usize)
++// proof: batch
++{
++    if !pending.is_empty() && size > cap - bytes {
++        batches.push(pending);
++        pending = Vec::new();
++        bytes = 0;
++    }
++    if size >= cap {
++        batches.push(group);
++    } else {
++        pending.append(&mut group);
++        bytes += size;
++    }
++    (pending, bytes)
++}
++
++pub(super) fn finish<T>(mut batches: Vec<Vec<T>>, pending: Vec<T>) -> Vec<Vec<T>>
++// proof: finish
++{
++    if !pending.is_empty() {
++        batches.push(pending);
++    }
++    batches
++}
 diff --git a/src/expand/assert_msg.rs b/src/expand/assert_msg.rs
 index b375f1074e9c6af71d7f579fe355c581e93f4c9c..806f13a733a770566abace3536fd24ff8287e5f6 100644
 --- a/src/expand/assert_msg.rs

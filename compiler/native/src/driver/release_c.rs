@@ -167,19 +167,9 @@ fn batch_test_units(out: &[FnOut], groups: Vec<Vec<(String, usize)>>, cap: usize
             n.checked_add(f.ll.len())?.checked_add(f.ll_c.len())
         });
         let size = size.unwrap_or(usize::MAX);
-        if !pending.is_empty() && size > cap - bytes {
-            batches.push(std::mem::take(&mut pending));
-            bytes = 0;
-        }
-        if size >= cap {
-            batches.push(group);
-        } else {
-            pending.extend(group);
-            bytes += size;
-        }
+        (pending, bytes) = super::test_batch::push(&mut batches, pending, group, bytes, size, cap);
     }
-    if !pending.is_empty() { batches.push(pending); }
-    batches
+    super::test_batch::finish(batches, pending)
 }
 
 /// The target size of a part of the release C statics in bytes of their C (`LUST_RELEASE_STATICS_KB`,

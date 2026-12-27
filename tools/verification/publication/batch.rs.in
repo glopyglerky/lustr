@@ -1,0 +1,6 @@
+mod test_batch {
+use vstd::prelude::*;
+verus! {
+    /* production */
+}
+}

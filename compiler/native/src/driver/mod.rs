@@ -33,6 +33,7 @@ mod mixed;
 #[path = "../../../../crates/lustr-native-core/src/native_library.rs"]
 pub(crate) mod library;
 pub(crate) mod release_c;
+mod test_batch;
 pub mod read_cover;
 
 pub use crate::protocol::{Cmd, Request, Response, SessionKey};
