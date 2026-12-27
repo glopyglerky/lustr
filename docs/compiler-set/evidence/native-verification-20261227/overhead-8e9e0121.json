@@ -1,0 +1,36 @@
+{
+  "helpers": 128,
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "240610eac6952a78c380b574f1d2783b8290a6dfc0e460e8ff379eb3831e38b1",
+      "bin/lust-core": "bb9a299596c06c8ba986333ffcfc08fa03e7926d62bf4fb0d5050f49c5801ae3",
+      "bin/lustr": "9a736c44a2e719dcd1889752ea5bfb86e9a92a968ca94ff870fb407446648fee",
+      "lib/liblustr_native_core.so": "b6079a98157bb1f779bc66b52ec0393123974d9ce3b2365496e39dac587fa3b7"
+    },
+    "source_commit": "8e9e01219150e2a71919759c3e57140377642ecb",
+    "source_tree": "0a5d3f2e37bbc61998162d89ef201dbb8aef48de"
+  },
+  "results": {
+    "build": {
+      "median_ms": {
+        "ordinary": 91.644824,
+        "verified": 65.347443
+      },
+      "verified_over_ordinary": 0.7267550773518594
+    },
+    "check": {
+      "median_ms": {
+        "ordinary": 12.3034825,
+        "verified": 12.417723
+      },
+      "verified_over_ordinary": 1.0062948501358866
+    }
+  },
+  "rounds": 24,
+  "rows_sha256": "f786f88b5517244a48faf7451ec3f72afc8b7a1e042852f7e4391af129a08700",
+  "schema": "lustr-proof-overhead-v1"
+}

@@ -1,0 +1,179 @@
+{
+  "backend_verified": false,
+  "bluefe_source": "fc186347919930ce65a1b1c26ff0440ad6f6a958",
+  "cargo_requests": 48,
+  "cargo_sha256": "e646bf2d526f56179afc401721f2ee450334767f0bb3c48f696d6bea342f02e7",
+  "invalid_graph_checks": [
+    "inverted divisor guard",
+    "u8 in place of bool"
+  ],
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "5ffea5546382c092b696e46f94404ea7a56988b872cf5381c00e7bd3002276d2",
+      "bin/lust-core": "00216e5a1758ab35fafbc6b321db44f2506198298ffaf633f6316bed9bc48118",
+      "bin/lustr": "9fc3f1cd60f480c203b0db8d1bdfbea2c5c7b273c3332db061e9c953b9866f3c",
+      "lib/liblustr_native_core.so": "f952f4df7913df79cf7932a8895db0d0338eed4491f12cd6995829a96481686f"
+    },
+    "source_commit": "43efa54a4fa873bb8e99ed95062f58e223ec9a3e",
+    "source_tree": "939878d2e57dcc803ce6c50e524af48e30c51ad8"
+  },
+  "sample": {
+    "backend_verified": false,
+    "cargo_lock_sha256": "1711b6fd8f22e1f484acbfad4367bd27d887467c37c3a1e27231b7acc99abbd5",
+    "compiler_sha256": "00216e5a1758ab35fafbc6b321db44f2506198298ffaf633f6316bed9bc48118",
+    "contract": "scalar-ir-total-pure",
+    "graph_targets": 3,
+    "phases": {
+      "build": {
+        "elapsed_ns": 405994901,
+        "proofs": [
+          {
+            "artifact_sha256": [
+              "80fdf739167e0e069db8cc90f26867a7687bce47315c92bbf20ba982283ba9b3",
+              "6c5d3beb38cd2fe57b1f57349e754d9e6253a46ecf0323961699a7f0148e7eb0"
+            ],
+            "backend_verified": false,
+            "blocks": 3,
+            "checked": 1,
+            "crate": "gate",
+            "dependencies": [],
+            "functions": 1,
+            "inputs_sha256": "97e8f5cf7b773bb604ee3edf90cd8085c637dc02fe69a9b2fd40cc270859fe80",
+            "mode": "build",
+            "root_source_sha256": "e9a9b751972ac77ac70923d03b2c535f54ca5013c5034bfc2e06f616bbbb56c4",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure",
+            "source_files": 1
+          },
+          {
+            "artifact_sha256": [
+              "0eab6ced4f7cbc14e47bc3f2a4cf0f65aafb045c410c983f7b553806ab2e3180",
+              "3ecb2ae3f3dedc8fd5e323a9182dfb5bf2573be11fd604f38056c0b640e127f1"
+            ],
+            "backend_verified": false,
+            "blocks": 2,
+            "checked": 1,
+            "crate": "relay",
+            "dependencies": [
+              {
+                "archive_sha256": null,
+                "metadata_input_sha256": "6c5d3beb38cd2fe57b1f57349e754d9e6253a46ecf0323961699a7f0148e7eb0"
+              }
+            ],
+            "functions": 1,
+            "inputs_sha256": "a87e89ec20277da9944936ab09448c7b95f1e459496c99d81b7cf3cff70add61",
+            "mode": "build",
+            "root_source_sha256": "39ba092f3f76565baabfcf39f83b63fdf33291e1d580213810009f62562aba0f",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure",
+            "source_files": 1
+          },
+          {
+            "artifact_sha256": [
+              "367ff8c69bdea3fac6d66bbd263dfc6305161f01c774153d52b8c0cf04e114e6"
+            ],
+            "backend_verified": false,
+            "blocks": 10,
+            "checked": 2,
+            "crate": "app",
+            "dependencies": [
+              {
+                "archive_sha256": "0eab6ced4f7cbc14e47bc3f2a4cf0f65aafb045c410c983f7b553806ab2e3180",
+                "metadata_input_sha256": "3ecb2ae3f3dedc8fd5e323a9182dfb5bf2573be11fd604f38056c0b640e127f1"
+              },
+              {
+                "archive_sha256": "80fdf739167e0e069db8cc90f26867a7687bce47315c92bbf20ba982283ba9b3",
+                "metadata_input_sha256": "6c5d3beb38cd2fe57b1f57349e754d9e6253a46ecf0323961699a7f0148e7eb0"
+              }
+            ],
+            "functions": 2,
+            "inputs_sha256": "262a5efd194d9c13c879ad3926b5cc5f0470e5c6309c8c50b8399e44082d1670",
+            "mode": "build",
+            "root_source_sha256": "89ddd9952ca4253fb96b3d1525134425fd3f7c8aaf5b5748bda50eaedef544e2",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure",
+            "source_files": 1
+          }
+        ]
+      },
+      "check": {
+        "elapsed_ns": 78768326,
+        "proofs": [
+          {
+            "artifact_sha256": [
+              "4e43137fb04fc84d23c32b6b337886656854e91b5baabfc6751d5949209d592c"
+            ],
+            "backend_verified": false,
+            "blocks": 3,
+            "checked": 1,
+            "crate": "gate",
+            "dependencies": [],
+            "functions": 1,
+            "inputs_sha256": "97e8f5cf7b773bb604ee3edf90cd8085c637dc02fe69a9b2fd40cc270859fe80",
+            "mode": "check",
+            "root_source_sha256": "e9a9b751972ac77ac70923d03b2c535f54ca5013c5034bfc2e06f616bbbb56c4",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure",
+            "source_files": 1
+          },
+          {
+            "artifact_sha256": [
+              "61f09f106554e6789193747e66385acca7fd6cd82df6b571d6bb5125d5ebc02b"
+            ],
+            "backend_verified": false,
+            "blocks": 2,
+            "checked": 1,
+            "crate": "relay",
+            "dependencies": [
+              {
+                "archive_sha256": null,
+                "metadata_input_sha256": "4e43137fb04fc84d23c32b6b337886656854e91b5baabfc6751d5949209d592c"
+              }
+            ],
+            "functions": 1,
+            "inputs_sha256": "a87e89ec20277da9944936ab09448c7b95f1e459496c99d81b7cf3cff70add61",
+            "mode": "check",
+            "root_source_sha256": "39ba092f3f76565baabfcf39f83b63fdf33291e1d580213810009f62562aba0f",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure",
+            "source_files": 1
+          },
+          {
+            "artifact_sha256": [
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            ],
+            "backend_verified": false,
+            "blocks": 10,
+            "checked": 2,
+            "crate": "app",
+            "dependencies": [
+              {
+                "archive_sha256": null,
+                "metadata_input_sha256": "61f09f106554e6789193747e66385acca7fd6cd82df6b571d6bb5125d5ebc02b"
+              },
+              {
+                "archive_sha256": null,
+                "metadata_input_sha256": "4e43137fb04fc84d23c32b6b337886656854e91b5baabfc6751d5949209d592c"
+              }
+            ],
+            "functions": 2,
+            "inputs_sha256": "262a5efd194d9c13c879ad3926b5cc5f0470e5c6309c8c50b8399e44082d1670",
+            "mode": "check",
+            "root_source_sha256": "89ddd9952ca4253fb96b3d1525134425fd3f7c8aaf5b5748bda50eaedef544e2",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure",
+            "source_files": 1
+          }
+        ]
+      }
+    },
+    "schema": "bluefe-verified-workspace-v1",
+    "tests_included": false,
+    "workspace_targets": 3
+  },
+  "schema": "lustr-native-verification-evidence-v1"
+}

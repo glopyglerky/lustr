@@ -288,3 +288,65 @@ time were 1.61× for checks and 0.94× for builds. Overlapping eligible linker
 startup improved total build time by a factor of 1.08× against the same
 binary with overlap disabled. The trial kept source, outputs and traces
 private. Its result cannot be independently replayed from this repository.
+
+## Optimized package comparisons
+
+Each native-only package used the pinned SDK for construction, Cargo,
+libraries and the independent reference runs. The candidate had no Rust
+driver installed. The direct compiler results use 144 warm edits per
+operation and compiler. Parentheses give paired 95% bootstrap intervals
+from 20,000 resamples of 24 complete order blocks. An interval crossing
+one includes parity. Keep the runs separate because host contention varied.
+
+| Revision | Check vs Lust | Build vs Lust | Check vs Rust | Build vs Rust |
+| --- | ---: | ---: | ---: | ---: |
+| `43efa54a` | 1.01× (0.95–1.07) | 0.99× (0.92–1.06) | 7.01× | 10.58× |
+| `8e9e0121` | 1.38× (1.10–1.72) | 1.09× (0.99–1.21) | 4.73× | 9.45× |
+| `f252e12b` | 1.01× (0.97–1.06) | 1.03× (0.998–1.063) | 6.83× | 11.45× |
+
+The last run's paired 95% intervals for the difference in time per
+request (Lustr minus Lust) were −0.26 to +0.13 ms for checks and −0.43
+to +0.01 ms for builds. Both include zero. The intervals are conditional
+on this workload, its caches and this host.
+
+The first revision proves guarded unsigned division. The second adds signed
+guards and independent assertions. The first two refused incremental
+`panic=abort` binary links in the installed bool and char control. The last
+accepts that Cargo profile and exercises both cache settings. This failure
+was outside the timed default-profile workloads. All three still failed the
+strict independent async gate.
+
+In an independent test of a different, unmodified project, the final
+package could not encode non-scalar or generated library declarations.
+Its test build stopped at an async block. A reduced source projection
+does not qualify that project. No timing below uses a failed compilation.
+
+The next table covers a separate private, multi-file Cargo project with
+24 warm edits per operation. Each median pair gives Lustr / native Rust.
+Speedup uses the total time across matched edits. The fixture, outputs and
+traces stay private. The public measurements can be inspected independently.
+
+| Revision | Check medians | Check vs Rust | Build medians | Build vs Rust |
+| --- | ---: | ---: | ---: | ---: |
+| `43efa54a` | 36.51 / 64.86 ms | 1.81× | 159.88 / 134.45 ms | 0.93× |
+| `8e9e0121` | 39.14 / 66.63 ms | 1.77× | 133.22 / 125.78 ms | 0.97× |
+| `f252e12b` | 30.10 / 53.01 ms | 1.75× | 90.63 / 96.43 ms | 1.05× |
+
+The last run compared the same binary with linker startup overlap
+disabled. Total build time with overlap disabled divided by time with
+overlap enabled was 1.13×. This comparison isolates a setting within
+one build. It cannot establish the effect of unrelated compiler changes.
+
+For the separate [three-mode comparison](evidence/native-verification-20261227/compare-f252e12b.json),
+each mode received 48 warm edits per operation across eight complete
+cycles of six orders. The [raw log](evidence/native-verification-20261227/compare-f252e12b.jsonl.gz) includes six
+prime requests and 288 measured requests. Every Lustr edit rechecked one
+body. The two-mode runs below are independent samples with 24 warm edits
+per mode and operation. Neither a faster verified sample nor a slower
+one establishes a general cost for verification.
+
+| Revision | Timings | Verification cost | Installed controls |
+| --- | --- | --- | --- |
+| `43efa54a` | [Package](evidence/retained-cargo-20261226/optimized-43efa54a.json) · [Direct](evidence/retained-cargo-20261226/direct-43efa54a.jsonl.gz) · [Cargo](evidence/retained-cargo-20261226/commands-43efa54a.jsonl.gz) | [Two modes](evidence/native-verification-20261227/overhead-43efa54a.json) · [Records](evidence/native-verification-20261227/overhead-43efa54a.jsonl.gz) | [Graph](evidence/native-verification-20261227/workspace-43efa54a-release.json) · [Cargo](evidence/native-verification-20261227/cargo-43efa54a-release.jsonl.gz) · [Guards](evidence/native-verification-20261227/guarded-library-43efa54a-release.json) · [ABI](evidence/native-verification-20261227/abi-43efa54a-release.json) · [Trace](evidence/native-verification-20261227/campaign-43efa54a.json) |
+| `8e9e0121` | [Package](evidence/retained-cargo-20261226/optimized-8e9e0121.json) · [Direct](evidence/retained-cargo-20261226/direct-8e9e0121.jsonl.gz) · [Cargo](evidence/retained-cargo-20261226/commands-8e9e0121.jsonl.gz) | [Two modes](evidence/native-verification-20261227/overhead-8e9e0121.json) · [Records](evidence/native-verification-20261227/overhead-8e9e0121.jsonl.gz) | [Graph](evidence/native-verification-20261227/workspace-8e9e0121-release.json) · [Cargo](evidence/native-verification-20261227/cargo-8e9e0121-release.jsonl.gz) · [Guards](evidence/native-verification-20261227/guarded-library-8e9e0121-release.json) · [ABI](evidence/native-verification-20261227/abi-8e9e0121-release.json) · [Trace](evidence/native-verification-20261227/campaign-8e9e0121.json) |
+| `f252e12b` | [Package](evidence/retained-cargo-20261226/optimized-f252e12b.json) · [Direct](evidence/retained-cargo-20261226/direct-f252e12b.jsonl.gz) · [Cargo](evidence/retained-cargo-20261226/commands-f252e12b.jsonl.gz) | [Two modes](evidence/native-verification-20261227/overhead-f252e12b.json) · [Records](evidence/native-verification-20261227/overhead-f252e12b.jsonl.gz) | [Graph](evidence/native-verification-20261227/workspace-f252e12b-release.json) · [Cargo](evidence/native-verification-20261227/cargo-f252e12b-release.jsonl.gz) · [Guards](evidence/native-verification-20261227/guarded-library-f252e12b-release.json) · [ABI](evidence/native-verification-20261227/abi-f252e12b-release.json) · [Trace](evidence/native-verification-20261227/campaign-f252e12b.json) |

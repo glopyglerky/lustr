@@ -59,9 +59,11 @@ the typed scalar effect graph and exact import identities and validate
 termination and unsigned guard witnesses before publication. P9 has a
 driver-free paired timing run at `89b53c52` with separate Cargo and direct
 records. The following revision `e8e3adfd` also excludes disabled inline
-modules from standard-library discovery. Requalify performance on the final
-package. Keep full async polling, general declaration metadata, procedural
-macro effects, loops, memory and resource invariants, translation correctness
+modules from standard-library discovery. The [optimized package comparisons](native-verification.md#optimized-package-comparisons)
+cover the `f252e12b` profile fix, two earlier compiler revisions, separate
+proof costs and the continuing strict async refusal. Keep full async polling,
+general declaration metadata, procedural macro effects, loops, memory and
+resource invariants, translation correctness
 and aggregate performance open. An installed test, finite ABI check or
 transition theorem discharges only its named obligation.
 

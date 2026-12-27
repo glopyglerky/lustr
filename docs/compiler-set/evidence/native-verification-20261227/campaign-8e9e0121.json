@@ -1,0 +1,44 @@
+{
+  "campaign": "tools/test-public-native-library.py",
+  "compiler_trap_control": {
+    "sha256": "ab445cf0994488e4bd21f2e0457c4712b9edff40423f0875eb4e4ee9777a98f5",
+    "status": 86
+  },
+  "exec_trace_qualified": true,
+  "full_compiler_qualification": false,
+  "full_rust_coverage": false,
+  "functional_passed": true,
+  "original_private_report_sha256": "b98ba1c6987b73aae9475164740b11da4db1ddac717c0e339bc3ac54dfdb5c2f",
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "240610eac6952a78c380b574f1d2783b8290a6dfc0e460e8ff379eb3831e38b1",
+      "bin/lust-core": "bb9a299596c06c8ba986333ffcfc08fa03e7926d62bf4fb0d5050f49c5801ae3",
+      "bin/lustr": "9a736c44a2e719dcd1889752ea5bfb86e9a92a968ca94ff870fb407446648fee",
+      "lib/liblustr_native_core.so": "b6079a98157bb1f779bc66b52ec0393123974d9ce3b2365496e39dac587fa3b7"
+    },
+    "source_commit": "8e9e01219150e2a71919759c3e57140377642ecb",
+    "source_tree": "0a5d3f2e37bbc61998162d89ef201dbb8aef48de"
+  },
+  "passed": true,
+  "performance_qualified": false,
+  "retained_public_integration": true,
+  "schema": "lustr-public-campaign-summary-v1",
+  "source_identity": [
+    "8e9e01219150e2a71919759c3e57140377642ecb",
+    "0a5d3f2e37bbc61998162d89ef201dbb8aef48de"
+  ],
+  "total_checked_runtime_results": 4194432,
+  "total_original_consumers": 16,
+  "unqualified_scope": [
+    "general --extern consumer ingestion",
+    "non-scalar declarations",
+    "other profiles/targets",
+    "full Cargo graphs",
+    "no_std compiler",
+    "socket-free retained host"
+  ]
+}

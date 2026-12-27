@@ -25,28 +25,28 @@ operations. General Rust and full program correctness remain open.
 
 ### Warm edits compared with Lust and native Rust
 
-On a 512-function Rust 2024 workload, the optimized, driver-free Lustr
-package checked a one-literal edit in **11.59 ms** and built it in
-**17.80 ms** at the median. These are direct compiler measurements.
+On a Rust 2024 workload with 512 helpers, the optimized, driver-free Lustr
+package checked a one-literal edit in **4.30 ms** and built it in
+**6.79 ms** at the median. These are direct compiler measurements.
 Each time cell shows **median / p95** in milliseconds. Speedup uses the
 reference compiler's total elapsed time divided by Lustr's total across
 the same requests. Above 1× means Lustr was faster.
 
 | Warm request | Lustr ms | Lust ms | Native `rustc` ms | vs Lust | vs `rustc` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Check after edit | 11.59 / 45.41 | 17.83 / 51.09 | 86.71 / 169.86 | 1.52× | 5.84× |
-| Build after edit | 17.80 / 41.25 | 20.66 / 78.93 | 201.32 / 372.59 | 1.41× | 10.16× |
-| Check unchanged | 11.26 / 38.85 | 12.83 / 39.36 | 77.32 / 190.79 | 1.21× | 6.31× |
-| Build unchanged | 12.30 / 46.43 | 16.18 / 50.49 | 157.22 / 309.84 | 1.19× | 10.58× |
+| Check after edit | 4.30 / 6.12 | 4.30 / 6.36 | 30.16 / 35.05 | 1.01× | 6.83× |
+| Build after edit | 6.79 / 8.44 | 6.93 / 9.10 | 77.55 / 86.71 | 1.03× | 11.45× |
+| Check unchanged | 3.62 / 5.52 | 3.79 / 5.80 | 26.03 / 30.55 | 1.04× | 6.88× |
+| Build unchanged | 4.90 / 6.16 | 4.92 / 6.98 | 63.19 / 69.49 | 1.07× | 12.96× |
 
-On edits, the paired 95% bootstrap intervals versus Lust were
-1.17–2.01× for checks and 1.13–1.74× for builds. Versus native
-Rust they were 5.14–6.77× and 8.90–11.47×. The host was shared and
-heavily loaded. The [earlier run](docs/compiler-set/retained-cargo-20261226.md#matched-measurements)
-included a statistical tie with Lust on builds.
+**Both edit results are consistent with parity with Lust.** The paired 95%
+bootstrap intervals were 0.972–1.058× for checks and 0.998–1.063× for
+builds. Relative to native Rust, they were 6.58–7.08× and 11.11–11.83×.
+The [three optimized runs](docs/compiler-set/native-verification.md#optimized-package-comparisons)
+show how timings varied on this shared host.
 
 Each row used 144 requests per compiler on Linux x86-64 with
-[Lustr `89b53c52`](https://github.com/glopyglerky/lustr/commit/89b53c52a41014813bb8e679d8ea9fcd9f3a3de4),
+[Lustr `f252e12b`](https://github.com/glopyglerky/lustr/commit/f252e12b4ab540a5ce5615264b54e4e178d0ba5a),
 [Lust `240e08d9`](https://github.com/t3dotgg/lust-lang/tree/240e08d91d4aed0299639f6f11fd522912b248f9)
 and incremental `rustc 1.102.0-nightly` (`5b7b37aef`). The
 [benchmark](docs/compiler-set/evidence/retained-cargo-20261226/direct.py) rotated all six orders 24 times, used separate
@@ -61,15 +61,34 @@ no corresponding Cargo result in this run.
 
 | Command | Lustr | Cargo with native `rustc` | vs `rustc` by total time |
 | --- | ---: | ---: | ---: |
-| `cargo check` | 43.43 ms | 167.16 ms | 3.26× |
-| `cargo build` | 250.96 ms | 362.55 ms | 1.41× |
+| `cargo check` | 13.49 ms | 47.21 ms | 3.52× |
+| `cargo build` | 63.27 ms | 106.23 ms | 1.68× |
 
-These measurements cover one integer workload with verification disabled.
-The [multi-file trial](docs/compiler-set/native-verification.md#performance)
-still built more slowly than native Rust. The results do not establish
-overall speed or full Rust support. See the [package and statistics](docs/compiler-set/evidence/retained-cargo-20261226/optimized-89b53c52.json),
-[raw direct requests](docs/compiler-set/evidence/retained-cargo-20261226/direct-89b53c52.jsonl.gz),
-[raw Cargo requests](docs/compiler-set/evidence/retained-cargo-20261226/commands-89b53c52.jsonl.gz) and
+### Cargo with proof checks enabled
+
+A separate workload has 128 helpers that each divide under a guard.
+Each row compares 48 warm edits in three modes. The times are medians.
+Only verified Lustr checks the pure contract and records a proof. The
+last column divides total native Rust time by total verified Lustr time.
+
+| Command | Lustr | Verified Lustr | Native `rustc` | Verified vs `rustc` |
+| --- | ---: | ---: | ---: | ---: |
+| `cargo check` | 10.65 ms | 10.85 ms | 29.17 ms | 2.61× |
+| `cargo build` | 81.92 ms | 56.85 ms | 78.18 ms | 1.37× |
+
+In this sample, verification added 3% to total check time. Verified
+builds took 70% of ordinary Lustr's total build time. This workload
+does not establish a general speed benefit from verification. See the [verification comparison](docs/compiler-set/evidence/native-verification-20261227/compare-f252e12b.json)
+and [raw requests](docs/compiler-set/evidence/native-verification-20261227/compare-f252e12b.jsonl.gz).
+
+The 512-helper runs used ordinary compilation. On a separate private
+[multi-file project](docs/compiler-set/native-verification.md#optimized-package-comparisons),
+ordinary Lustr reached 1.75× the native Rust check speed and
+1.05× the build speed. The two preceding builds measured 0.93× and 0.97×
+on that project's build step. These workloads cannot
+establish full Rust coverage or overall performance. See the [package and statistics](docs/compiler-set/evidence/retained-cargo-20261226/optimized-f252e12b.json),
+[direct requests](docs/compiler-set/evidence/retained-cargo-20261226/direct-f252e12b.jsonl.gz),
+[Cargo requests](docs/compiler-set/evidence/retained-cargo-20261226/commands-f252e12b.jsonl.gz) and
 [qualification criteria](docs/compiler-set/exclusive-coverage-contract.md).
 
 ## Current status
