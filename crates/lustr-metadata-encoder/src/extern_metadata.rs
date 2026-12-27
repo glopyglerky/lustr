@@ -86,17 +86,27 @@ impl<'a> Read<'a> {
         Some((self.lazy()?, len))
     }
 
-    fn integer_type(&mut self) -> Option<crate::IntegerType> {
-        // rustc_middle::ty::codec reserves high-bit tags for abbreviations.
-        // An abbreviation must point to a prior direct primitive tag pair.
+    fn scalar_type(&mut self) -> Option<crate::ScalarType> {
+        use crate::ScalarType;
         let start = self.at;
-        if *self.bytes.get(start)? < 128 {
-            return crate::IntegerType::from_metadata_tags(self.take(2)?);
+        self.decode_abbreviated(|ty| {
+            let direct = ty.at;
+            let result = match ty.byte()? {
+                0 => ScalarType::Bool,
+                1 => ScalarType::Char,
+                tag @ (2 | 3) => ScalarType::Integer(crate::IntegerType::from_metadata_tags(&[tag, ty.byte()?])?),
+                _ => return None,
+            };
+            // A reference to a previous tag must include its entire payload.
+            (direct == start || ty.at <= start).then_some(result)
+        })
+    }
+
+    fn integer_type(&mut self) -> Option<crate::IntegerType> {
+        match self.scalar_type()? {
+            crate::ScalarType::Integer(kind) => Some(kind),
+            _ => None,
         }
-        let target = self.leb()?.checked_sub(128)?;
-        let end = target.checked_add(2)?;
-        (end <= start).then_some(())?;
-        crate::IntegerType::from_metadata_tags(self.bytes.get(target..end)?)
     }
 
     fn local_def(&mut self) -> Option<usize> {
@@ -188,8 +198,8 @@ impl Table {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ScalarFunction<'a> {
     pub name: &'a str,
-    pub parameters: Vec<crate::IntegerType>,
-    pub result: crate::IntegerType,
+    pub parameters: Vec<crate::ScalarType>,
+    pub result: crate::ScalarType,
     pub path_hash: u64,
 }
 
@@ -673,8 +683,8 @@ fn read_scalar_function<'a>(krate: &IndexedCrate<'a>, index: usize) -> Option<Op
     (signature.leb()? == 0).then_some(())?;
     let count = signature.leb()?;
     (0 < count && count <= 65).then_some(())?;
-    let parameters = (1..count).map(|_| signature.integer_type()).collect::<Option<Vec<_>>>()?;
-    let result = signature.integer_type()?;
+    let parameters = (1..count).map(|_| signature.scalar_type()).collect::<Option<Vec<_>>>()?;
+    let result = signature.scalar_type()?;
     (signature.take(2)? == [66, 255]).then_some(())?;
     let path_hash = u64::from_le_bytes(krate.value("def_path_hashes", index)?);
     (path_hash == crate::identity::function_path_hash(krate.identity.stable_id, function_name)).then_some(())?;
@@ -777,4 +787,27 @@ pub fn archive_object_members(data: &[u8]) -> Option<Vec<&str>> {
     let objects = (0..count).map(|_| r.text()).collect::<Option<Vec<_>>>()?;
     // This deliberately shares the admitted original native-lib inventory.
     (r.leb()? == 0 && r.at == payload.len()).then_some(objects)
+}
+
+#[cfg(test)]
+mod scalar_tests {
+    use super::Read;
+    use crate::{IntegerType, ScalarType};
+
+    #[test]
+    fn scalar_identity_and_abbreviations_consume_exactly_the_declared_type() {
+        // The last three records refer to the bool, char and u32 at 0, 1 and 2.
+        let mut input = Read::new(&[0, 1, 3, 3, 128, 1, 129, 1, 130, 1, 66, 255], 0);
+        for ty in [ScalarType::Bool, ScalarType::Char, ScalarType::Integer(IntegerType::U32)].repeat(2) {
+            assert_eq!(input.scalar_type(), Some(ty));
+        }
+        assert_eq!(input.take(2), Some(&[66, 255][..]));
+        assert!(Read::new(&[0], 0).integer_type().is_none());
+        assert!(Read::new(&[1], 0).integer_type().is_none());
+        for bad in [&[3][..], &[2, 6], &[4], &[128, 1], &[129, 1], &[128]] {
+            assert!(Read::new(bad, 0).scalar_type().is_none(), "{bad:?}");
+        }
+        assert!(Read::new(&[3, 128, 1], 1).scalar_type().is_none());
+        assert!(Read::new(&[128, 1, 128, 1], 2).scalar_type().is_none());
+    }
 }

@@ -245,7 +245,7 @@ pub(crate) fn encode(
             cx.opaque.emit_usize(0); // Binder bound vars, original order.
             cx.opaque.emit_usize(function.parameters.len() + 1);
             for ty in function.parameters.iter().map(|param| param.ty).chain([function.result]) {
-                cx.opaque.emit_raw_bytes(&ty.metadata_tags());
+                cx.opaque.emit_raw_bytes(ty.metadata_tags());
             }
             cx.opaque.emit_u8(2 | (1 << 6)); // Rust packed ABI + safe.
             cx.opaque.emit_u8(u8::MAX); // No splatted argument.

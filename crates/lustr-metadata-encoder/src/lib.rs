@@ -60,7 +60,7 @@ pub struct Span {
 pub struct Parameter {
     pub name: String,
     pub span: Span,
-    pub ty: IntegerType,
+    pub ty: ScalarType,
 }
 
 /// Declarations from one native-checked projection provider.
@@ -99,6 +99,41 @@ pub enum ProjectionReferent {
     Integer(IntegerType),
     IntegerSlice(IntegerType),
     Str,
+}
+
+/// The exact language type of a checked function parameter or result.
+/// A bool or char has its own one-byte TyKind tag, separate from an
+/// integer with the same storage width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScalarType {
+    Integer(IntegerType),
+    Bool,
+    Char,
+}
+
+impl ScalarType {
+    pub fn from_rust_name(name: &str) -> Option<Self> {
+        match name {
+            "bool" => Some(Self::Bool),
+            "char" => Some(Self::Char),
+            _ => IntegerType::from_rust_name(name).map(Self::Integer),
+        }
+    }
+
+    fn has_direct_native_abi(self) -> bool {
+        match self {
+            Self::Integer(kind) => kind.has_direct_native_abi(),
+            Self::Bool | Self::Char => true,
+        }
+    }
+
+    fn metadata_tags(self) -> &'static [u8] {
+        match self {
+            Self::Integer(kind) => &IntegerType::TYPES[kind as usize].2,
+            Self::Bool => &[0],
+            Self::Char => &[1],
+        }
+    }
 }
 
 /// Primitive integer identities in the pinned Rust TyKind and IntTy/UintTy orders.
@@ -150,7 +185,7 @@ pub struct DocComment {
     pub block: bool,
 }
 
-/// A completed ordinary, safe, nongeneric primitive-integer declaration.
+/// A completed ordinary, safe, nongeneric scalar declaration.
 /// The native completion producer supplies the original documentation and
 /// checks the remaining declaration and body obligations.
 #[derive(Clone, Debug)]
@@ -163,7 +198,7 @@ pub struct Function {
     pub docs: Vec<DocComment>,
     pub inline_never: bool,
     pub parameters: Vec<Parameter>,
-    pub result: IntegerType,
+    pub result: ScalarType,
     pub calls: Vec<NativeId>,
 }
 

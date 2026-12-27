@@ -148,7 +148,7 @@ mod tests {
         let leaf = |name, id| ScalarCrate {
             name, stable_id: id, svh: [id as u8; 16], filename_suffix: "-hash", requires_abort: false,
             functions: alloc::vec![ScalarFunction { name: "run", path_hash: id + 100,
-                parameters: alloc::vec![IntegerType::U64], result: IntegerType::U64 }], dependencies: Vec::new(),
+                parameters: alloc::vec![crate::ScalarType::Integer(IntegerType::U64)], result: crate::ScalarType::Integer(IntegerType::U64) }], dependencies: Vec::new(),
         };
         let first = sdk.with_scalar_leaf(&leaf("left", 10)).unwrap();
         let second = first.with_scalar_leaf(&leaf("right", 20)).unwrap();

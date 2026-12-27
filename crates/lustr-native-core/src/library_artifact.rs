@@ -221,8 +221,8 @@ fn mapped_functions(functions:&[Function])->Vec<metadata::Function> {
         docs:f.docs().iter().map(|doc|metadata::DocComment{span:span(doc.span),text:doc.text.clone(),block:doc.block}).collect(),
         inline_never:f.inline_never(),
         parameters:f.parameters().iter().map(|p|metadata::Parameter{name:p.name().into(),span:span(p.span()),
-            ty:metadata::IntegerType::from_rust_name(p.ty().name()).expect("completed parameter type")}).collect(),
-        result:metadata::IntegerType::from_rust_name(f.result().name()).expect("completed result type"),
+            ty:metadata::ScalarType::from_rust_name(p.ty().name()).expect("completed parameter type")}).collect(),
+        result:metadata::ScalarType::from_rust_name(f.result().name()).expect("completed result type"),
         calls:f.calls().iter().copied().map(native_id).collect() }).collect()
 }
 

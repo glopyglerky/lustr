@@ -3895,6 +3895,90 @@ fn cargo_native_library_keeps_crlf_source_and_rust_metadata() {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn cargo_library_archive(output: &Output, name: &str) -> PathBuf {
+    output.stdout.split(|&byte| byte == b'\n').find_map(|line| {
+        let record: serde_json::Value = serde_json::from_slice(line).ok()?;
+        if record["reason"] != "compiler-artifact" || record["target"]["name"] != name {
+            return None;
+        }
+        record["filenames"].as_array()?.iter().filter_map(|filename| filename.as_str())
+            .find(|path| path.ends_with(".rlib")).map(PathBuf::from)
+    }).expect("Cargo reported the native archive")
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_bool_char_signatures_are_distinct_from_same_width_integers() {
+    let f = Fixture::new("bool-char-signatures");
+    f.source("Cargo.toml", "[package]\nname=\"decisions\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let provider = r#"#![no_std]
+fn enabled(active: bool, ch: char) -> bool { active && ch != 'x' }
+pub fn decide(active: bool, ch: char) -> bool { !enabled(!active, ch) }
+pub fn choose(active: bool, ch: char) -> char { if enabled(active, ch) { ch } else { 'z' } }
+pub fn rank(ch: char, n: u32) -> u32 { if ch > 'x' { n } else { !n } }
+pub fn all(a: bool, b: bool, c: bool, d: bool, e: bool, f: bool, g: bool, h: bool) -> bool {
+    a && b && c && d && e && f && g && h
+}
+"#;
+    f.source("src/lib.rs", provider);
+    let main = r#"fn main() {
+    for active in [false, true] {
+        for ch in ['x', 'a', 'λ', '🦀'] {
+            let flag = decisions::decide(active, ch);
+            let selected = decisions::choose(active, ch);
+            let rank = decisions::rank(ch, 3);
+            let combined = decisions::all(true, true, true, true, true, true, true, active);
+            println!("{flag} {selected} {rank} {combined}");
+        }
+    }
+}
+"#;
+    let source = f.source("src/main.rs", main);
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    let mut oracle = f.command("cargo");
+    oracle.env("RUSTC", &sdk).env("CARGO_TARGET_DIR", f.root.join("oracle"));
+    let expected = f.succeeds("oracle", oracle.args(["run", "--offline", "--quiet"])).stdout;
+    assert!(String::from_utf8_lossy(&expected).contains("true 🦀 3 true"));
+    for lane in ["debug", "release", "abort"] {
+        let target = f.root.join(lane);
+        let mut cargo = f.native_cargo();
+        cargo.args(["build", "--frozen", "--message-format=json"]).env("CARGO_TARGET_DIR", &target)
+            .env_remove("CARGO_PROFILE_DEV_DEBUG");
+        if lane == "release" { cargo.arg("--release"); }
+        if lane == "abort" {
+            cargo.env("CARGO_PROFILE_DEV_DEBUG", "0").env("CARGO_PROFILE_DEV_PANIC", "abort");
+        }
+        let output = f.succeeds(lane, &mut cargo);
+        let archive = cargo_library_archive(&output, "decisions");
+        let profile = if lane == "release" { "release" } else { "debug" };
+        let mut native = Command::new(target.join(profile).join("decisions"));
+        assert_eq!(f.succeeds(&format!("run-{lane}"), &mut native).stdout, expected);
+        let binary = f.root.join(format!("reader-{lane}"));
+        let mut original = Command::new(&sdk);
+        original.env_remove("LD_LIBRARY_PATH").args(["--edition=2024", "-O", "--extern"])
+            .arg(format!("decisions={}", archive.display())).arg(&source).arg("-o").arg(&binary);
+        if archive.with_extension("rmeta").is_file() {
+            original.arg("--extern").arg(format!("decisions={}", archive.with_extension("rmeta").display()));
+        }
+        if lane == "abort" { original.arg("-Cpanic=abort"); }
+        f.succeeds(&format!("compile-{lane}"), &mut original);
+        assert_eq!(f.succeeds(&format!("read-{lane}"), &mut Command::new(binary)).stdout, expected);
+    }
+    let checked = |name: &str, text: &str, valid: bool| {
+        f.source("src/main.rs", text);
+        let result = f.invoke(name, f.native_cargo().args(["check", "--frozen"]));
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(if valid { 0 } else { 101 }), "{diagnostic}");
+        if !valid { assert!(diagnostic.contains(name), "{diagnostic}"); }
+    };
+    checked("start", main, true);
+    checked("bool", &main.replace("decide(active, ch)", "decide(1u8, ch)"), false);
+    checked("char", &main.replace("rank(ch, 3)", "rank(120u32, 3)"), false);
+    checked("repair", main, true);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
 fn cargo_native_library_exports_narrow_rust_integers() {
@@ -3963,14 +4047,7 @@ fn main() {
         }
         let output = f.succeeds(lane, &mut command);
         assert_eq!(f.engine(), "lust");
-        let archive = output.stdout.split(|&byte| byte == b'\n').find_map(|line| {
-            let record: serde_json::Value = serde_json::from_slice(line).ok()?;
-            if record["reason"] != "compiler-artifact" || record["target"]["name"] != "native_narrow" {
-                return None;
-            }
-            record["filenames"].as_array()?.iter().filter_map(|filename| filename.as_str())
-                .find(|path| path.ends_with(".rlib")).map(PathBuf::from)
-        }).expect("Cargo reported the native archive");
+        let archive = cargo_library_archive(&output, "native_narrow");
         let program = f.root.join(format!("{lane}-reader"));
         let mut command = Command::new(&original);
         command.current_dir(&f.root).env_remove("LD_LIBRARY_PATH")

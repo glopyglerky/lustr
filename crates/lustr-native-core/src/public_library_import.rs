@@ -9,7 +9,7 @@ use crate::{
     diag::{Diag, Span},
     driver,
     driver::graph::Namespace,
-    driver::imports::{CargoDefinitions, ProjectionDefinition, ScalarFunction},
+    driver::imports::{CargoDefinitions, ProjectionDefinition, ScalarFunction, ScalarType},
     intern::{Interner, Sym},
     protocol::ExternMetadata,
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
@@ -18,6 +18,14 @@ use crate::{
 use lustr_metadata_encoder::{IntegerType, Sdk, read_executable_crate, read_link_crate, read_scalar_crate};
 
 use super::{Installed, Stamp, metadata_query::MetadataReader, stamp};
+
+fn native_scalar_type(kind: lustr_metadata_encoder::ScalarType) -> ScalarType {
+    match kind {
+        lustr_metadata_encoder::ScalarType::Integer(int) => ScalarType::Integer(native_integer_type(int)),
+        lustr_metadata_encoder::ScalarType::Bool => ScalarType::Bool,
+        lustr_metadata_encoder::ScalarType::Char => ScalarType::Char,
+    }
+}
 
 fn native_integer_type(ty: IntegerType) -> ty::IntTy {
     match ty {
@@ -153,8 +161,8 @@ impl Import {
             .map(|function| ScalarFunction {
                 name: function.name.into(),
                 hash: def::DefPathHash(function.path_hash),
-                parameters: function.parameters.iter().copied().map(native_integer_type).collect(),
-                result: native_integer_type(function.result),
+                parameters: function.parameters.iter().copied().map(native_scalar_type).collect(),
+                result: native_scalar_type(function.result),
                 symbol: leaf.symbol(function.name),
             })
             .collect();
@@ -208,11 +216,14 @@ impl Import {
             })
     }
 
-    pub(super) fn has_direct_integer_abi(&self) -> bool {
-        use driver::library::completion::has_direct_integer_abi;
+    pub(super) fn has_direct_scalar_abi(&self) -> bool {
+        let direct = |scalar| match scalar {
+            ScalarType::Integer(kind) => driver::library::completion::has_direct_integer_abi(kind),
+            ScalarType::Bool | ScalarType::Char => true,
+        };
         self.facts.functions.iter().all(|function| {
-            has_direct_integer_abi(function.result)
-                && function.parameters.iter().copied().all(has_direct_integer_abi)
+            direct(function.result)
+                && function.parameters.iter().copied().all(direct)
         })
     }
 
@@ -303,8 +314,8 @@ impl driver::imports::Definitions for Import {
                 .ok_or_else(|| vec![Self::failure("extern signature has no original binding")])?;
             let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::ForeignFn, None, info.flat, ty::defs::Vis::Pub, Span::default());
             data.module = info.module;
-            let params: Vec<_> = function.parameters.iter().map(|&kind| program.tys.intern(ty::TyKind::Int(kind))).collect();
-            let ret = program.tys.intern(ty::TyKind::Int(function.result));
+            let params: Vec<_> = function.parameters.iter().map(|&kind| program.tys.intern(kind.kind())).collect();
+            let ret = program.tys.intern(function.result.kind());
             data.sig = ty::SigData::Fn { params: params.clone(), ret };
             data.native_linkage = Some(Box::new(ty::defs::NativeLinkage {
                 id: def::DiskDefId { krate: self.facts.stable, hash: function.hash },
@@ -344,8 +355,8 @@ impl driver::imports::Definitions for Import {
             let id = def::DefId { krate: self.facts.index, hash: function.hash };
             let (params, ret, linkage) = program.native_fn(id).ok_or("checked extern signature is absent")?;
             if params.len() != function.parameters.len()
-                || params.iter().zip(&function.parameters).any(|(&id, &kind)| program.tys.kind(id) != ty::TyKind::Int(kind))
-                || program.tys.kind(ret) != ty::TyKind::Int(function.result)
+                || params.iter().zip(&function.parameters).any(|(&id, &kind)| program.tys.kind(id) != kind.kind())
+                || program.tys.kind(ret) != function.result.kind()
                 || linkage.id.krate != self.facts.stable
                 || linkage.id.hash != function.hash
                 || linkage.symbol != function.symbol

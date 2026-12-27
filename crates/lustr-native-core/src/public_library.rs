@@ -279,7 +279,7 @@ impl Owner {
             }
             self.installed.unchanged()?;
             if !check {
-                if self.imported.as_ref().is_some_and(|imported| !imported.has_direct_integer_abi()) {
+                if self.imported.as_ref().is_some_and(|imported| !imported.has_direct_scalar_abi()) {
                     response.code = 4;
                     response.stderr = "error: unrepresented linked integer ABI in Cargo extern metadata\n".into();
                     report["phase"] = json!("native-completion");

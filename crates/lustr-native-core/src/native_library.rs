@@ -298,7 +298,7 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
             .map_or(Resolution::Other, |(_, _, linkage)| Resolution::ImportedFunction(linkage.id)),
         check::Res::Bin { ld:0,rd:0 } => {
             let scalar = |expr| match checked.tys.kind(checked.ty(expr)) {
-                crate::ty::TyKind::Bool => true,
+                crate::ty::TyKind::Bool | crate::ty::TyKind::Char => true,
                 crate::ty::TyKind::Int(int) => int.bits() <= 64,
                 _ => false,
             };
@@ -323,7 +323,7 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
     let bindings = checked.pat_res.iter().zip(&checked.pat_ty).map(|(resolution, ty)| match resolution {
         check::PatRes::Binding { local, mode: check::BindMode::Move }
             if matches!(checked.tys.kind(*ty), crate::ty::TyKind::Int(int) if int.bits() <= 64)
-                || matches!(checked.tys.kind(*ty), crate::ty::TyKind::Bool) => Some(*local),
+                || matches!(checked.tys.kind(*ty), crate::ty::TyKind::Bool | crate::ty::TyKind::Char) => Some(*local),
         _ => None,
     }).collect();
     AcceptedBody { local:id,definition:p.disk_id(id),body:p.fn_def(id).body.unwrap(),expr_base:checked.expr_base,

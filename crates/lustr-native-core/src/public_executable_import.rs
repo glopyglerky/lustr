@@ -78,7 +78,7 @@ impl ExecutableImports {
             let definitions = &entry.definitions;
             let input = &entry.input;
             entry.archive = if let Some(path) = input.archive.as_ref().filter(|_| linking) {
-                if !definitions.has_direct_integer_abi() {
+                if !definitions.has_direct_scalar_abi() {
                     return Err("unrepresented linked integer ABI in Cargo extern metadata".into());
                 }
                 if definitions.requires_abort && !panic_abort {

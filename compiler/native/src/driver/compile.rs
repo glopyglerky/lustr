@@ -5248,7 +5248,7 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
         match super::library::complete(&program, &map, &src, front, caches, verified, fn_count)
             .and_then(|definitions| {
                 if req.cmd != Cmd::Check {
-                    super::library::completion::require_library_integer_abi(&definitions.functions)?;
+                    super::library::completion::require_library_scalar_abi(&definitions.functions)?;
                 }
                 Ok((definitions, super::library::completion::standard_library(&program)?))
             }) {

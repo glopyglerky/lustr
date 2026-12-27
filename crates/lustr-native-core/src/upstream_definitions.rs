@@ -485,7 +485,7 @@ impl driver::imports::Definitions for Provider {
             return None;
         }
         let integer = |value: &Value| match value.kind {
-            ValueKind::Integer(kind) => Some(kind),
+            ValueKind::Integer(kind) => Some(driver::imports::ScalarType::Integer(kind)),
             ValueKind::Nominal(_) => None,
         };
         let functions = self.functions.iter().map(|function| Some(driver::imports::ScalarFunction {

@@ -39,12 +39,46 @@ pub struct ProjectionDefinition {
     pub referent: Option<ProjectionReferent>,
 }
 
+/// Cross-crate signatures cannot retain a body-local type ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScalarType {
+    Integer(ty::IntTy),
+    Bool,
+    Char,
+}
+
+impl ScalarType {
+    pub fn kind(self) -> ty::TyKind {
+        match self {
+            Self::Integer(kind) => ty::TyKind::Int(kind),
+            Self::Bool => ty::TyKind::Bool,
+            Self::Char => ty::TyKind::Char,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Integer(kind) => kind.name(),
+            Self::Bool => "bool",
+            Self::Char => "char",
+        }
+    }
+
+    pub fn needs_llvm_abi(self) -> bool {
+        match self {
+            Self::Integer(kind) => kind.bits() < 32,
+            Self::Bool => true,
+            Self::Char => false,
+        }
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub struct ScalarFunction {
     pub name: String,
     pub hash: def::DefPathHash,
-    pub parameters: Vec<ty::IntTy>,
-    pub result: ty::IntTy,
+    pub parameters: Vec<ScalarType>,
+    pub result: ScalarType,
     pub symbol: String,
 }
 

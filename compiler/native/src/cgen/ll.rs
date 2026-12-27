@@ -87,8 +87,10 @@ pub(super) fn pass_of(p: &Program, t: &CTy) -> Pass {
 
 fn scalar_library_pass(p: &Program, ty: &CTy, scalar_library: bool) -> Pass {
     match pass_of(p, ty) {
-        // rustc_target::callconv::FnAbi::adjust_for_rust_abi leaves integers
-        // unextended on x86-64. This export contract contains only integers.
+        // Rust bool is i1 zeroext at the ABI boundary and i8 in memory.
+        // rustc_target::callconv::FnAbi::adjust_for_rust_abi leaves narrow
+        // integers unextended on the represented x86-64 host.
+        Pass::Scalar(..) if scalar_library && *ty == CTy::Bool => Pass::Scalar("i1", "zeroext"),
         Pass::Scalar(llvm, _) if scalar_library => Pass::Scalar(llvm, ""),
         pass => pass,
     }
@@ -680,6 +682,10 @@ impl FnGen<'_, '_> {
                 self.ll_call(ll, &h, u);
                 let _ = writeln!(ll.body, "  br label %bb{}", next.0);
             }
+            Terminator::Return if ll.scalar_export && self.local_cty[0] == CTy::Bool => {
+                ll.conts += 1;
+                let _ = writeln!(ll.body, "  %v{0} = load i8, ptr %l0\n  %ret{0} = trunc i8 %v{0} to i1\n  ret i1 %ret{0}", ll.conts);
+            }
             Terminator::Return => match pass_of(self.p, &self.local_cty[0]) {
                 Pass::Scalar(t, _) => {
                     ll.conts += 1;
@@ -787,11 +793,19 @@ impl FnGen<'_, '_> {
                             ext = format!("{facts} ");
                         }
                     }
-                    params.push(format!("{ty} {ext}noundef %p{i}"));
-                    if let Some(debug) = debug.as_deref_mut() {
-                        debug.scalar_argument(&mut entry, i as Local, ty, align);
+                    // Keep the storage and debug location byte-sized.
+                    let storage = if ty == "i1" {
+                        params.push(format!("{ty} {ext}noundef %incoming{i}"));
+                        let _ = writeln!(entry, "  %p{i} = zext i1 %incoming{i} to i8");
+                        "i8"
                     } else {
-                        let _ = writeln!(entry, "  %l{i} = alloca {ty}, align {align}\n  store {ty} %p{i}, ptr %l{i}");
+                        params.push(format!("{ty} {ext}noundef %p{i}"));
+                        ty
+                    };
+                    if let Some(debug) = debug.as_deref_mut() {
+                        debug.scalar_argument(&mut entry, i as Local, storage, align);
+                    } else {
+                        let _ = writeln!(entry, "  %l{i} = alloca {storage}, align {align}\n  store {storage} %p{i}, ptr %l{i}");
                     }
                     is_param[i] = true;
                 }
@@ -1840,7 +1854,7 @@ impl FnGen<'_, '_> {
             match scalar_library_pass(p, pt, ll.scalar_export) {
                 Pass::Skip => {}
                 Pass::Scalar(t, ext) => {
-                    let v = self.ll_scalar_operand_value(ll, a);
+                    let v = self.ll_scalar_abi_argument(ll, a, t);
                     let ext = if ext.is_empty() { String::new() } else { format!("{ext} ") };
                     vals.push(format!("{t} {ext}{v}"));
                 }
@@ -1946,7 +1960,11 @@ impl FnGen<'_, '_> {
         let (da, dalign) = self.ll_addr(ll, &dp);
         match rp {
             Pass::Scalar(t, _) => {
-                let _ = writeln!(ll.body, "  store {t} %v{k}, ptr {da}, align {dalign}");
+                if t == "i1" {
+                    self.ll_store_boolean_result(ll, &format!("%v{k}"), &da, dalign);
+                } else {
+                    let _ = writeln!(ll.body, "  store {t} %v{k}, ptr {da}, align {dalign}");
+                }
             }
             Pass::Bits(n) => {
                 let _ = writeln!(ll.body, "  store {} %v{k}, ptr {da}, align {}", bits_types(n).0, dalign.min(n));
@@ -1981,8 +1999,23 @@ impl FnGen<'_, '_> {
         true
     }
 
+    fn ll_scalar_abi_argument(&mut self, ll: &mut Ll, operand: &Operand, ty: &str) -> String {
+        let value = self.ll_scalar_operand_value(ll, operand);
+        if ty != "i1" { return value; }
+        ll.conts += 1;
+        let bit = format!("%bool{}", ll.conts);
+        let _ = writeln!(ll.body, "  {bit} = trunc i8 {value} to i1");
+        bit
+    }
+
+    fn ll_store_boolean_result(&self, ll: &mut Ll, value: &str, address: &str, align: u64) {
+        ll.conts += 1;
+        let byte = format!("%byte{}", ll.conts);
+        let _ = writeln!(ll.body, "  {byte} = zext i1 {value} to i8\n  store i8 {byte}, ptr {address}, align {align}");
+    }
+
     /// An independently checked Rust scalar signature has the already
-    /// qualified direct integer ABI. The symbol comes from its actual
+    /// qualified direct ABI. The symbol comes from its actual
     /// imported definition, and lands in a normal LLVM relocation.
     #[cfg(feature = "exclusive-native")]
     fn ll_imported_scalar_call(
@@ -1991,32 +2024,42 @@ impl FnGen<'_, '_> {
         let program = self.p;
         let Some((parameters, result, link)) = program.native_fn(def) else { return false; };
         let scalar = |ty| {
-            let crate::ty::TyKind::Int(kind) = program.tys.kind(ty) else { return None; };
-            if !crate::driver::library::completion::has_direct_integer_abi(kind) { return None; }
+            match program.tys.kind(ty) {
+                crate::ty::TyKind::Int(kind) if crate::driver::library::completion::has_direct_integer_abi(kind) => {}
+                crate::ty::TyKind::Bool | crate::ty::TyKind::Char => {}
+                _ => return None,
+            }
             let native = cty(&program.tys, ty);
-            match pass_of(program, &native) {
-                Pass::Scalar(llvm, "") => Some((native, llvm)),
+            match scalar_library_pass(program, &native, true) {
+                Pass::Scalar(llvm, ext) => Some((native, llvm, ext)),
                 _ => None,
             }
         };
-        let Some((result_ty, ret)) = scalar(result) else { return false; };
+        let Some((result_ty, ret, ret_ext)) = scalar(result) else { return false; };
         let Some(dp) = self.ll_plan(ll, dest) else { return false; };
         if dp.ty != result_ty || args.len() != parameters.len() { return false; }
         let Some(parameters) = parameters.iter().copied().map(scalar).collect::<Option<Vec<_>>>() else { return false; };
-        if args.iter().zip(&parameters).any(|(argument, (expected, _))| {
+        if args.iter().zip(&parameters).any(|(argument, (expected, _, _))| {
             self.ll_scalar_ok(ll, argument).is_none_or(|(actual, _)| actual != *expected)
         }) {
             return false;
         }
-        let proto = parameters.iter().map(|&(_, llvm)| llvm).collect::<Vec<_>>().join(", ");
-        let values = args.iter().zip(&parameters).map(|(argument, (_, llvm))| {
-            format!("{llvm} {}", self.ll_scalar_operand_value(ll, argument))
+        let proto = parameters.iter().map(|&(_, llvm, ext)| {
+            if ext.is_empty() { llvm.to_owned() } else { format!("{llvm} {ext}") }
+        }).collect::<Vec<_>>();
+        let values = args.iter().zip(&parameters).zip(&proto).map(|((argument, (_, llvm, _)), kind)| {
+            format!("{kind} {}", self.ll_scalar_abi_argument(ll, argument, llvm))
         }).collect::<Vec<_>>().join(", ");
-        ll.decls.insert(format!("declare {ret} @{}({proto})", link.symbol));
-        let value = self.ll_call(ll, &(link.symbol.clone(), ret.into(), values), unwind)
-            .expect("direct integer return has a value");
+        let signature = if ret_ext.is_empty() { ret.to_owned() } else { format!("{ret_ext} {ret}") };
+        ll.decls.insert(format!("declare {signature} @{}({})", link.symbol, proto.join(", ")));
+        let value = self.ll_call(ll, &(link.symbol.clone(), signature, values), unwind)
+            .expect("direct scalar return has a value");
         let (address, alignment) = self.ll_addr(ll, &dp);
-        let _ = writeln!(ll.body, "  store {ret} {value}, ptr {address}, align {alignment}");
+        if ret == "i1" {
+            self.ll_store_boolean_result(ll, &value, &address, alignment);
+        } else {
+            let _ = writeln!(ll.body, "  store {ret} {value}, ptr {address}, align {alignment}");
+        }
         true
     }
 

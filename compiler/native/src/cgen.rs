@@ -4579,11 +4579,13 @@ impl FnGen<'_, '_> {
         let ret = cty(&self.p.tys, ret);
         self.note_held(&ret);
         for &t in params { self.note_held(&cty(&self.p.tys, t)); }
+        // Imported Rust bool uses the x86-64 _Bool calling convention.
+        // Its byte-sized local storage is not its function ABI.
         let mut kept: Vec<String> = params.iter().map(|&t| cty(&self.p.tys, t))
-            .filter(|t| !param_dropped(self.p, t)).map(|t| param_ctype(self.p, &t)).collect();
+            .filter(|t| !param_dropped(self.p, t)).map(|t| if t == CTy::Bool { "_Bool".into() } else { param_ctype(self.p, &t) }).collect();
         let result = if ret_by_out(self.p, &ret) {
             kept.insert(0, format!("{} *", ctype(&ret))); "void".into()
-        } else { ctype(&ret) };
+        } else if ret == CTy::Bool { "_Bool".into() } else { ctype(&ret) };
         let declaration = if kept.is_empty() { "void".into() } else { kept.join(", ") };
         let _ = writeln!(self.out, "  extern {result} {}({declaration});", link.symbol);
         link.symbol.clone()

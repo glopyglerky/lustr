@@ -9,6 +9,7 @@
 use crate::{ast, check::{self, generics::ProjectionReferent}, def, diag, ty};
 use std::collections::{BTreeMap, BTreeSet};
 use ty::TyIntern;
+use crate::driver::imports::ScalarType;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -160,7 +161,7 @@ pub(crate) enum Visibility {
 pub(crate) struct Parameter {
     name: String,
     span: diag::Span,
-    ty: ty::IntTy,
+    ty: ScalarType,
 }
 
 impl Parameter {
@@ -170,7 +171,7 @@ impl Parameter {
     pub(crate) fn span(&self) -> diag::Span {
         self.span
     }
-    pub(crate) fn ty(&self) -> ty::IntTy {
+    pub(crate) fn ty(&self) -> ScalarType {
         self.ty
     }
 }
@@ -197,7 +198,7 @@ pub(crate) struct Function {
     docs: Vec<DocComment>,
     inline_never: bool,
     parameters: Vec<Parameter>,
-    result: ty::IntTy,
+    result: ScalarType,
     calls: BTreeSet<def::DiskDefId>,
 }
 
@@ -229,7 +230,7 @@ impl Function {
     pub(crate) fn parameters(&self) -> &[Parameter] {
         &self.parameters
     }
-    pub(crate) fn result(&self) -> ty::IntTy {
+    pub(crate) fn result(&self) -> ScalarType {
         self.result
     }
     pub(crate) fn calls(&self) -> &BTreeSet<def::DiskDefId> {
@@ -390,7 +391,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, family: Option<&Fami
         {
             return Err(Error::Unintegrated("unrepresented parameter inventory or inferred return declaration"));
         }
-        let result = integer_type(p.tys.kind(info.ret))?;
+        let result = scalar_type(p.tys.kind(info.ret))?;
         let name = p.interner.get(function.name);
         if !snake_case(name) {
             return Err(Error::Unintegrated("function naming lint diagnostics"));
@@ -407,7 +408,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, family: Option<&Fami
             let span = prepared
                 .identifier_span(parameter.name, parameter.span)
                 .ok_or(Error::Failed("parameter name is not bound to its original token"))?;
-            parameters.push(Parameter { name: name.into(), span, ty: integer_type(p.tys.kind(checked_type))? });
+            parameters.push(Parameter { name: name.into(), span, ty: scalar_type(p.tys.kind(checked_type))? });
         }
         let mut reads = BodyReads::default();
         value_block(p, body, body.body(), 0, &mut reads)?;
@@ -558,10 +559,12 @@ fn snake_case(name: &str) -> bool {
     !name.is_empty() && name.bytes().enumerate().all(|(n, c)| c == b'_' || c.is_ascii_lowercase() || (n != 0 && c.is_ascii_digit()))
 }
 
-fn integer_type(kind: ty::TyKind) -> Result<ty::IntTy, Error> {
+fn scalar_type(kind: ty::TyKind) -> Result<ScalarType, Error> {
     match kind {
-        ty::TyKind::Int(ty) => Ok(ty),
-        _ => Err(Error::Unintegrated("non-integer signature")),
+        ty::TyKind::Int(kind) => Ok(ScalarType::Integer(kind)),
+        ty::TyKind::Bool if cfg!(feature = "exclusive-native") => Ok(ScalarType::Bool),
+        ty::TyKind::Char if cfg!(feature = "exclusive-native") => Ok(ScalarType::Char),
+        _ => Err(Error::Unintegrated("non-scalar signature")),
     }
 }
 
@@ -571,21 +574,21 @@ pub(crate) fn has_direct_integer_abi(kind: ty::IntTy) -> bool {
 
 pub(crate) fn require_direct_integer_abi(functions: &[Function]) -> Result<(), Error> {
     if functions.iter().any(|function| {
-        !has_direct_integer_abi(function.result)
-            || function.parameters.iter().any(|param| !has_direct_integer_abi(param.ty))
+        !matches!(function.result, ScalarType::Integer(kind) if has_direct_integer_abi(kind))
+            || function.parameters.iter().any(|param| !matches!(param.ty, ScalarType::Integer(kind) if has_direct_integer_abi(kind)))
     }) {
         return Err(Error::Unintegrated("unrepresented linked integer ABI"));
     }
     Ok(())
 }
 
-pub(crate) fn require_library_integer_abi(functions: &[Function]) -> Result<(), Error> {
+pub(crate) fn require_library_scalar_abi(functions: &[Function]) -> Result<(), Error> {
     if !cfg!(feature = "exclusive-native") {
         return require_direct_integer_abi(functions);
     }
     if functions.iter().any(|function| {
-        !matches!(function.result.bits(), 8 | 16 | 32 | 64)
-            || function.parameters.iter().any(|param| !matches!(param.ty.bits(), 8 | 16 | 32 | 64))
+        matches!(function.result, ScalarType::Integer(kind) if kind.bits() > 64)
+            || function.parameters.iter().any(|param| matches!(param.ty, ScalarType::Integer(kind) if kind.bits() > 64))
     }) {
         return Err(Error::Unintegrated("unrepresented linked integer ABI"));
     }
@@ -593,17 +596,18 @@ pub(crate) fn require_library_integer_abi(functions: &[Function]) -> Result<(), 
 }
 
 /// Rust and C use different integer extension attributes for narrow values
-/// on the represented x86-64 host. Emit both these definitions and their
+/// on x86-64. Rust bool also uses i1 at the ABI boundary, with i8
+/// storage internally. Emit both these definitions and their
 /// immediate native callers through the existing LLVM scalar library path.
 pub(crate) fn llvm_scalar_bodies(functions: &[Function]) -> BTreeSet<def::LocalDefId> {
-    let narrow: BTreeSet<_> = functions.iter().filter(|function| {
-        function.result.bits() < 32 || function.parameters.iter().any(|param| param.ty.bits() < 32)
+    let rust_abi: BTreeSet<_> = functions.iter().filter(|function| {
+        function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.needs_llvm_abi())
     }).map(Function::definition).collect();
-    if narrow.is_empty() {
+    if rust_abi.is_empty() {
         return BTreeSet::new();
     }
     functions.iter().filter(|function| {
-        narrow.contains(&function.definition) || function.calls.iter().any(|call| narrow.contains(call))
+        rust_abi.contains(&function.definition) || function.calls.iter().any(|call| rust_abi.contains(call))
     }).map(Function::local).collect()
 }
 
@@ -683,7 +687,7 @@ fn expression(
     let actual = body.expression(id).ok_or(Error::Failed("accepted expression has no native checked result"))?;
     match p.ast.exprs.get(id.0 as usize).ok_or(Error::Failed("accepted expression is absent"))? {
         ast::Expr::Int(value, _) if *value <= u64::MAX as u128 => {}
-        ast::Expr::Bool(_) => {}
+        ast::Expr::Bool(_) | ast::Expr::Char(_) => {}
         ast::Expr::If { cond, then, els: Some(otherwise) } => {
             expression(p, body, *cond, depth + 1, Position::Value, reads)?;
             value_block(p, body, *then, depth + 1, reads)?;
