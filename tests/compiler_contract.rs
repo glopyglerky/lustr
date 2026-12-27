@@ -5350,6 +5350,20 @@ fn main() {
     run("closure", "fn main() { let _ = async { let f = || std::future::ready(1).await; f() }; }", None);
     run("private", "fn main() { let mut a = 2u32; let _ = std::pin::Pin { __lustr_pointer: &mut a }; }", None);
     run("repaired", delay, Some("created\nrunning\n42\n"));
+    f.source("src/main.rs", r#"use std::{future::{ready, Future}, task::{Context, Waker}};
+fn main() {
+    let mut task = Box::pin(ready(7u32));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(task.as_mut().poll(&mut cx).is_ready());
+    let _ = task.as_mut().poll(&mut cx);
+}
+"#);
+    f.succeeds("repoll-build", f.native_cargo().args(["build", "--offline"]));
+    let repoll = f.invoke("repoll-run", &mut Command::new(&binary));
+    assert!(!repoll.status.success());
+    let error = String::from_utf8_lossy(&repoll.stderr);
+    assert!(error.contains("library/core/src/future/ready.rs:23:35:")
+        && error.contains("`Ready` should not be polled after completion"), "{error}");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]

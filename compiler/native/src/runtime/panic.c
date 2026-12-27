@@ -750,6 +750,7 @@ static const char *const lust_std_files[] = {
     LUST_STD_SRC "std/src/os/unix/fs.rs",
     LUST_STD_SRC "alloc/src/str.rs",
     LUST_STD_SRC "alloc/src/io/buffered/bufwriter.rs",
+    LUST_STD_SRC "core/src/future/ready.rs",
 };
 #endif
 

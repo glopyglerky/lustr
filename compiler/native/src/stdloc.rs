@@ -62,6 +62,7 @@ pub const STD_FILES: &[&str] = &[
     "std/src/os/unix/fs.rs",
     "alloc/src/str.rs",
     "alloc/src/io/buffered/bufwriter.rs",
+    "core/src/future/ready.rs",
 ];
 
 /// One marker: an index into `STD_FILES` with std's line and column, a

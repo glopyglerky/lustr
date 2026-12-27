@@ -756,10 +756,10 @@ index dff67488d43aedeb037ae494b66fac9fad286d3a..69eee66ae926da4b89f92d934fc0277d
          match &mut this.cell.inner {
 diff --git a/library/core/src/future.rs b/library/core/src/future.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..46bf6ecc7c5c233550920e3464711cf31ad2acb8
+index 0000000000000000000000000000000000000000..046a49840ab3e91df1ff6e7805c78d5e139989dc
 --- /dev/null
 +++ b/library/core/src/future.rs
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,105 @@
 +// Ready and Pending adapted from Rust 5b7b37aefcb5b2fba3c2392bc9065b9e4602d494,
 +// library/core/src/future/{future,ready,pending}.rs (MIT OR Apache-2.0).
 +use core::task::{Poll, Context};
@@ -776,13 +776,13 @@ index 0000000000000000000000000000000000000000..46bf6ecc7c5c233550920e3464711cf3
 +pub fn ready<T>(t: T) -> Ready<T> { Ready(Some(t)) }
 +impl<T> Ready<T> {
 +    pub fn into_inner(self) -> T {
-+        self.0.expect("`into_inner()` called on `Ready` after completion")
++        self.0.expect("`into_inner()` should not be called on `Ready` after completion") //@ core/src/future/ready.rs:46:16
 +    }
 +}
 +impl<T> Future for Ready<T> {
 +    type Output = T;
 +    fn __lustr_resume(&mut self, _cx: &mut Context<'_>) -> Poll<T> {
-+        Poll::Ready(self.0.take().expect("`Ready` should not be polled after completion"))
++        Poll::Ready(self.0.take().expect("`Ready` should not be polled after completion")) //@ core/src/future/ready.rs:23:35
 +    }
 +}
 +
@@ -797,6 +797,9 @@ index 0000000000000000000000000000000000000000..46bf6ecc7c5c233550920e3464711cf3
 +// cannot be unwrapped by guessing that it is always immediately ready.
 +pub fn __lustr_ready<T>(r: Ready<T>) -> T { r.into_inner() }
 +
++// Re-polling a completed compiler-generated frame is a panic. Rust
++// locates that panic at the async source span, which these library
++// adapters do not yet carry. Keep that gap explicit for all three frames.
 +pub struct Deferred<F,T> { run: Option<F>, output: PhantomData<T> }
 +pub fn __lustr_defer<F: FnOnce() -> T,T>(f: F) -> Deferred<F,T> {
 +    Deferred { run: Some(f), output: PhantomData }
@@ -804,7 +807,7 @@ index 0000000000000000000000000000000000000000..46bf6ecc7c5c233550920e3464711cf3
 +impl<T,F: FnOnce() -> T> Future for Deferred<F,T> {
 +    type Output = T;
 +    fn __lustr_resume(&mut self, _cx: &mut Context<'_>) -> Poll<T> {
-+        let run = self.run.take().expect("async block resumed after completion");
++        let run = self.run.take().expect("async block resumed after completion"); //@ gap
 +        Poll::Ready(run())
 +    }
 +}
@@ -827,13 +830,14 @@ index 0000000000000000000000000000000000000000..46bf6ecc7c5c233550920e3464711cf3
 +        if let Some(start) = self.start.take() {
 +            self.child = Some(start());
 +        }
-+        let state = self.child.as_mut().expect("async block resumed after completion").__lustr_resume(cx);
++        let state = self.child.as_mut().expect("async block resumed after completion").__lustr_resume(cx); //@ gap
 +        match state {
 +            Poll::Pending => Poll::Pending,
 +            Poll::Ready(value) => {
 +                drop(value);
 +                self.child = None;
-+                let run = self.run.take().unwrap();
++                // Only Ready consumes run, and also clears child.
++                let run = self.run.take().unwrap(); //@ never
 +                Poll::Ready(run())
 +            }
 +        }
@@ -851,7 +855,7 @@ index 0000000000000000000000000000000000000000..46bf6ecc7c5c233550920e3464711cf3
 +        if let Some(start) = self.start.take() {
 +            self.child = Some(start());
 +        }
-+        let state = self.child.as_mut().expect("async block resumed after completion").__lustr_resume(cx);
++        let state = self.child.as_mut().expect("async block resumed after completion").__lustr_resume(cx); //@ gap
 +        match state {
 +            Poll::Pending => Poll::Pending,
 +            Poll::Ready(value) => {
@@ -25553,7 +25557,7 @@ index ddb81d704d6b7feb7414338bae8170ddca0958ed..3ef4a965167dc5411b915c34b75e58c5
  
  /* Tag::is_full / special_is_empty for one control byte. */
 diff --git a/src/runtime/panic.c b/src/runtime/panic.c
-index 719d56555a1bfbc13d873410d5411d7101349469..4e3fffab22d274d46d850a8f93f0c6350d87a4d2 100644
+index 719d56555a1bfbc13d873410d5411d7101349469..c2d861b93e7ef0671128b9d3dfbe5ecfd2a4d87c 100644
 --- a/src/runtime/panic.c
 +++ b/src/runtime/panic.c
 @@ -1,5 +1,5 @@
@@ -25702,7 +25706,7 @@ index 719d56555a1bfbc13d873410d5411d7101349469..4e3fffab22d274d46d850a8f93f0c635
      lust_vt_string[1] = (const void *)(uintptr_t)sizeof(lust_String);
      lust_vt_string[2] = (const void *)(uintptr_t)8;
      lust_vt_string[3] = 0;
-@@ -709,11 +744,12 @@ static const char *const lust_std_files[] = {
+@@ -709,11 +744,13 @@ static const char *const lust_std_files[] = {
      LUST_STD_SRC "alloc/src/io/read.rs",
      LUST_STD_SRC "alloc/src/io/impls.rs",
      LUST_STD_SRC "core/src/io/borrowed_buf.rs",
@@ -25714,10 +25718,11 @@ index 719d56555a1bfbc13d873410d5411d7101349469..4e3fffab22d274d46d850a8f93f0c635
      LUST_STD_SRC "std/src/os/unix/fs.rs",
      LUST_STD_SRC "alloc/src/str.rs",
 +    LUST_STD_SRC "alloc/src/io/buffered/bufwriter.rs",
++    LUST_STD_SRC "core/src/future/ready.rs",
  };
  #endif
  
-@@ -865,7 +901,7 @@ void lust_panic_std_lit(const char *msg, const char *where) LUST_BODY({ lust_pan
+@@ -865,7 +902,7 @@ void lust_panic_std_lit(const char *msg, const char *where) LUST_BODY({ lust_pan
  
  /* core 1.99's `BorrowedCursor::advance_checked` assert, as `io::copy`'s
     default `read_buf` hits it when `read` returns more than the buffer. */
@@ -25726,7 +25731,7 @@ index 719d56555a1bfbc13d873410d5411d7101349469..4e3fffab22d274d46d850a8f93f0c635
  
  /* `panic_any(payload)`: the hook prints the payload's text, then it
     unwinds (abort mode: aborts). */
-@@ -942,7 +978,7 @@ static void lust_out_raw(const uint8_t *p, uint64_t n) {
+@@ -942,7 +979,7 @@ static void lust_out_raw(const uint8_t *p, uint64_t n) {
              else if (e == 0) lust_string_push_cstr(&s, "failed to write whole buffer");
              else { char b[32]; snprintf(b, sizeof b, " (os error %d)", e); lust_string_push_cstr(&s, strerror(e)); lust_string_push_cstr(&s, b); }
              lust_out_len = 0;
@@ -27027,7 +27032,7 @@ index 4188bfd605e5c9d7d37d966415f66a8c8124fb14..559e5024802c4615b09f1f2c9f3265d3
          "core/src/cmp.rs" => include_str!("../library/core/src/cmp.rs"),
          "core/src/ops.rs" => include_str!("../library/core/src/ops.rs"),
 diff --git a/src/stdloc.rs b/src/stdloc.rs
-index 74e6a71b9107da083ac052be5400a4bd06a7da0e..2332412671762d8e5efdc8b2e93826ab64c851b0 100644
+index 74e6a71b9107da083ac052be5400a4bd06a7da0e..b7ed2a0a5879669b7ac28ad14837d38950afe9c9 100644
 --- a/src/stdloc.rs
 +++ b/src/stdloc.rs
 @@ -2,12 +2,12 @@
@@ -27045,7 +27050,7 @@ index 74e6a71b9107da083ac052be5400a4bd06a7da0e..2332412671762d8e5efdc8b2e93826ab
  //
  // cgen's `loc` reports the marker's location for every panic site on that
  // line of a fn without `#[track_caller]` (a `#[track_caller]` fn reports its
-@@ -56,11 +56,12 @@ pub const STD_FILES: &[&str] = &[
+@@ -56,11 +56,13 @@ pub const STD_FILES: &[&str] = &[
      "alloc/src/io/read.rs",
      "alloc/src/io/impls.rs",
      "core/src/io/borrowed_buf.rs",
@@ -27057,6 +27062,7 @@ index 74e6a71b9107da083ac052be5400a4bd06a7da0e..2332412671762d8e5efdc8b2e93826ab
      "std/src/os/unix/fs.rs",
      "alloc/src/str.rs",
 +    "alloc/src/io/buffered/bufwriter.rs",
++    "core/src/future/ready.rs",
  ];
  
  /// One marker: an index into `STD_FILES` with std's line and column, a

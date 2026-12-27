@@ -14,13 +14,13 @@ pub struct Ready<T>(Option<T>);
 pub fn ready<T>(t: T) -> Ready<T> { Ready(Some(t)) }
 impl<T> Ready<T> {
     pub fn into_inner(self) -> T {
-        self.0.expect("`into_inner()` called on `Ready` after completion")
+        self.0.expect("`into_inner()` should not be called on `Ready` after completion") //@ core/src/future/ready.rs:46:16
     }
 }
 impl<T> Future for Ready<T> {
     type Output = T;
     fn __lustr_resume(&mut self, _cx: &mut Context<'_>) -> Poll<T> {
-        Poll::Ready(self.0.take().expect("`Ready` should not be polled after completion"))
+        Poll::Ready(self.0.take().expect("`Ready` should not be polled after completion")) //@ core/src/future/ready.rs:23:35
     }
 }
 
@@ -35,6 +35,9 @@ impl<T> Future for Pending<T> {
 // cannot be unwrapped by guessing that it is always immediately ready.
 pub fn __lustr_ready<T>(r: Ready<T>) -> T { r.into_inner() }
 
+// Re-polling a completed compiler-generated frame is a panic. Rust
+// locates that panic at the async source span, which these library
+// adapters do not yet carry. Keep that gap explicit for all three frames.
 pub struct Deferred<F,T> { run: Option<F>, output: PhantomData<T> }
 pub fn __lustr_defer<F: FnOnce() -> T,T>(f: F) -> Deferred<F,T> {
     Deferred { run: Some(f), output: PhantomData }
@@ -42,7 +45,7 @@ pub fn __lustr_defer<F: FnOnce() -> T,T>(f: F) -> Deferred<F,T> {
 impl<T,F: FnOnce() -> T> Future for Deferred<F,T> {
     type Output = T;
     fn __lustr_resume(&mut self, _cx: &mut Context<'_>) -> Poll<T> {
-        let run = self.run.take().expect("async block resumed after completion");
+        let run = self.run.take().expect("async block resumed after completion"); //@ gap
         Poll::Ready(run())
     }
 }
@@ -65,13 +68,14 @@ impl<S: FnOnce() -> A,A: Future,F: FnOnce() -> T,T> Future for Then<S,A,F,T> {
         if let Some(start) = self.start.take() {
             self.child = Some(start());
         }
-        let state = self.child.as_mut().expect("async block resumed after completion").__lustr_resume(cx);
+        let state = self.child.as_mut().expect("async block resumed after completion").__lustr_resume(cx); //@ gap
         match state {
             Poll::Pending => Poll::Pending,
             Poll::Ready(value) => {
                 drop(value);
                 self.child = None;
-                let run = self.run.take().unwrap();
+                // Only Ready consumes run, and also clears child.
+                let run = self.run.take().unwrap(); //@ never
                 Poll::Ready(run())
             }
         }
@@ -89,7 +93,7 @@ impl<S: FnOnce() -> A,A: Future> Future for Forward<S,A> {
         if let Some(start) = self.start.take() {
             self.child = Some(start());
         }
-        let state = self.child.as_mut().expect("async block resumed after completion").__lustr_resume(cx);
+        let state = self.child.as_mut().expect("async block resumed after completion").__lustr_resume(cx); //@ gap
         match state {
             Poll::Pending => Poll::Pending,
             Poll::Ready(value) => {
