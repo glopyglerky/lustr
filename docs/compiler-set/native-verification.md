@@ -207,6 +207,33 @@ report carries their uncompressed SHA-256 digest. Cargo no-ops did no
 compiler work. Provider type changes invalidated consumers. Rejected edits
 preserved the previous binary and repairs were compiled and executed.
 
+## Function items in debug builds
+
+[Compiler 36f54ea3](https://github.com/glopyglerky/lustr/commit/36f54ea3c1bbcc1678b4113b8aa0702a43d1a75e)
+fixes a debug build failure when a generic function takes a constructor
+such as `Some` as its `FnOnce` argument. The constructor has a distinct
+function item type whose value occupies zero bytes. An explicit coercion
+to a function pointer still carries an address and a callable signature.
+The LLVM emitter now describes those two layouts separately.
+
+The [installed regression](../../tests/compiler_contract.rs)
+`native_debug_distinguishes_zero_sized_function_items_from_pointers`
+runs a Cargo binary and inspects the resulting DWARF. It checks the
+zero-byte constructor types for `Quantity<u32>` and `Quantity<u64>`,
+then changes the second type to `Quantity<u16>`. It also exercises
+a named function directly and after coercion to a pointer.
+
+The [driver-free debug build](evidence/native-verification-20261227/function-items-36f54ea3.json)
+passed 446 native tests, 109 default tests and seven selected installed
+regressions. The new standalone platform snapshot reproduced the
+`FnDef` error at `9f99dac9`. With the fix, both default and release
+test profiles matched all 21 named tests in independent SDK runs.
+This snapshot used 16 source files, a manifest and a lockfile. The
+19-test workspace run below used different inputs. Both `check --lib`
+and `build --lib` still refused unsupported declaration metadata on
+the 21-test snapshot. Passing the tests does not establish formal
+correctness of the project. Timings use their own optimized revisions.
+
 ## Multiple inherent implementations
 
 [Compiler 9f99dac9](https://github.com/glopyglerky/lustr/commit/9f99dac9bc62bc3783086a1f82c2a983a1df9c44)
@@ -272,6 +299,63 @@ matched 19 SDK tests in both test profiles on the same 25 source inputs.
 Both `cargo check --lib` and `cargo build --lib` still rejected the full
 provider's unsupported declaration metadata. The measurements below
 identify their own compiler and profile.
+
+### Optimized build and workspace manifests
+
+The [optimized package](evidence/native-verification-20261227/release-checks-9f99dac9.json)
+uses the same `9f99dac9` compiler tree. The 131-method symbol list and
+all results matched the debug run. The [six-function check](evidence/native-verification-20261227/abi-release-9f99dac9.json)
+also passed, including both IR and both linked-object mutations. The
+paired compiler checks, frame edits and verification controls matched
+the debug run's source digests, exit statuses and output. The platform
+project again passed 19 tests per profile and failed both library operations.
+
+[blueFe 56e874af](https://github.com/glopyglerky/blueFe/commit/56e874afe238c89496c143f869be5244616b869e)
+includes the virtual root manifest when verification starts at a member.
+Previously, editing only that root after checking could leave a successful
+report. The regression requires rejection and a successful clean rerun.
+The linked package record includes a two-target proof report with the
+manifest inventory digest. It covers scalar IR and leaves the backend
+outside that proof.
+
+### Direct results before multiple implementations
+
+On a Rust 2024 program with 512 called helpers, Lustr built a fresh
+executable in **46.27 ms** and rebuilt it after an edit in **7.22 ms**
+at the median. These direct compiler measurements cover the common
+subset. Each time cell gives **median / p95** in milliseconds. Speedup
+divides the reference compiler's total elapsed time by Lustr's for the
+same requests. A value above 1× favors Lustr.
+
+| Direct request | Lustr ms | Lust ms | Native `rustc` ms | vs Lust | vs `rustc` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Check fresh | 14.42 / 17.48 | 13.42 / 15.65 | 34.68 / 37.56 | 0.926× | 2.34× |
+| Build fresh | 46.27 / 50.04 | 46.59 / 50.95 | 83.11 / 88.25 | 1.004× | 1.80× |
+| Check after edit | 4.06 / 6.16 | 4.26 / 6.90 | 29.83 / 32.34 | 1.032× | 6.90× |
+| Build after edit | 7.22 / 8.79 | 7.11 / 9.11 | 80.81 / 91.27 | 0.999× | 11.28× |
+| Check unchanged | 3.44 / 4.88 | 3.61 / 5.62 | 25.22 / 27.63 | 1.054× | 7.10× |
+| Build unchanged | 5.10 / 6.44 | 5.22 / 7.76 | 65.89 / 74.56 | 1.078× | 12.93× |
+
+**Fresh checks took about 8% longer than Lust.** Cold and edited builds
+were close to parity on this workload. The paired 95% bootstrap intervals
+against Lust were
+0.889–0.965× for cold checks, 0.984–1.021×
+for cold builds, 0.994–1.071× for edited checks and
+0.964–1.034× for edited builds. Against rustc, the
+intervals for edited checks and builds were 6.691–7.115×
+and 10.932–11.662×. The [prior package](#previous-direct-comparison)
+shows how the results varied on this shared Linux x86-64 host.
+
+The [benchmark](evidence/native-verification-20261227/direct-workers.py) rotates all six compiler orders
+for [Lustr `b71c5567`](https://github.com/glopyglerky/lustr/commit/b71c556792de5f865dce30373692fd680bb72df9),
+[Lust `240e08d9`](https://github.com/t3dotgg/lust-lang/tree/240e08d91d4aed0299639f6f11fd522912b248f9)
+and `rustc 1.102.0-nightly` (`5b7b37aef`). Each [cold row](evidence/native-verification-20261227/direct-cold-b71c5567.json)
+uses 60 fresh work directories and compiler sessions with filesystem
+caches left intact. Each [warm row](evidence/native-verification-20261227/direct-warm-b71c5567.json)
+uses 144 requests with retained workers and incremental rustc. All enable
+overflow checks, debug assertions and unwinding. Executable output is
+checked outside the timer. Download the raw [cold](evidence/native-verification-20261227/direct-cold-b71c5567.jsonl.gz)
+and [warm](evidence/native-verification-20261227/direct-warm-b71c5567.jsonl.gz) requests.
 
 ## Branching countdowns and nested futures
 

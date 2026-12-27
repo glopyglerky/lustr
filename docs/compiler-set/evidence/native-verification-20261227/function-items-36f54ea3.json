@@ -1,0 +1,74 @@
+{
+  "default_tests": 109,
+  "full_backend_verified": false,
+  "full_rust_coverage": false,
+  "function_item_dwarf": {
+    "edit": [
+      "fn item {Option::Some::<Quantity<u16>>}",
+      "fn item {Option::Some::<Quantity<u32>>}",
+      "fn item {increase}"
+    ],
+    "initial": [
+      "fn item {Option::Some::<Quantity<u32>>}",
+      "fn item {Option::Some::<Quantity<u64>>}",
+      "fn item {increase}"
+    ]
+  },
+  "installed_selected_passed": [
+    "cargo_debug_test_units_keep_module_locations_and_rebuild_on_edits",
+    "cargo_native_debug_describes_scoped_sync_storage",
+    "cargo_native_multiple_inherent_impls_keep_method_identity_after_reordering",
+    "default_cargo_debug_records_native_enum_variants",
+    "native_debug_distinguishes_zero_sized_function_items_from_pointers",
+    "native_debug_records_iterator_storage_after_cargo_edits",
+    "ordinary_cargo_links_rust_debug_information"
+  ],
+  "native_tests": 446,
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "5ad4418d147fc3173b3ab2e379dbec21ab4b0b556de8e17893550ef38685fd15",
+      "bin/lust-core": "b9f6266d8f76f37d8dfb7c063fbd5bba752d0878008b06747f20a38912c772c9",
+      "bin/lustr": "a715a540f2d4122156b9155fad8f22c9f1ad01ba053148a4a0ce151632d67983",
+      "lib/liblustr_native_core.so": "0cc7d119345effc39ec4e6feb6f0bc6aba2e38c20887f00d47c272f89d4f1f0d"
+    },
+    "source_commit": "36f54ea3c1bbcc1678b4113b8aa0702a43d1a75e",
+    "source_tree": "3d7752e0edab15460f84ac86b4f8967546a5c5c9"
+  },
+  "performance_qualified": false,
+  "profile": "debug",
+  "schema": "lustr-function-item-debug-v1",
+  "standalone_project": {
+    "build_lib": "unsupported declaration metadata",
+    "check_lib": "unsupported declaration metadata",
+    "inputs": 18,
+    "previous_compiler": "9f99dac9",
+    "previous_error": "FnDef debug type unavailable",
+    "private_source": true,
+    "profiles": {
+      "release": {
+        "passed": 21,
+        "same_tests_as_sdk": true,
+        "trace": [
+          {
+            "engine": "lust",
+            "entry": "daemon"
+          }
+        ]
+      },
+      "test": {
+        "passed": 21,
+        "same_tests_as_sdk": true,
+        "trace": [
+          {
+            "engine": "lust",
+            "entry": "daemon"
+          }
+        ]
+      }
+    }
+  }
+}

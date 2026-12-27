@@ -25,6 +25,13 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 27, `36f54ea3` with blueFe `56e874af`. The [function-item
+regression](native-verification.md#function-items-in-debug-builds)
+passes with generic constructors in debug builds. The 21-test standalone
+snapshot still fails both public library operations. The [optimized
+comparison](../../README.md#cold-and-warm-compilation-compared-with-lust-and-native-rust)
+uses `9f99dac9`. Fresh build time and cross-workload parity remain open.
+
 December 27, `9f99dac9` with blueFe `1ce5cdee`. P1/P2 now publish and
 consume plain generic records and multiple inherent implementations
 on single-field scalar receivers. P4/P5 cover constant strides on every
