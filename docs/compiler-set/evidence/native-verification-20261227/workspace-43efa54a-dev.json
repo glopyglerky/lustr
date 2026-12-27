@@ -1,0 +1,167 @@
+{
+  "backend_verified": false,
+  "bluefe_source": "f81385cf8183db335ba3f46ffab3445e89a815c4",
+  "cargo_requests": 48,
+  "cargo_sha256": "83086ecc078764e24d361ea79227ecaa7e359ffe5d01813f6fd27569e0eee58c",
+  "invalid_graph_checks": [
+    "inverted divisor guard",
+    "u8 in place of bool"
+  ],
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "6b5fff9e55d702e31b631068621b0c20783ab93fee6aa7a9d01fb238af2b2d51",
+      "bin/lust-core": "464c34e5b80f31e73c090c40b916b570274715f5c0dfe7be33480246f9177535",
+      "bin/lustr": "27bf134355c9e0a86d65f95eb1b1a3ac8f103307a3fdc64b7e3cc52927a80fed",
+      "lib/liblustr_native_core.so": "4bb7ea35f342a3c711d4fac19ec2c161afbc9c598aae244e7325c7cbd659ebb2"
+    },
+    "source_commit": "43efa54a4fa873bb8e99ed95062f58e223ec9a3e",
+    "source_tree": "939878d2e57dcc803ce6c50e524af48e30c51ad8"
+  },
+  "sample": {
+    "backend_verified": false,
+    "cargo_lock_sha256": "1711b6fd8f22e1f484acbfad4367bd27d887467c37c3a1e27231b7acc99abbd5",
+    "compiler_sha256": "464c34e5b80f31e73c090c40b916b570274715f5c0dfe7be33480246f9177535",
+    "contract": "scalar-ir-total-pure",
+    "graph_targets": 3,
+    "phases": {
+      "build": {
+        "elapsed_ns": 2352277320,
+        "proofs": [
+          {
+            "artifact_sha256": [
+              "528e72866e2eda9cd00243496ff5b6eac67e45fbdde4c5d8252bd69358b27037",
+              "d7ac3170e32fdb0ed75df39ab720d310500ae1d2c16583260ba81c36cf89ec0c"
+            ],
+            "backend_verified": false,
+            "blocks": 3,
+            "checked": 1,
+            "crate": "gate",
+            "dependencies": [],
+            "functions": 1,
+            "mode": "build",
+            "root_source_sha256": "e9a9b751972ac77ac70923d03b2c535f54ca5013c5034bfc2e06f616bbbb56c4",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure"
+          },
+          {
+            "artifact_sha256": [
+              "d3089011b2322f7da3a04868bc2046c6b17cce929b44775e67bed24f72212676",
+              "dcfbdeda1e9f89474edcef8baf1291efc6817a52236b92373d25d44b39bd8516"
+            ],
+            "backend_verified": false,
+            "blocks": 2,
+            "checked": 1,
+            "crate": "relay",
+            "dependencies": [
+              {
+                "archive_sha256": null,
+                "metadata_input_sha256": "d7ac3170e32fdb0ed75df39ab720d310500ae1d2c16583260ba81c36cf89ec0c"
+              }
+            ],
+            "functions": 1,
+            "mode": "build",
+            "root_source_sha256": "39ba092f3f76565baabfcf39f83b63fdf33291e1d580213810009f62562aba0f",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure"
+          },
+          {
+            "artifact_sha256": [
+              "8562fade301f3fd46c9a352cb0ce7f321154d705bed8d194ad8a871c8fec534f"
+            ],
+            "backend_verified": false,
+            "blocks": 10,
+            "checked": 2,
+            "crate": "app",
+            "dependencies": [
+              {
+                "archive_sha256": "d3089011b2322f7da3a04868bc2046c6b17cce929b44775e67bed24f72212676",
+                "metadata_input_sha256": "dcfbdeda1e9f89474edcef8baf1291efc6817a52236b92373d25d44b39bd8516"
+              },
+              {
+                "archive_sha256": "528e72866e2eda9cd00243496ff5b6eac67e45fbdde4c5d8252bd69358b27037",
+                "metadata_input_sha256": "d7ac3170e32fdb0ed75df39ab720d310500ae1d2c16583260ba81c36cf89ec0c"
+              }
+            ],
+            "functions": 2,
+            "mode": "build",
+            "root_source_sha256": "89ddd9952ca4253fb96b3d1525134425fd3f7c8aaf5b5748bda50eaedef544e2",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure"
+          }
+        ]
+      },
+      "check": {
+        "elapsed_ns": 766635685,
+        "proofs": [
+          {
+            "artifact_sha256": [
+              "053200d94f80fba89bde41dcd34bf1ffa58c4f99e3fcad34a3b4e793ffdb9bca"
+            ],
+            "backend_verified": false,
+            "blocks": 3,
+            "checked": 1,
+            "crate": "gate",
+            "dependencies": [],
+            "functions": 1,
+            "mode": "check",
+            "root_source_sha256": "e9a9b751972ac77ac70923d03b2c535f54ca5013c5034bfc2e06f616bbbb56c4",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure"
+          },
+          {
+            "artifact_sha256": [
+              "831416287e6303850cf0aa90540c518268b1ec8059ffae7bd22efa8e1e6a0726"
+            ],
+            "backend_verified": false,
+            "blocks": 2,
+            "checked": 1,
+            "crate": "relay",
+            "dependencies": [
+              {
+                "archive_sha256": null,
+                "metadata_input_sha256": "053200d94f80fba89bde41dcd34bf1ffa58c4f99e3fcad34a3b4e793ffdb9bca"
+              }
+            ],
+            "functions": 1,
+            "mode": "check",
+            "root_source_sha256": "39ba092f3f76565baabfcf39f83b63fdf33291e1d580213810009f62562aba0f",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure"
+          },
+          {
+            "artifact_sha256": [
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            ],
+            "backend_verified": false,
+            "blocks": 10,
+            "checked": 2,
+            "crate": "app",
+            "dependencies": [
+              {
+                "archive_sha256": null,
+                "metadata_input_sha256": "831416287e6303850cf0aa90540c518268b1ec8059ffae7bd22efa8e1e6a0726"
+              },
+              {
+                "archive_sha256": null,
+                "metadata_input_sha256": "053200d94f80fba89bde41dcd34bf1ffa58c4f99e3fcad34a3b4e793ffdb9bca"
+              }
+            ],
+            "functions": 2,
+            "mode": "check",
+            "root_source_sha256": "89ddd9952ca4253fb96b3d1525134425fd3f7c8aaf5b5748bda50eaedef544e2",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure"
+          }
+        ]
+      }
+    },
+    "schema": "bluefe-verified-workspace-v1",
+    "tests_included": false,
+    "workspace_targets": 3
+  },
+  "schema": "lustr-native-verification-evidence-v1"
+}

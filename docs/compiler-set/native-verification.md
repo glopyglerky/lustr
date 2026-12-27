@@ -159,6 +159,15 @@ reuse approval from the LLVM path. Metadata-only checking also handles
 
 ## Installed controls
 
+The [43efa54a development build](evidence/native-verification-20261227/workspace-43efa54a-dev.json)
+passed the [two-crate comparisons](evidence/native-verification-20261227/cargo-43efa54a-dev.jsonl.gz),
+a [guarded unsigned arithmetic chain](evidence/native-verification-20261227/guarded-library-43efa54a-dev.json)
+and the [four-function ABI check](evidence/native-verification-20261227/abi-43efa54a-dev.json).
+These reports predate signed division and blueFe's expanded source inventory.
+The public library campaign passed its process trace and checked 4,194,432
+runtime results across 16 original consumers. Its scope excludes general
+Rust programs. The strict async probe failed with `L0405`.
+
 The [development package and workspace report](evidence/native-verification-20261227/workspace-e8e3adfd.json)
 records a three-crate build at `e8e3adfd`. A library accepted a boolean
 and a character, a second library passed the decision on, and an executable
@@ -247,6 +256,18 @@ the compiler route, proof inventory, source, binary identity and exit status.
 python3 -B tools/verification/bench.py --package "$PACKAGE/toolchain" \
   --output "$WORK/verification.jsonl" --helpers 128 --rounds 24
 ```
+
+Add `--sdk "$SDK"` and change the rounds to 48 to run an independent Rust baseline
+alongside verified and ordinary Lustr. Use a fresh output path. The
+[benchmark](../../tools/verification/bench.py) requires the same Cargo
+binary, a distinct reference compiler, separate targets, all six orders
+and one newly compiled artifact per request. It runs each built program
+outside the timer. With three compilers or modes, Cargo emits JSON in all
+three so the harness can reject cache hits. The prime requests stay in
+the evidence and are excluded from timing summaries. Rust does not run
+the purity contract. Its body counters are unknown. For verification
+cost, `verified_over_ordinary` divides verified time by ordinary Lustr
+time, so a value above one means extra work.
 
 The [driver-free build at 89b53c52](evidence/retained-cargo-20261226/optimized-89b53c52.json)
 predates the purity contract. The [direct run](evidence/retained-cargo-20261226/direct-89b53c52.jsonl.gz)
