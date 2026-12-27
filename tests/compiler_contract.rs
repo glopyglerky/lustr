@@ -6803,8 +6803,8 @@ fn cargo_native_library_inventory_separates_templates_from_generated_instances()
 pub struct Item { pub value: u64 }
 pub enum Choice { Left, Right }
 pub const fn limited(value: u64) -> u64 { value }
-pub fn private_spelling<T>(value: T) -> T { value }
-pub fn use_generic(value: u64) -> u64 { private_spelling(value) }
+impl Item { pub fn private_spelling<T>(value: T) -> T { value } }
+pub fn use_generic(value: u64) -> u64 { Item::private_spelling(value) }
 "#);
     for op in ["check", "build"] {
         let out = f.invoke(op, f.native_cargo().args([op, "--lib", "--offline"]));
@@ -6815,7 +6815,7 @@ pub fn use_generic(value: u64) -> u64 { private_spelling(value) }
         for part in [
             "provider: Functions { plain: 2, templates: 1, stubs: 0,",
             "shipped: Functions { plain: 0, templates: 0, stubs: 0, instances: 0, closures: 0, unclassified: 0 }",
-            "provider_structs: 1, provider_enums: 1, provider_impls: 0, provider_traits: 0, provider_const_fns: 1",
+            "provider_structs: 1, provider_enums: 1, provider_impls: 1, provider_traits: 0, provider_const_fns: 1",
         ] {
             assert!(message.contains(part), "{message}");
         }
