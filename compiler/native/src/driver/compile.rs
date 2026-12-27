@@ -4382,6 +4382,9 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     program.record_reads = caches.persistent;
     program.unwind = !session_key.profile.panic_abort;
     program.overflow_checks = session_key.profile.overflow_checks;
+    // A program may be retained across edits. The old proof never
+    // authorizes fresh emission, even on the same worker.
+    program.totality.take();
     program.debug_assertions = session_key.profile.debug_assertions;
     // Unwind tables need a C compiler with -fexceptions and a C++ driver, never tcc: a
     // release driver build uses them, one-shot or from a persistent session such as a

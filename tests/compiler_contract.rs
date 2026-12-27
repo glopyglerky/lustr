@@ -4130,6 +4130,32 @@ fn main() {
         f.succeeds(&format!("{lane}-original-reader"), &mut command);
         f.succeeds(&format!("{lane}-original-run"), &mut Command::new(program));
     }
+    f.source("src/main.rs", r#"fn main() {
+    let a = native_narrow::signed_byte(-1i8);
+    let b = native_narrow::signed_word(32767i16);
+    let c = native_narrow::unsigned_word(65535u16);
+    let d = native_narrow::stack(255, 2, 3, 4, 5, 6, 7, 128);
+    println!("{a} {b} {c} {d}");
+}
+"#);
+    let mut oracle = f.command("cargo");
+    oracle.env("RUSTC", std::env::var_os("LUSTR_TEST_ORACLE").unwrap())
+        .env("CARGO_TARGET_DIR", f.root.join("oracle"));
+    let expected = f.succeeds("imported-sdk", oracle.args(["run", "--offline", "--quiet"]));
+    let mut native = f.native_cargo();
+    native.env_remove("CARGO_PROFILE_DEV_DEBUG").env("CARGO_TARGET_DIR", f.root.join("imported"));
+    let actual = f.succeeds("imported-native", native.args(["run", "--offline", "--quiet"]));
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(f.engine(), "lust");
+    let mut unsupported = f.native_cargo();
+    unsupported.env("CARGO_PROFILE_DEV_DEBUG", "0").env("CARGO_TARGET_DIR", f.root.join("imported"));
+    let denied = f.invoke("imported-no-debug", unsupported.args(["build", "--offline"]));
+    assert_eq!(denied.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("linked integer ABI"));
+    let mut repaired = f.native_cargo();
+    repaired.env_remove("CARGO_PROFILE_DEV_DEBUG").env("CARGO_TARGET_DIR", f.root.join("imported"));
+    let output = f.succeeds("imported-repair", repaired.args(["run", "--offline", "--quiet"]));
+    assert_eq!(output.stdout, expected.stdout);
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -4783,6 +4809,73 @@ fn cargo_local_reference_family_preserves_lifetimes_and_definition_order() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_pure_library_checks_guards_before_emitting_division() {
+    let f = Fixture::new("pure-library-guards");
+    f.source("Cargo.toml", "[package]\nname=\"caller\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n[dependencies]\nquotas={path=\"quotas\"}\n");
+    f.source("quotas/Cargo.toml", "[package]\nname=\"quotas\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let policy = r#"#![no_std]
+pub fn share(n: u16) -> u16 { if n == 0 { 0 } else { 12345 / n } }
+pub fn leftover(n: u16) -> u16 { if n != 0 { 12345 % n } else { 0 } }
+"#;
+    f.source("quotas/src/lib.rs", policy);
+    f.source("src/main.rs", "fn main(){ let _n = quotas::share(0) ^ quotas::leftover(7); }\n");
+    let proof_log = f.root.join("proofs");
+    let compile = |op: &str| {
+        let mut cmd = f.native_cargo();
+        cmd.args([op, "--offline", "--message-format=json"])
+            .env_remove("CARGO_PROFILE_DEV_DEBUG")
+            .env("LUST_DAEMON_SOCKET", f.root.join("guard.sock"))
+            .env("LUST_DAEMON_IDLE", "120")
+            .env("LUSTR_PROOF_PATH", &proof_log)
+            .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure");
+        cmd
+    };
+    f.succeeds("check", &mut compile("check"));
+    let built = f.succeeds("build", &mut compile("build"));
+    let program = f.root.join("target/debug/caller");
+    f.succeeds("run", &mut Command::new(&program));
+    let archive = cargo_library_archive(&built, "quotas");
+    let consumer = f.source("reader.rs", r#"fn main() {
+    for n in 0..=u16::MAX {
+        assert_eq!(quotas::share(n), 12345u16.checked_div(n).unwrap_or(0));
+        assert_eq!(quotas::leftover(n), 12345u16.checked_rem(n).unwrap_or(0));
+    }
+}
+"#);
+    let reader = f.root.join("reader");
+    let mut sdk = Command::new(std::env::var_os("LUSTR_TEST_ORACLE").unwrap());
+    sdk.env_remove("LD_LIBRARY_PATH").args(["--edition=2024", "-O", "--extern"])
+        .arg(format!("quotas={}", archive.display())).arg(consumer).arg("-o").arg(&reader);
+    if archive.with_extension("rmeta").is_file() {
+        sdk.arg("--extern").arg(format!("quotas={}", archive.with_extension("rmeta").display()));
+    }
+    f.succeeds("compile-reader", &mut sdk);
+    f.succeeds("all-inputs", &mut Command::new(reader));
+    let before = std::fs::read(&program).unwrap();
+    let proofs = std::fs::read_to_string(&proof_log).unwrap();
+    assert_eq!(proofs.lines().count(), 4);
+    for (label, invalid) in [
+        ("inverted", policy.replace("n == 0", "n != 0")),
+        ("unguarded", policy.replace("if n != 0 { 12345 % n } else { 0 }", "12345 % n")),
+    ] {
+        f.source("quotas/src/lib.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), &mut compile(op));
+            assert_eq!(out.status.code(), Some(101));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("verification failed")
+                || String::from_utf8_lossy(&out.stderr).contains("verification failed"));
+            assert_eq!(std::fs::read(&program).unwrap(), before);
+            assert_eq!(std::fs::read_to_string(&proof_log).unwrap(), proofs);
+        }
+    }
+    f.source("quotas/src/lib.rs", &policy.replace("12345", "54321"));
+    f.succeeds("repair", &mut compile("build"));
+    f.succeeds("run-repaired", &mut Command::new(program));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
 fn cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs() {
     let f = Fixture::new("cargo-purity");
@@ -4854,6 +4947,7 @@ fn cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs() {
     }
     for (label, invalid) in [
         ("inverted-assert", "fn bad(go:bool){if go {assert!(!go);}} fn main(){bad(false);}"),
+        ("joined-assert", "fn bad(go:bool,ready:bool){if go || ready {assert!(go);}} fn main(){bad(true,true);}"),
         ("wrong-assert", "fn bad(go:bool,ready:bool){if ready {assert!(go);}} fn main(){bad(true,true);}"),
         ("overwritten-assert", "fn bad(mut go:bool){if go {go=false;assert!(go);}} fn main(){bad(false);}"),
         ("assert-false", "fn main(){assert!(false);}"),

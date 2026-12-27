@@ -667,6 +667,18 @@ impl FnGen<'_, '_> {
             {
                 let _ = writeln!(ll.body, "  br label %bb{}", next.0);
             }
+            // The C adapter would add signext/zeroext to narrow Rust
+            // integer arguments and results. Never use it for these edges.
+            #[cfg(feature = "exclusive-native")]
+            Terminator::Call { target: CallTarget::NativeFn(def), .. }
+                if self.p.native_fn(*def).is_some_and(|(params, ret, _)| {
+                    params.iter().copied().chain([ret]).any(|ty| {
+                        matches!(self.p.tys.kind(ty), crate::ty::TyKind::Int(t) if matches!(t.bits(), 8 | 16))
+                    })
+                }) =>
+            {
+                ll.error = Some("cannot represent a narrow Rust import through the C adapter".into());
+            }
             Terminator::Call { target: CallTarget::Builtin(b), args, dest, next, .. } if native_on() && self.ll_native_builtin(ll, *b, args, dest) => {
                 let _ = writeln!(ll.body, "  br label %bb{}", next.0);
             }
@@ -1481,6 +1493,11 @@ impl FnGen<'_, '_> {
                     (Sub, true) => "fsub",
                     (Mul, true) => "fmul",
                     (Div, true) => "fdiv",
+                    // LLVM integer division by zero is undefined. Require
+                    // the checked nonzero witness for this exact program.
+                    (Div | Rem, false) if matches!(at, CTy::Int(i) if !i.signed()) && self.p.totality.get().is_some() => {
+                        if *op == Div { "udiv" } else { "urem" }
+                    }
                     (BitAnd, false) => "and",
                     (BitOr, false) => "or",
                     (BitXor, false) => "xor",
@@ -2025,7 +2042,7 @@ impl FnGen<'_, '_> {
         let Some((parameters, result, link)) = program.native_fn(def) else { return false; };
         let scalar = |ty| {
             match program.tys.kind(ty) {
-                crate::ty::TyKind::Int(kind) if crate::driver::library::completion::has_direct_integer_abi(kind) => {}
+                crate::ty::TyKind::Int(kind) if matches!(kind.bits(), 8 | 16 | 32 | 64) => {}
                 crate::ty::TyKind::Bool | crate::ty::TyKind::Char => {}
                 _ => return None,
             }

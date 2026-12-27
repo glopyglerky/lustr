@@ -442,6 +442,8 @@ pub struct Program {
     /// in a debug build. Off, they wrap and shift amounts are masked, as in a
     /// release build. Set by the driver after collection from the session's profile.
     pub overflow_checks: bool,
+    /// Issued only after checking all bodies and calls in this generation.
+    pub(crate) totality: std::sync::OnceLock<crate::driver::purity::Totality>,
     /// Debug assertions (`-C debug-assertions`, or the Cargo profile's `debug-assertions`):
     /// on, release C keeps the abort of an exhaustive match's otherwise edge
     /// (`cgen::assume_unreachable`). Set by the driver after collection from the session's profile.
@@ -3564,6 +3566,7 @@ fn collect_with_definitions_inner(
         record_reads: true,
         unwind: false,
         overflow_checks: true,
+        totality: std::sync::OnceLock::new(),
         debug_assertions: true,
         unwind_tables: false,
         regions: Default::default(),

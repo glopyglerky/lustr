@@ -721,6 +721,7 @@ fn expression(
         ast::Expr::Binary { op, lhs, rhs }
             if match op {
                 ast::BinOp::And | ast::BinOp::Or => actual == Resolution::None,
+                ast::BinOp::Div | ast::BinOp::Rem => p.totality.get().is_some() && actual == Resolution::PrimitiveOperands,
                 ast::BinOp::BitAnd | ast::BinOp::BitOr | ast::BinOp::BitXor => actual == Resolution::PrimitiveOperands,
                 _ => op.is_cmp() && actual == Resolution::PrimitiveOperands,
             } =>

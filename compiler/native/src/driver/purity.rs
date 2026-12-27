@@ -12,6 +12,10 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+// Only this module can construct the capability used by metadata and
+// instruction selection. It is neither serialized nor read from an audit log.
+pub(crate) struct Totality(());
+
 struct BodyProof {
     calls: BTreeSet<DiskDefId>,
     blocks: usize,
@@ -317,6 +321,7 @@ impl Checked {
             }
         }
         if !ranked(&graph) { return Err("recursive call graph requires a termination proof".into()); }
+        p.totality.set(Totality(())).map_err(|_| "stale totality proof in retained program")?;
         self.certificate = Some(Certificate { functions: count, blocks, checked });
         Ok(())
     }

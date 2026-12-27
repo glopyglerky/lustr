@@ -227,7 +227,7 @@ impl Owner {
                 return Err("Cargo executable artifacts require the selected unit".into());
             }
             Some(executable::ExecutableImports::open(dependencies, &key.search_paths, &installed,
-                req.cmd != driver::Cmd::Check, req.session.profile.panic_abort, &key.working_directory)?)
+                req.cmd != driver::Cmd::Check, req.session.profile.panic_abort, req.library_options.debug.native_rust(), &key.working_directory)?)
         } else { None };
         Ok(Self{installed,artifacts,identity:hash(req.session.describe().as_bytes()),imported,executable,binary_output:None})
     }
@@ -235,7 +235,7 @@ impl Owner {
     pub(crate) fn import_is_current(&self, req: &driver::Request) -> bool {
         if let Some(executable) = &self.executable {
             return req.session.library.as_ref().and_then(|key| key.executable_dependencies.as_ref())
-                .is_some_and(|inputs| executable.unchanged(inputs, req.cmd != driver::Cmd::Check));
+                .is_some_and(|inputs| executable.unchanged(inputs, req.cmd != driver::Cmd::Check, req.library_options.debug.native_rust()));
         }
         req.session.library.as_ref().is_some_and(|key| match &self.imported {
             Some(imported) => imported.unchanged(&key.external),
@@ -255,10 +255,10 @@ impl Owner {
         };
         let executable = key.executable_dependencies.as_ref()
             .map(|inputs| executable::ExecutableImports::open(inputs, &key.search_paths, &self.installed,
-                req.cmd != driver::Cmd::Check, req.session.profile.panic_abort, &key.working_directory))
+                req.cmd != driver::Cmd::Check, req.session.profile.panic_abort, req.library_options.debug.native_rust(), &key.working_directory))
             .transpose()?;
         if imported.as_ref().is_some_and(|value| !value.unchanged(&key.external))
-            || executable.as_ref().is_some_and(|value| !value.unchanged(key.executable_dependencies.as_ref().unwrap(), req.cmd != driver::Cmd::Check)) {
+            || executable.as_ref().is_some_and(|value| !value.unchanged(key.executable_dependencies.as_ref().unwrap(), req.cmd != driver::Cmd::Check, req.library_options.debug.native_rust())) {
             return Err("extern inputs changed during generation refresh".into());
         }
         self.imported = imported;
@@ -327,7 +327,7 @@ impl Owner {
             }
             self.installed.unchanged()?;
             if !check {
-                if self.imported.as_ref().is_some_and(|imported| !imported.has_direct_scalar_abi()) {
+                if self.imported.as_ref().is_some_and(|imported| !imported.has_direct_scalar_abi(req.library_options.debug.native_rust())) {
                     response.code = 4;
                     response.stderr = "error: unrepresented linked integer ABI in Cargo extern metadata\n".into();
                     report["phase"] = json!("native-completion");
@@ -635,7 +635,7 @@ impl Owner {
                 let proof = if req.library_options.verify_pure {
                     Some(session.caches.purity.certificate.take().ok_or("verification has no current proof")?)
                 } else { None };
-                if !key.executable_dependencies.as_ref().is_some_and(|inputs| executable.unchanged(inputs, !check)) {
+                if !key.executable_dependencies.as_ref().is_some_and(|inputs| executable.unchanged(inputs, !check, req.library_options.debug.native_rust())) {
                     return Err("Cargo executable dependency changed during checking or linking".into());
                 }
                 // rustc emits a zero-byte metadata output for an executable.

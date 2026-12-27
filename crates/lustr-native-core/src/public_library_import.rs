@@ -216,9 +216,10 @@ impl Import {
             })
     }
 
-    pub(super) fn has_direct_scalar_abi(&self) -> bool {
+    pub(super) fn has_direct_scalar_abi(&self, rust_debug: bool) -> bool {
         let direct = |scalar| match scalar {
-            ScalarType::Integer(kind) => driver::library::completion::has_direct_integer_abi(kind),
+            ScalarType::Integer(kind) => driver::library::completion::has_direct_integer_abi(kind)
+                || (rust_debug && matches!(kind.bits(), 8 | 16)),
             ScalarType::Bool | ScalarType::Char => true,
         };
         self.facts.functions.iter().all(|function| {

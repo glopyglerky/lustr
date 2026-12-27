@@ -25,7 +25,9 @@ impl LibraryImports {
         self.crates.len() == inputs.len() && self.crates.iter().zip(inputs).all(|(item,input)|
             item.facts.alias == input.alias && item.unchanged(&input.artifact))
     }
-    pub(super) fn has_direct_scalar_abi(&self) -> bool { self.crates.iter().all(Import::has_direct_scalar_abi) }
+    pub(super) fn has_direct_scalar_abi(&self, rust_debug: bool) -> bool {
+        self.crates.iter().all(|item| item.has_direct_scalar_abi(rust_debug))
+    }
 }
 impl Definitions for LibraryImports {
     fn cargo_crate_name(&self) -> Option<&str> { (self.crates.len() == 1).then(|| self.crates[0].facts.crate_name.as_str()) }

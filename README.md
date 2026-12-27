@@ -17,9 +17,9 @@ polls it still reaches the driver boundary and fails in this mode.
 
 **Native compile-time verification is available for scalar Cargo programs.**
 The [pure contract](docs/compiler-set/native-verification.md) checks function
-effects, guarded unsigned division, termination and the exact provider bytes
-used across crates. It refuses unsupported operations. General Rust and
-full program correctness remain open.
+effects, guarded unsigned division and remainder, assertions, termination
+and the exact provider bytes used across crates. It refuses unsupported
+operations. General Rust and full program correctness remain open.
 
 ## Numbers
 

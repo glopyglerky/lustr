@@ -25,6 +25,17 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+P1/P2/P3 now preserve relative module-local standard macro imports in
+core-prelude tests and describe boxed sized pointees in native debug
+information. The metadata path can check primitive operations with 128-bit
+integer signatures. It still rejects linking those signatures. P4/P5 use
+both halves of a stable scalar input split to exclude assertion failures
+and require current body proofs for unsigned division in scalar library
+metadata and LLVM. Full-debug native calls can import 8-bit and 16-bit
+integers. Profile changes revalidate these imports. The publication decision
+module now participates in the build identity. Continue the outstanding
+async, multi-file metadata and performance work below.
+
 The [December 27 verification record](native-verification.md) supersedes
 the scalar metadata and verification status below. P1/P2 now carry boolean
 and character signatures, wrapping branches, crate docs and root unsafe-code

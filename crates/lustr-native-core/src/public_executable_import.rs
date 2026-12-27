@@ -29,6 +29,7 @@ pub(super) struct ExecutableImports {
     direct: usize,
     searched: Vec<(PathBuf, Option<Stamp>)>,
     objects: Vec<Arc<[u8]>>,
+    rust_debug: bool,
     macros: Option<Arc<HostMacros>>,
 }
 
@@ -50,7 +51,7 @@ impl ExecutableImports {
 
     pub(super) fn open(
         inputs: &[ExecutableExtern], search_paths: &[PathBuf], installed: &Installed,
-        linking: bool, panic_abort: bool, cwd: &Path,
+        linking: bool, panic_abort: bool, rust_debug: bool, cwd: &Path,
     ) -> Result<Self, ImportFailure> {
         let sdk = &installed.sdk;
         let standard = installed.standard.as_deref();
@@ -93,7 +94,7 @@ impl ExecutableImports {
             let definitions = &entry.definitions;
             let input = &entry.input;
             entry.archive = if let Some(path) = input.archive.as_ref().filter(|_| linking) {
-                if !definitions.has_direct_scalar_abi() {
+                if !definitions.has_direct_scalar_abi(rust_debug) {
                     return Err("unrepresented linked integer ABI in Cargo extern metadata".into());
                 }
                 if definitions.requires_abort && !panic_abort {
@@ -131,12 +132,13 @@ impl ExecutableImports {
         if !required.is_subset(&defined) {
             return Err("the supplied Cargo archives do not close the imported object references".into());
         }
-        let resolved = Self { crates, direct, searched, objects, macros };
-        if !resolved.unchanged(inputs, linking) { return Err("Cargo dependencies changed while loading their metadata graph".into()); }
+        let resolved = Self { crates, direct, searched, objects, rust_debug, macros };
+        if !resolved.unchanged(inputs, linking, rust_debug) { return Err("Cargo dependencies changed while loading their metadata graph".into()); }
         Ok(resolved)
     }
 
-    pub(super) fn unchanged(&self, inputs: &[ExecutableExtern], linking: bool) -> bool {
+    pub(super) fn unchanged(&self, inputs: &[ExecutableExtern], linking: bool, rust_debug: bool) -> bool {
+        if linking && self.rust_debug != rust_debug { return false; }
         let mut libraries = inputs.iter().filter(|input| !input.is_host_macro());
         let mut macros = inputs.iter().filter(|input| input.is_host_macro());
         self.direct_crates().iter().all(|item| libraries.next() == Some(&item.input))

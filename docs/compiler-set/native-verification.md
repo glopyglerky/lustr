@@ -111,6 +111,33 @@ These records are audit output. The compiler never reads them to authorize
 an import. Keep logs separate from inputs and outputs. They are unsigned.
 Root source hashes do not describe an entire repository or all macro inputs.
 
+## Verified arithmetic across crates
+
+A verified library can export guarded unsigned division and remainder.
+
+```rust
+#![no_std]
+
+pub fn share(n: u16) -> u16 {
+    if n == 0 { 0 } else { 12345 / n }
+}
+```
+
+The compiler discards the previous program's witness on preparation. Only
+a successful check of all current bodies, effects and local calls can
+produce a new witness. Metadata completion and LLVM instruction selection
+consult it before accepting these divisions. For an unsigned division
+by zero, emitting an unguarded LLVM `udiv` would introduce undefined
+behavior. A caller does not get to assume that the provider checked its
+inputs. The caller must have the matching provider in the same worker.
+
+For linked imports using 8-bit or 16-bit integers, use the default Linux
+x86-64 Cargo development profile with full debug information. This path
+can emit the Rust LLVM call signature directly. C extension attributes
+differ on these types. A request that requires the C adapter cannot
+reuse approval from the LLVM path. Metadata-only checking also handles
+128-bit integer signatures. Linked 128-bit calls remain unsupported.
+
 ## Installed controls
 
 The [development package and workspace report](evidence/native-verification-20261227/workspace-e8e3adfd.json)
