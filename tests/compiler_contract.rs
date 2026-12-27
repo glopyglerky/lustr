@@ -6793,3 +6793,33 @@ fn main() {
     f.source("src/main.rs", consumer);
     publish("repair", model, b"42 9\n");
 }
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_library_inventory_separates_templates_from_generated_instances() {
+    let f = Fixture::new("library-inventory");
+    f.source("Cargo.toml", "[package]\nname=\"inventory\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    f.source("src/lib.rs", r#"#![no_std]
+pub struct Item { pub value: u64 }
+pub enum Choice { Left, Right }
+pub const fn limited(value: u64) -> u64 { value }
+pub fn private_spelling<T>(value: T) -> T { value }
+pub fn use_generic(value: u64) -> u64 { private_spelling(value) }
+"#);
+    for op in ["check", "build"] {
+        let out = f.invoke(op, f.native_cargo().args([op, "--lib", "--offline"]));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{err}");
+        let message = err.lines().find(|line| line.contains("UnintegratedInventory"))
+            .unwrap_or_else(|| panic!("{err}"));
+        for part in [
+            "provider: Functions { plain: 2, templates: 1, stubs: 0,",
+            "shipped: Functions { plain: 0, templates: 0, stubs: 0, instances: 0, closures: 0, unclassified: 0 }",
+            "provider_structs: 1, provider_enums: 1, provider_impls: 0, provider_traits: 0, provider_const_fns: 1",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert!(!message.contains("private_spelling"), "{message}");
+        assert!(!f.root.join("target/debug/libinventory.rlib").exists());
+    }
+}

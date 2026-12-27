@@ -406,24 +406,10 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
     // source declaration. A missing record *for* a supported declaration
     // remains an internal error.
     if p.fns.len() != fn_count || (0..fn_count).any(|i| !source_function(p, def::LocalDefId(i as u32))) {
-        // Classify the checked inventory only on refusal. These counts do
-        // not select a compiler and contain no source text or private names.
-        use check::generics::FnClass;
-        let (mut templates, mut instances, mut stubs, mut closures, mut other) = (0, 0, 0, 0, 0);
-        for i in 0..p.fns.len() {
-            match p.gx.fn_class.get(i) {
-                Some(FnClass::Template) => templates += 1,
-                Some(FnClass::Instance) => instances += 1,
-                Some(FnClass::Stub) => stubs += 1,
-                Some(FnClass::Closure | FnClass::TemplateClosure) => closures += 1,
-                _ if !source_function(p, def::LocalDefId(i as u32)) => other += 1,
-                _ => {}
-            }
-        }
         return Err(completion::Error::UnintegratedInventory {
             reason: "library declarations require non-scalar or generated metadata",
             files: map.file_count(), scanned: fn_count, collected: p.fns.len(),
-            templates, instances, stubs, closures, other,
+            inventory: completion::Inventory::collect(p),
         });
     }
     let mut bodies=Vec::with_capacity(p.fns.len());

@@ -19,13 +19,67 @@ pub(crate) enum Error {
         files: usize,
         scanned: usize,
         collected: usize,
-        templates: usize,
-        instances: usize,
-        stubs: usize,
-        closures: usize,
-        other: usize,
+        inventory: Box<Inventory>,
     },
     Failed(&'static str),
+}
+
+/// Count each function once, by the origin of its declaration. Instances
+/// and closures inherit the defining span, even if requested by another crate.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Functions {
+    plain: usize,
+    templates: usize,
+    stubs: usize,
+    instances: usize,
+    closures: usize,
+    unclassified: usize,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Inventory {
+    provider: Functions,
+    shipped: Functions,
+    provider_structs: usize,
+    provider_enums: usize,
+    provider_impls: usize,
+    provider_traits: usize,
+    provider_const_fns: usize,
+}
+
+impl Inventory {
+    /// Run only on refusal. Using the same span ownership as the checker
+    /// keeps user modules distinct from both spliced and adapter sources.
+    pub(super) fn collect(p: &check::collect::Program) -> Box<Self> {
+        use check::generics::FnClass;
+        let mut counts = Box::<Self>::default();
+        for (i, function) in p.fns.iter().enumerate() {
+            let shipped = p.fn_shipped_crate(def::LocalDefId(i as u32)).is_some();
+            let bucket = if shipped { &mut counts.shipped } else { &mut counts.provider };
+            match p.gx.fn_class.get(i) {
+                Some(FnClass::Plain) => bucket.plain += 1,
+                Some(FnClass::Template) => bucket.templates += 1,
+                Some(FnClass::Stub) => bucket.stubs += 1,
+                Some(FnClass::Instance) => { bucket.instances += 1; continue; }
+                Some(FnClass::Closure | FnClass::TemplateClosure) => { bucket.closures += 1; continue; }
+                None => { bucket.unclassified += 1; continue; }
+            }
+            if !shipped && function.is_const {
+                counts.provider_const_fns += 1;
+            }
+        }
+        for item in &p.ast.items {
+            if p.shipped_crate_at(item.span).is_some() { continue; }
+            match &item.kind {
+                ast::ItemKind::Struct(_) => counts.provider_structs += 1,
+                ast::ItemKind::Enum(_) => counts.provider_enums += 1,
+                ast::ItemKind::Impl(_) => counts.provider_impls += 1,
+                ast::ItemKind::Trait(_) => counts.provider_traits += 1,
+                _ => {}
+            }
+        }
+        counts
+    }
 }
 
 pub(crate) struct NamedDefinition {
