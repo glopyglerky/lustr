@@ -25,6 +25,20 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+The [December 27 verification record](native-verification.md) supersedes
+the scalar metadata and verification status below. P1/P2 now carry boolean
+and character signatures, wrapping branches, crate docs and root unsafe-code
+lint policy. P3 covers the additional native debug locations. P4/P5 check
+the typed scalar effect graph and exact import identities and validate
+termination and unsigned guard witnesses before publication. P9 has a
+driver-free paired timing run at `89b53c52` with separate Cargo and direct
+records. The following revision `e8e3adfd` also excludes disabled inline
+modules from standard-library discovery. Requalify performance on the final
+package. Keep full async polling, general declaration metadata, procedural
+macro effects, loops, memory and resource invariants, translation correctness
+and aggregate performance open. An installed test, finite ABI check or
+transition theorem discharges only its named obligation.
+
 The [December 26 implementation record](retained-cargo-20261226.md) updates the
 historical baseline below. The integration branch starts at `3a8d2c63`.
 The current compiler candidate is `030596a0`. The local reference family and

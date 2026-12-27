@@ -15,53 +15,62 @@ and their required dependencies, with pinned provenance and licenses.
 compilations run independently. An async program that awaits a future and
 polls it still reaches the driver boundary and fails in this mode.
 
+**Native compile-time verification is available for scalar Cargo programs.**
+The [pure contract](docs/compiler-set/native-verification.md) checks function
+effects, guarded unsigned division, termination and the exact provider bytes
+used across crates. It refuses unsupported operations. General Rust and
+full program correctness remain open.
+
 ## Numbers
 
 ### Warm edits compared with Lust and native Rust
 
-On a generated Rust 2024 program with 512 called functions, Lustr took **6.41 ms
-to check** a one-literal edit and **14.12 ms to build** it at the median.
-The table shows direct compiler time in milliseconds as **median / p95**.
-Speedup is the reference compiler's total elapsed time divided by Lustr's
-total for the same requests. Above 1× means Lustr was faster.
+On a 512-function Rust 2024 workload, the optimized, driver-free Lustr
+package checked a one-literal edit in **11.59 ms** and built it in
+**17.80 ms** at the median. These are direct compiler measurements.
+Each time cell shows **median / p95** in milliseconds. Speedup uses the
+reference compiler's total elapsed time divided by Lustr's total across
+the same requests. Above 1× means Lustr was faster.
 
 | Warm request | Lustr ms | Lust ms | Native `rustc` ms | vs Lust | vs `rustc` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Check after edit | 6.41 / 11.35 | 7.14 / 14.39 | 48.22 / 67.02 | 1.15× | 6.97× |
-| Build after edit | 14.12 / 33.40 | 14.46 / 32.04 | 145.01 / 228.15 | 1.02× | 9.04× |
-| Check unchanged | 5.63 / 11.61 | 6.64 / 13.85 | 39.80 / 59.25 | 1.14× | 6.21× |
-| Build unchanged | 10.24 / 27.00 | 11.46 / 30.44 | 120.50 / 181.01 | 1.17× | 9.90× |
+| Check after edit | 11.59 / 45.41 | 17.83 / 51.09 | 86.71 / 169.86 | 1.52× | 5.84× |
+| Build after edit | 17.80 / 41.25 | 20.66 / 78.93 | 201.32 / 372.59 | 1.41× | 10.16× |
+| Check unchanged | 11.26 / 38.85 | 12.83 / 39.36 | 77.32 / 190.79 | 1.21× | 6.31× |
+| Build unchanged | 12.30 / 46.43 | 16.18 / 50.49 | 157.22 / 309.84 | 1.19× | 10.58× |
 
-For edits, the paired 95% intervals against Lust were 1.05–1.24× for check
-and 0.93–1.12× for build. **Build speed was too close to call against Lust.**
-Against `rustc` the intervals were 6.51–7.41× and 8.34–9.79× respectively.
+On edits, the paired 95% bootstrap intervals versus Lust were
+1.17–2.01× for checks and 1.13–1.74× for builds. Versus native
+Rust they were 5.14–6.77× and 8.90–11.47×. The host was shared and
+heavily loaded. The [earlier run](docs/compiler-set/retained-cargo-20261226.md#matched-measurements)
+included a statistical tie with Lust on builds.
 
-Measured 26 December 2026 on a shared Linux x86-64 Intel Core Ultra 5 235T
-with [Lustr `030596a0`](https://github.com/glopyglerky/lustr/commit/030596a080fef57f95c084b048ff81a142b43cc5),
+Each row used 144 requests per compiler on Linux x86-64 with
+[Lustr `89b53c52`](https://github.com/glopyglerky/lustr/commit/89b53c52a41014813bb8e679d8ea9fcd9f3a3de4),
 [Lust `240e08d9`](https://github.com/t3dotgg/lust-lang/tree/240e08d91d4aed0299639f6f11fd522912b248f9)
-and incremental `rustc 1.102.0-nightly` (`5b7b37aef`). Each row has 144
-requests per compiler. Each compiler had its own warm cache. All six execution
-orders ran 24 times. The [benchmark](docs/compiler-set/evidence/retained-cargo-20261226/direct.py)
-blocked Lustr's Rust driver, enabled overflow checks, debug assertions and
-unwinding, and verified each executable's output outside the timer.
+and incremental `rustc 1.102.0-nightly` (`5b7b37aef`). The
+[benchmark](docs/compiler-set/evidence/retained-cargo-20261226/direct.py) rotated all six orders 24 times, used separate
+warm caches, enabled overflow checks, debug assertions and unwinding,
+and checked executable output outside the timer.
 
 ### Warm Cargo edits
 
-Cargo's default development profile includes debug information and artifact
-work. Here are median command times for 24 edits per tool on the same
-generated workload. Lust has no equivalent measurement in this run.
+The default development profile includes debugging information and Cargo
+artifact work. The table gives medians for 24 edits per compiler. Lust has
+no corresponding Cargo result in this run.
 
 | Command | Lustr | Cargo with native `rustc` | vs `rustc` by total time |
 | --- | ---: | ---: | ---: |
-| `cargo check` | 22.45 ms | 79.36 ms | 3.08× |
-| `cargo build` | 145.14 ms | 179.06 ms | 1.21× |
+| `cargo check` | 43.43 ms | 167.16 ms | 3.26× |
+| `cargo build` | 250.96 ms | 362.55 ms | 1.41× |
 
-These results cover one integer workload. A separate multi-file Cargo
-application still built more slowly with Lustr. Cold builds, dependencies,
-full-language performance and overall speedup remain open.
-See the [results and raw data](docs/compiler-set/retained-cargo-20261226.md),
-[package and statistics](docs/compiler-set/evidence/retained-cargo-20261226/optimized-030596a0.json)
-and [qualification criteria](docs/compiler-set/exclusive-coverage-contract.md).
+These measurements cover one integer workload with verification disabled.
+The [multi-file trial](docs/compiler-set/native-verification.md#performance)
+still built more slowly than native Rust. The results do not establish
+overall speed or full Rust support. See the [package and statistics](docs/compiler-set/evidence/retained-cargo-20261226/optimized-89b53c52.json),
+[raw direct requests](docs/compiler-set/evidence/retained-cargo-20261226/direct-89b53c52.jsonl.gz),
+[raw Cargo requests](docs/compiler-set/evidence/retained-cargo-20261226/commands-89b53c52.jsonl.gz) and
+[qualification criteria](docs/compiler-set/exclusive-coverage-contract.md).
 
 ## Current status
 
@@ -73,7 +82,8 @@ Each qualification record applies to its recorded source, package and workload.
 
 | Capability | Implemented and exercised scope |
 | --- | --- |
-| Public scalar Cargo path | Genuine metadata, libraries, checks, represented dependencies and executable artifacts through the retained native owner. |
+| Public scalar Cargo path | Native metadata, libraries and programs with integer, boolean and character signatures, branches and selected wrapping arithmetic. |
+| Compile-time verification | Optional scalar purity and termination checks with worker-held dependency proofs. [Scope and limitations](docs/compiler-set/native-verification.md). |
 | Linux x86-64 native unwind | Native executable and library tests cover frame walking, panic propagation, destructor cleanup and catching in represented configurations. |
 | Imported associated types | Cargo provider and consumer tests exercise lifetime-generic associated types through native checking and linking. |
 | Default Cargo profiles | Represented programs have native check, build, run and test paths. Native Rust debug information covers the types and locations exercised by the debugger tests. |
@@ -113,6 +123,23 @@ export CARGO_TARGET_DIR="$PWD/target/lustr-native" LUSTR_DENY_RUST_DRIVER=1
 "$bin/cargo" build
 "$bin/cargo" test --lib
 ```
+
+#### Verify a scalar Cargo workspace
+
+For a trusted workspace with a lockfile, use the
+[blueFe runner](https://github.com/glopyglerky/blueFe/blob/main/docs/bluefe/verified-workspaces.md)
+to require a fresh proof for every ordinary workspace target and check the
+artifact graph. It uses the driver-free installation above.
+
+```sh
+python3 "$BLUEFE/tools/bluefe-lustr-verification.py" \
+  --toolchain "$work/native/toolchain" --manifest-path "$PWD/Cargo.toml" \
+  --output "$work/verified-workspace"
+```
+
+For a single Cargo invocation set `CARGO_ENCODED_RUSTFLAGS=--lustr-verify=pure`.
+Use a clean target directory on the first request and after a worker restart.
+See the [examples and formal results](docs/compiler-set/native-verification.md).
 
 #### Build with the compatibility components
 

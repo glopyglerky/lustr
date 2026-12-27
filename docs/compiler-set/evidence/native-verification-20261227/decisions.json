@@ -1,0 +1,22 @@
+{
+  "checker_manifest_sha256": "e12b461e48b1757eeeb16ee9af987e1c61d038539ba964a7402be02a2b0cf7ce",
+  "equal_ranks_rejected": true,
+  "false_success_rejected": true,
+  "filesystem_verified": false,
+  "full_compiler_verified": false,
+  "nonzero_source_sha256": "2e37c3434b424b43cfafccdfee2aa0d560bd797c2dc974219871bd0decf50e11",
+  "open_cut_rejected": true,
+  "proof_sha256": "b0eab06ddd962196c31e2dc546a18105481e85e04e8c5acb69427c6b28550bff",
+  "rank_source_sha256": "319f18bbb8d017152b807cf13339cfcbbedf3e4d1aede75f894fef5d8211635e",
+  "schema": "lustr-publication-proof-v1",
+  "source_sha256": "00476460e402d556ea806d1c16719dcfe26eb363b61dfdad333383419e9de026",
+  "toolchain": "1.100.1",
+  "verified": [
+    "first",
+    "advance",
+    "validates",
+    "path_bound",
+    "separates",
+    "no_zero_path"
+  ]
+}

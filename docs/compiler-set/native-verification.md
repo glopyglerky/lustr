@@ -1,0 +1,196 @@
+# Native verification
+
+The first opt-in contract is `--lustr-verify=pure`. On Linux x86-64 the
+retained compiler checks the typed, borrow-checked bodies before it emits a
+Cargo unit. It admits a finite set of scalar operations, requires a
+termination argument and rejects effects it cannot justify. The public
+compiler refuses to retry a verification request through the Rust driver.
+Use a package built with `--native-only` to remove that driver entirely.
+
+## Run it
+
+Use a trusted Cargo project with a lockfile. Set `bin` to the native-only
+package's binary directory. Start with a new target directory so that every
+provider is proved in this worker. Keep that directory for later edits.
+
+```sh
+export PATH="$bin:$PATH" RUSTC="$bin/rustc" LUSTR_DENY_RUST_DRIVER=1
+export CARGO_TARGET_DIR="$(mktemp -d)"
+export LUSTR_PROOF_PATH="$CARGO_TARGET_DIR/proofs.jsonl"
+export CARGO_ENCODED_RUSTFLAGS=--lustr-verify=pure
+"$bin/cargo" check --workspace --frozen
+"$bin/cargo" build --workspace --frozen
+```
+
+For project-wide evidence, use the [blueFe workspace runner](https://github.com/glopyglerky/blueFe/blob/main/docs/bluefe/verified-workspaces.md).
+It checks that every selected target produced evidence in both phases,
+checks the source and output hashes, and joins each dependency to an earlier
+proved artifact. No Rust SDK comparison is needed to use the command.
+
+An accepted example uses a guard to rule out division by zero.
+
+```rust
+fn ratio(x: u32) -> u32 {
+    if x == 0 { 0 } else { 84 / x }
+}
+
+fn main() {
+    let _value = ratio(4);
+}
+```
+
+Removing the guard or reversing the comparison fails at compile time,
+even though this particular caller passes four. Validation covers all inputs
+of each function. This contract does not say that four was the intended
+input or that the quotient meets a product requirement.
+
+## What the compiler checks
+
+* **Types and effects.** The [effect pass](../../compiler/native/src/driver/purity.rs)
+  reads native IR after normal semantic checking. It accepts local primitive
+  values, comparisons, bitwise operations, selected wrapping integer methods,
+  branches, returns and verified calls. Printing, explicit panic, unknown
+  operations, unsupported ownership and drop obligations stop certification.
+  Unwind cleanup can be skipped only for an operation whose totality is
+  discharged. Every normally reachable successor must be represented.
+* **Arithmetic.** Unsigned division and remainder require a nonzero constant
+  or an immutable-in-the-IR parameter proved nonzero at every use. Under the
+  zero hypothesis, a direct equality or inequality against zero fixes the
+  branch. Every other branch remains possible. A proposed set of reachable
+  blocks has to contain the entry, be closed under the resulting edges and
+  exclude each division site. Writes to the parameter invalidate this
+  argument. Signed division needs an additional overflow argument and is
+  refused. The current guard inference is intentionally incomplete.
+* **Termination.** The compiler constructs a ranking and then checks strict
+  descent on each edge of the normal control-flow graph and local call
+  graph. Recursion and reachable loops need stronger witnesses. A decreasing
+  function of a loop counter, for example, is outside the current language.
+* **Imports and edits.** A successful provider authorizes its exact metadata
+  and, for linking, the corresponding archive in that compiler process.
+  An embedded metadata input binds to the full archive. An ordinary
+  compilation cannot issue this authority. Failed requests cannot publish a
+  verified result. The session separates verified work from ordinary work
+  and reuses body facts only through the checked generation and source
+  slots. The final call graph is checked again. A missing proof after
+  eviction or worker restart requires a fresh target and a rebuild.
+* **Publication.** A private non-cloneable prepared batch owns the directory
+  handle. The compiler checks staging paths, syncs complete files and
+  consumes the batch once. Sidecars precede the primary output. A failure
+  reports whether any files changed. A failed directory sync reports unknown
+  durability. A multi-file replacement can be partial. The protocol assumes
+  ownership of the output directories and ordinary filesystem semantics.
+
+The optional JSON lines record the root source hash, actual dependency inputs,
+artifact hashes, covered function and block counts, and fresh body work.
+Cargo may dispatch no compiler on a no-op. The log then receives no new proof.
+These records are audit output. The compiler never reads them to authorize
+an import. Keep logs separate from inputs and outputs. They are unsigned.
+Root source hashes do not describe an entire repository or all macro inputs.
+
+## Installed controls
+
+The [development package and workspace report](evidence/native-verification-20261227/workspace-e8e3adfd.json)
+records a three-crate build at `e8e3adfd`. A library accepted a boolean
+and a character, a second library passed the decision on, and an executable
+used that result to guard a call to a quota function. Both check and build
+produced a chain of three records. Inverting the divisor guard failed the
+proof. Changing the boolean to a byte failed type checking. Neither edit
+produced a workspace report.
+
+The [48 Cargo records](evidence/native-verification-20261227/cargo-e8e3adfd.jsonl.gz)
+cover the paired SDK and Lustr runs in blueFe. Each lane ran 12 checks and
+12 builds. The SDK is an independent comparator. Only the native lane has
+a verification contract. The raw JSON lines omit process IDs. The workspace
+report carries their uncompressed SHA-256 digest. Cargo no-ops did no
+compiler work. Provider type changes invalidated consumers. Rejected edits
+preserved the previous binary and repairs were compiled and executed.
+
+## Machine-checked arguments
+
+The [proof harness](../../tools/verification/publication/check.py) inserts
+specifications and loop invariants into the production decision functions
+without translating their executable bodies. Run it with the pinned Verus
+Linux x86-64 distribution `0.2026.12.20.7c69201` and Rust `1.100.1`.
+The [workflow](../../.github/workflows/compiler-set.yml) checks the downloaded
+archive and the harness checks the installed component digests.
+
+```sh
+python3 tools/verification/publication/check.py --verus-root "$VERUS_ROOT"
+rustc --edition 2024 --test crates/lustr-native-core/src/unit_publication.rs -o "$WORK/publication"
+"$WORK/publication"
+python3 -B tools/verification/abi/verify.py --kit "$PACKAGE/toolchain"
+```
+
+The [decision record](evidence/native-verification-20261227/decisions.json)
+covers the publication transitions, the rank validator and a path-length
+bound, plus the zero-reachability validator and a theorem excluding any
+zero path to a guarded site. Removing the closure check, allowing equal
+ranks, or returning success after a failed sync each broke the proof.
+Filesystem controls inject every rename and sync failure for batches with
+zero through two sidecars. Verus and Z3 run during qualification. Ordinary
+compiler requests execute the verified Rust decision code directly.
+
+The [separate ABI check](../../tools/verification/abi/README.md) rebuilt
+the LLVM emitted by the actual compiler, matched the native objects and
+compared four functions with independent specifications across all boolean
+and Unicode scalar inputs. The [optimized package record](evidence/native-verification-20261227/abi-89b53c52.json)
+contains 2,224,128 input pairs per function. Changing one argument produced a
+counterexample. This exhaustive result is specific to those four functions.
+
+The proofs assume faithful graph extraction, checked IR semantics and the
+meaning of the selected comparisons. They do not prove the parser, resolver,
+type and borrow checkers, macro system, imported code identity machinery,
+optimizer, linker, filesystem, runtime, solver or hardware. They do not
+certify arbitrary Rust programs, deployed systems or external services.
+
+## Design references
+
+[Rattle's verification architecture](https://github.com/anthropics/rattle/blob/main/rattle/README.md)
+motivated separating program obligations from assurance about lowering.
+[Blood](https://github.com/anomalyco/blood) provides another example of
+reasoning over finite states and dependency-local work. Here the reusable
+unit is the checked body and the cross-crate evidence binds to actual bytes.
+[Alchemy's typed outputs](https://alchemy.run/infrastructure-as-code/outputs/)
+illustrate why a dependency must be preserved as a value flows between
+components. [Jev](https://docs.typesafe.ai/introduction) illustrates the
+distinction between choosing an action and authorizing it. Here a proposed
+witness has to pass the compiler's deterministic checks. No model or
+external proof service runs on the compilation path.
+
+## Performance
+
+All speed ratios use total reference time divided by total candidate time
+over matched requests. Compare within one run. Load varied substantially
+on the shared Linux x86-64 builder. Warm edits do not establish cold build
+speed, coverage or aggregate project speed.
+
+To measure verification separately, run the paired diagnostic in a
+new output location. It alternates ordinary and verified Cargo requests
+with independent warm workers, includes proof recording, and requires a
+single rechecked body on each edit. The test program is silent. It checks
+the compiler route, proof inventory, source, binary identity and exit status.
+
+```sh
+python3 -B tools/verification/bench.py --package "$PACKAGE/toolchain" \
+  --output "$WORK/verification.jsonl" --helpers 128 --rounds 24
+```
+
+The [driver-free build at 89b53c52](evidence/retained-cargo-20261226/optimized-89b53c52.json)
+predates the purity contract. The [direct run](evidence/retained-cargo-20261226/direct-89b53c52.jsonl.gz)
+rotated the three compiler orders across 144 edits and 144 unchanged requests
+per operation. Intervals resample 24 blocks of six orders, 20,000 times.
+The [Cargo run](evidence/retained-cargo-20261226/commands-89b53c52.jsonl.gz)
+includes 24 edits per operation, initial, unchanged, invalid and repaired
+inputs. Use the [reproduction commands](retained-cargo-20261226.md#reproduction)
+and [direct benchmark](evidence/retained-cargo-20261226/direct.py). The independent
+library pairing at that revision failed because a disabled module caused
+99 excess shipped functions to enter the metadata inventory. The subsequent
+resolver change uses the actual cfg decisions on original module ranges.
+
+In a separate private multi-file Cargo trial, 24 paired edits per operation
+at `89b53c52` gave median checks of 54.40 ms for Lustr and 90.47 ms for the SDK.
+Build medians were 242.11 ms and 213.52 ms respectively. Ratios by total
+time were 1.61× for checks and 0.94× for builds. Overlapping eligible linker
+startup improved total build time by a factor of 1.08× against the same
+binary with overlap disabled. The trial kept source, outputs and traces
+private. Its result cannot be independently replayed from this repository.
