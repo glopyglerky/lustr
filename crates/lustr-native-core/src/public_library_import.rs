@@ -9,7 +9,7 @@ use crate::{
     diag::{Diag, Span},
     driver,
     driver::graph::Namespace,
-    driver::imports::{CargoDefinitions, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType},
+    driver::imports::{CargoDefinitions, FieldType, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType},
     intern::{Interner, Sym},
     protocol::ExternMetadata,
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
@@ -171,11 +171,23 @@ impl Import {
             name: dep.name.into(), svh: dep.svh, suffix: dep.filename_suffix.into(),
         }).collect();
         let code_free = projection.as_ref().is_some_and(|item| item.code_free)
-            || !leaf.records.is_empty() && leaf.functions.is_empty();
+            || !leaf.records.is_empty() && leaf.functions.is_empty()
+                && leaf.records.iter().all(|record| record.methods.is_empty());
         let records = leaf.records.iter().map(|record| RecordDefinition {
             name: record.name.into(),
             hash: def::DefPathHash(record.path_hash),
-            fields: record.fields.iter().map(|&(name, ty)| (name.into(), native_scalar_type(ty))).collect(),
+            methods: record.methods.iter().map(|method| ScalarFunction {
+                name: method.name.into(),
+                hash: def::DefPathHash(method.path_hash),
+                parameters: method.parameters.iter().copied().map(native_scalar_type).collect(),
+                result: native_scalar_type(method.result),
+                symbol: leaf.method_symbol(record.name, method.name),
+            }).collect(),
+            parameters: record.parameters.iter().map(|name| (*name).into()).collect(),
+            fields: record.fields.iter().map(|&(name, ty)| (name.into(), match ty {
+                lustr_metadata_encoder::FieldType::Scalar(kind) => FieldType::Scalar(native_scalar_type(kind)),
+                lustr_metadata_encoder::FieldType::Parameter(slot) => FieldType::Parameter(slot),
+            })).collect(),
         }).collect();
         let projection = projection.map(|item| {
             let definition = |(name, hash): (&str, u64)| (name.into(), def::DefPathHash(hash));
@@ -223,20 +235,26 @@ impl Import {
             })
     }
 
+    fn callables(&self) -> impl Iterator<Item = (Option<def::DefPathHash>, &ScalarFunction)> {
+        self.facts.functions.iter().map(|f| (None, f)).chain(
+            self.facts.records.iter().flat_map(|r| r.methods.iter().map(move |f| (Some(r.hash), f)))
+        )
+    }
+
     pub(super) fn has_direct_scalar_abi(&self, rust_debug: bool) -> bool {
         let direct = |scalar| match scalar {
             ScalarType::Integer(kind) => driver::library::completion::has_direct_integer_abi(kind)
                 || (rust_debug && matches!(kind.bits(), 8 | 16)),
             ScalarType::Bool | ScalarType::Char => true,
         };
-        self.facts.functions.iter().all(|function| {
+        self.callables().all(|(_, function)| {
             direct(function.result)
                 && function.parameters.iter().copied().all(direct)
         })
     }
 
     pub(super) fn exported_symbols(&self) -> impl Iterator<Item = &str> {
-        self.facts.functions.iter().map(|function| function.symbol.as_str())
+        self.callables().map(|(_, function)| function.symbol.as_str())
     }
 
     fn flat_definition(&self, interner: &Interner, hash: def::DefPathHash) -> Sym {
@@ -280,18 +298,37 @@ impl Import {
         program.adts.push(collect::AdtDef::new(
             info.flat, false, vec![variant], Default::default(), Span::default(), Default::default(), false,
         ));
-        program.gx.adt_info.push((def, 0));
-        program.gx.adt_generics.push(Default::default());
-        program.gx.adt_envs.push(Vec::new());
+        let mut generics = ty::Generics::default();
+        for (slot, name) in record.parameters.iter().enumerate() {
+            generics.params.push(ty::ParamDef {
+                name: program.interner.intern(name), kind: ty::ParamKind::Type, span: Span::default(),
+            });
+            let param = program.tys.intern(ty::TyKind::Param(ty::ParamId(slot as u32)));
+            let args = program.tys.intern_args(&[ty::GenericArg::Ty(param)]);
+            generics.predicates.push(ty::Predicate::Trait(ty::Binder::plain(ty::TraitRef {
+                def: program.gx.lang.sized, args, bindings: ty::EMPTY_BINDINGS,
+            })));
+        }
+        if !generics.params.is_empty() {
+            program.gx.has_generics = true;
+            program.gx.user_generics = true;
+        }
+        let env = crate::check::generics::elaborate_env(&mut program.tys, &program.gx.index, &generics.predicates);
+        program.gx.adt_info.push((def, generics.params.len()));
+        program.gx.adt_generics.push(generics.clone());
+        program.gx.adt_envs.push(env);
         program.gx.adt_scopes.push(Default::default());
         program.gx.adt_instance_of.push(None);
         let mut data = ty::defs::DefData::skeleton(
             ty::defs::DefKind::Struct, None, info.flat, ty::defs::Vis::Pub, Span::default(),
         );
         data.module = info.module;
+        data.generics = generics;
         program.defs.insert_adt(def, id, data);
         program.tys.register_adt(def, id);
-        program.tys.intern(ty::TyKind::Adt(def, ty::EMPTY_ARGS));
+        if record.parameters.is_empty() {
+            program.tys.intern(ty::TyKind::Adt(def, ty::EMPTY_ARGS));
+        }
         Ok(())
     }
 
@@ -364,14 +401,19 @@ impl driver::imports::Definitions for Import {
             || program.imported_crates.insert(self.facts.index, self.facts.stable).is_some() {
             return Err(vec![Self::failure("extern crate identity is already occupied")]);
         }
-        for function in &self.facts.functions {
+        for (owner, function) in self.callables() {
             let id = def::DefId { krate: self.facts.index, hash: function.hash };
-            let info = program
-                .resolved
-                .as_ref()
-                .and_then(|tables| tables.def_info.get(&id))
+            let owner = owner.map(|hash| def::DefId { krate: self.facts.index, hash });
+            let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&owner.unwrap_or(id)))
                 .ok_or_else(|| vec![Self::failure("extern signature has no original binding")])?;
-            let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::ForeignFn, None, info.flat, ty::defs::Vis::Pub, Span::default());
+            let name = if let Some(owner) = owner {
+                let name = program.interner.intern(&function.name);
+                if program.imported_methods.insert((owner, name), id).is_some() || program.defs.get(id).is_some() {
+                    return Err(vec![Self::failure("duplicate extern method identity")]);
+                }
+                name
+            } else { info.flat };
+            let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::ForeignFn, owner, name, ty::defs::Vis::Pub, Span::default());
             data.module = info.module;
             let params: Vec<_> = function.parameters.iter().map(|&kind| program.tys.intern(kind.kind())).collect();
             let ret = program.tys.intern(function.result.kind());
@@ -413,8 +455,14 @@ impl driver::imports::Definitions for Import {
         if program.imported_crates.get(&self.facts.index) != Some(&self.facts.stable) {
             return Err("checked extern crate identity changed".into());
         }
-        for function in &self.facts.functions {
+        for (owner, function) in self.callables() {
             let id = def::DefId { krate: self.facts.index, hash: function.hash };
+            if let Some(hash) = owner {
+                let owner = def::DefId { krate: self.facts.index, hash };
+                if program.imported_methods.get(&(owner, program.interner.intern(&function.name))) != Some(&id) {
+                    return Err("extern method receiver changed".into());
+                }
+            }
             let (params, ret, linkage) = program.native_fn(id).ok_or("checked extern signature is absent")?;
             if params.len() != function.parameters.len()
                 || params.iter().zip(&function.parameters).any(|(&id, &kind)| program.tys.kind(id) != kind.kind())
@@ -434,6 +482,9 @@ impl driver::imports::Definitions for Import {
             if program.tys.local_adt_of(def) != Some(id) || program.def_of_adt(id) != def
                 || adt.name != self.flat_definition(&program.interner, record.hash) || adt.is_enum || adt.non_exhaustive
                 || adt.repr != ty::layout::Repr::default() || variant.shape != collect::VariantShape::Named
+                || program.gx.adt_info[id.0 as usize] != (def, record.parameters.len())
+                || program.gx.adt_generics[id.0 as usize].params.iter().map(|p| program.interner.get(p.name))
+                    .ne(record.parameters.iter().map(String::as_str))
                 || variant.fields.len() != record.fields.len()
                 || variant.fields.iter().zip(&record.fields).any(|(field, (name, ty))| {
                     program.interner.get(field.name) != name || program.tys.kind(field.ty) != ty.kind()

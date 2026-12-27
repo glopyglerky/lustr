@@ -86,6 +86,16 @@ pub(super) fn pass_of(p: &Program, t: &CTy) -> Pass {
 }
 
 fn scalar_library_pass(p: &Program, ty: &CTy, scalar_library: bool) -> Pass {
+    // Completion admits only a by-value, one-field scalar record here.
+    // Keep the nominal type for projections and DWARF. Rust passes the
+    // sole field using its scalar ABI, including i1 for a boolean.
+    if scalar_library && let CTy::Adt(id) = ty
+        && let [variant] = p.adt(*id).variants.as_slice()
+        && let [field] = variant.fields.as_slice()
+        && matches!(p.tys.kind(field.ty), TyKind::Int(_) | TyKind::Bool | TyKind::Char)
+    {
+        return scalar_library_pass(p, &cty(&p.tys, field.ty), true);
+    }
     match pass_of(p, ty) {
         // Rust bool is i1 zeroext at the ABI boundary and i8 in memory.
         // rustc_target::callconv::FnAbi::adjust_for_rust_abi leaves narrow

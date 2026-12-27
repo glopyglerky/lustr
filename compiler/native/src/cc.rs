@@ -719,9 +719,10 @@ fn compile_pair(
     // the unit header instead of two. That file links as builtin bitcode too; the IR lists
     // the body's fns (the wrappers and trampolines other units call) in `llvm.used`, which
     // keeps them external.
-    let cargo_debug = spec.rust_debug && spec.test_runtime.is_none() && spec.cargo_codegen.is_none()
-        && pgo.is_none() && rt_inl.is_none() && !nopre;
-    let direct_ir = cargo_debug && c.is_empty() && hc.is_empty();
+    // The test runtime is a link input. Test wrappers and registration functions
+    // are part of the merged helper key, but only non-test groups can omit C.
+    let cargo_debug = spec.rust_debug && spec.cargo_codegen.is_none() && pgo.is_none() && rt_inl.is_none() && !nopre;
+    let direct_ir = cargo_debug && spec.test_runtime.is_none() && c.is_empty() && hc.is_empty();
     let merged = c.split_once(crate::cgen::ll::BODY_MARK).map(|(_, body)| body.to_string());
     let (ll, hc) = match &merged {
         Some(body) => {
@@ -1613,6 +1614,44 @@ mod tests {
         assert_ne!(key, super::helper_bitcode_key(&spec, &[], &src.with_extension("hc.c"), &format!("\n{helper}")));
         assert_ne!(key, super::helper_bitcode_key(&spec, &flags, &root.join("u4.hc.c"), &format!("\n{helper}")));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    #[test]
+    fn cargo_debug_test_reuses_helpers_across_ir_edits() {
+        use super::UnitIn;
+        use std::fs;
+        let Ok(mut spec) = super::spec_for_native_cargo(crate::protocol::host_triple(), true, false, None) else { return };
+        let root = std::env::temp_dir().join(format!("lust-test-helpers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let cache = crate::driver::cache::Cache::at(&root.join("cache"));
+        let (work, bin) = (root.join("work"), root.join("run"));
+        // Supply a link-only caller for the test wrapper without needing an installed toolchain.
+        let (src, runtime) = (root.join("runtime.c"), root.join("runtime.o"));
+        fs::write(&src, "int test_entry(void);\nint main(void) { return test_entry(); }\n").unwrap();
+        assert!(super::cc_command("clang").arg("-c").arg(&src).arg("-o").arg(&runtime).status().unwrap().success());
+        spec.test_runtime = Some(runtime);
+        let build = |value, helper, wrapper, store| {
+            let c = format!("{}int test_entry(void) {{ return body() + {wrapper}; }}\n", crate::cgen::ll::BODY_MARK);
+            let hc = format!("{}\nint body(void);\nint h(void) {{ return {helper}; }}\n", crate::cgen::unit_header());
+            let ll = format!(
+                "declare i32 @h()\ndefine i32 @body() uwtable {{\nentry:\n  %r = call i32 @h()\n  %v = add i32 %r, {value}\n  ret i32 %v\n}}\n"
+            );
+            let units = [UnitIn::text("u5", c), UnitIn::text("u5.ll", ll), UnitIn::text("u5.hc", hc)];
+            super::build(&units, &spec, &bin, false, store, &work).unwrap();
+            std::process::Command::new(&bin).status().unwrap().code().unwrap()
+        };
+        assert_eq!(build(1, 3, 5, Some(&cache)), 9);
+        let helper_source = work.join("u5.hc.c");
+        fs::remove_file(&helper_source).unwrap();
+        assert_eq!(build(2, 3, 5, Some(&cache)), 10);
+        assert!(!helper_source.exists(), "an IR-only edit recompiled the test helpers");
+        let warm = fs::read(work.join("u5.o")).unwrap();
+        assert_eq!(build(2, 3, 5, None), 10);
+        assert_eq!(fs::read(work.join("u5.o")).unwrap(), warm);
+        assert_eq!(build(2, 7, 5, Some(&cache)), 14);
+        assert_eq!(build(2, 7, 9, Some(&cache)), 18);
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// A unit passed without text links the object its fingerprint's text made in the last

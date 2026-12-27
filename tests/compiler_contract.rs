@@ -5277,6 +5277,30 @@ fn main() {
     compile("repair", "check", consumer, None);
     f.source("src/lib.rs", &format!("#![no_std]\n{records}"));
     compile("types-only", "build", &consumer.replace("    assert_eq!(records::scale(x), -40);", ""), None);
+    let methods = "#![no_std]\npub struct Flag { pub ready: bool }\nimpl Flag { pub fn test(self) -> bool { self.ready } pub fn inverted(self) -> bool { !self.ready } }\n";
+    let reader = "use records::Flag; fn main() { assert!(Flag { ready: true }.test()); assert!(Flag::inverted(Flag { ready: false })); }";
+    f.source("src/lib.rs", methods);
+    compile("method-check", "check", reader, None);
+    compile("method-link", "build", reader, None);
+    compile("method-move", "check", "fn main() { let x = records::Flag { ready: true }; x.test(); x.test(); }", Some("E0382"));
+    compile("method-root", "check", "fn main() { records::test(records::Flag { ready: true }); }", Some("E0425"));
+    let generics = "pub struct Pair<A, B> { pub a: A, pub b: B }\npub struct Holder<T> { pub inner: T }\n";
+    let reader = r#"use records::{Holder, Pair};
+fn pass<T>(v: T) -> Holder<T> { Holder { inner: v } }
+fn main() {
+    let pair: Pair<String, u32> = Pair { a: String::from("abc"), b: 42 };
+    let Pair { a, b } = pass(pair).inner;
+    assert_eq!(a, "abc");
+    assert_eq!(b, 42);
+    assert_eq!(std::mem::size_of::<Holder<[u64; 2]>>(), 16);
+}"#;
+    f.source("src/lib.rs", generics);
+    compile("generic-check", "check", reader, None);
+    compile("generic-link", "build", reader, None);
+    compile("sized", "check", "fn main() { let _: Option<&records::Holder<str>> = None; }", Some("E0277"));
+    f.source("src/lib.rs", &format!("#![no_std]\n{generics}"));
+    compile("generic-core", "build", reader, None);
+    compile("generic-swap", "check", &reader.replace("Pair<String, u32>", "Pair<u32, String>"), Some("E0308"));
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -5738,4 +5762,309 @@ fn combined() { assert_eq!(left::value() + right::value(), 42); }
             words.next().is_some_and(|s| s.ends_with(name)) && words.next() == Some(number)
         }), "{name} line {number} missing from {lines}");
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_pure_countdown_steps_require_current_lower_bounds() {
+    let f = Fixture::new("pure-countdown-steps");
+    f.source("Cargo.toml", "[package]\nname=\"strides\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    let record = f.root.join("proofs.jsonl");
+    let binary = f.root.join("target/debug/strides");
+    let run = |label: &str, op: &str, valid: bool| {
+        let out = f.invoke(&format!("{label}-{op}"), f.native_cargo()
+            .env("LUST_DAEMON_IDLE", "120")
+            .env("LUSTR_PROOF_PATH", &record)
+            .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+            .args([op, "--offline"]));
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(if valid { 0 } else { 101 }), "{label}-{op}: {errors}");
+        if !valid {
+            assert!(errors.contains("verification failed") && errors.contains("termination proof"),
+                    "{label}-{op}: {errors}");
+        }
+    };
+    let valid = r#"fn chunks(mut n: u8, step: u8) -> u8 {
+    while n >= 7 {
+        let _other = n.wrapping_sub(step);
+        n -= 7;
+    }
+    n ^ step
+}
+fn split(mut x: u16, mut y: u32) {
+    while 6 < x { x = x - 7; }
+    while 12 <= y { y = y.wrapping_sub(9); }
+}
+fn exact(mut z: u8) {
+    while z == 255 { z -= 255; }
+}
+fn main() {
+    let _small = chunks(6, 7);
+    let _equal = chunks(7, 7);
+    let _large = chunks(255, 7);
+    split(0, 0);
+    split(7, 12);
+    split(255, 128);
+    exact(255);
+}
+"#;
+    f.source("src/main.rs", valid);
+    for op in ["check", "build"] {
+        run("valid", op, true);
+    }
+    f.succeeds("run", &mut Command::new(&binary));
+    let original = std::fs::read(&binary).unwrap();
+    let proofs = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(proofs.lines().count(), 2);
+    // Same-width body edits must invalidate both the bound and the step.
+    // Every call passes 7 for step, but the function must work for all inputs.
+    for (label, invalid) in [
+        ("weak", valid.replace("n >= 7", "n >= 6")),
+        ("overshoot", valid.replace("n -= 7", "n -= 8")),
+        ("zero", valid.replace("n -= 7", "n -= 0")),
+        ("dynamic", valid.replace("n -= 7", "n -= step")),
+        ("wrong-edge", valid.replace("n >= 7", "n <= 7")),
+        ("strictness", valid.replace("6 < x", "6 <= x")),
+        ("wrong-order", valid.replace("12 <= y", "12 >= y")),
+        ("wrapping", valid.replace("wrapping_sub(9)", "wrapping_sub(13)")),
+        ("nonzero", valid.replace("n >= 7", "n != 0")),
+        ("not-exact", valid.replace("z == 255", "z != 255")),
+        ("stale", valid.replace("n >= 7", "{ let ready = n >= 7; n = 0; ready }")),
+        ("reset", valid.replace("n -= 7", "n -= 7; n = 7")),
+        ("bypass", valid.replace("n -= 7", "if n == 7 { continue; } n -= 7")),
+        ("extra", valid.replace("n -= 7", "let _v = n - 8; n -= 7")),
+    ] {
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            run(label, op, false);
+            assert_eq!(std::fs::read(&binary).unwrap(), original);
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), proofs);
+        }
+    }
+    let repaired = valid.replace("n >= 7", "n > 7").replace("n -= 7", "n -= 8");
+    f.source("src/main.rs", &repaired);
+    for op in ["check", "build"] {
+        run("repair", op, true);
+    }
+    f.succeeds("run-repaired", &mut Command::new(binary));
+    let rows = std::fs::read_to_string(record).unwrap().lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["root_source_sha256"], rows[1]["root_source_sha256"]);
+    assert_eq!(rows[2]["root_source_sha256"], rows[3]["root_source_sha256"]);
+    assert_ne!(rows[0]["root_source_sha256"], rows[2]["root_source_sha256"]);
+    let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
+    assert!(!trace.is_empty() && !trace.contains("rust-complement") && !trace.contains("pinned-rust"));
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_async_resumes_sequential_children_and_drops_live_locals() {
+    let f = Fixture::new("async-sequential");
+    f.source("Cargo.toml", "[package]\nname=\"frames\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    let binary = f.root.join("target/debug/frames");
+    let run = |label: &str, source: &str, expected: Option<&str>| {
+        f.source("src/main.rs", source);
+        let prior = std::fs::read(&binary).ok();
+        for operation in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{operation}"), f.native_cargo()
+                .env("LUST_DAEMON_IDLE", "120")
+                .args([operation, "--offline"]));
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(if expected.is_some() { 0 } else { 101 }), "{label}-{operation}: {errors}");
+            if expected.is_none() {
+                assert!(errors.contains("error") && !errors.contains("panicked at"), "{errors}");
+                assert_eq!(prior, std::fs::read(&binary).ok());
+            }
+        }
+        if let Some(output) = expected {
+            let exec = f.succeeds(&format!("{label}-run"), &mut Command::new(&binary));
+            assert_eq!(String::from_utf8(exec.stdout).unwrap(), output);
+        }
+    };
+    let source = r#"use std::{future::{poll_fn, Future}, task::{Context, Poll, Waker}};
+struct Guard { n: u32 }
+impl Drop for Guard {
+    fn drop(&mut self) { println!("drop {}", self.n); }
+}
+fn step(n: u32) -> impl Future<Output = u32> {
+    let mut waiting = true;
+    poll_fn(move |cx| {
+        if waiting {
+            waiting = false;
+            println!("wait {n}");
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            println!("resume {n}");
+            Poll::Ready(n + 1)
+        }
+    })
+}
+async fn collect(n: u32) -> u32 {
+    println!("start");
+    let a: u32 = step(n).await;
+    let guard = Guard { n: a };
+    let _unused = Guard { n: a + 1 };
+    let b: u32 = step(a).await;
+    println!("finish");
+    guard.n + b + 1
+}
+fn main() {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut f = Box::pin(collect(19));
+    println!("created");
+    assert!(f.as_mut().poll(&mut cx).is_pending());
+    assert!(f.as_mut().poll(&mut cx).is_pending());
+    let Poll::Ready(v) = f.as_mut().poll(&mut cx) else { panic!() };
+    println!("{v}");
+    let mut p = Box::pin(collect(6));
+    assert!(p.as_mut().poll(&mut cx).is_pending());
+    assert!(p.as_mut().poll(&mut cx).is_pending());
+    println!("cancel");
+    drop(p);
+    println!("end");
+}
+"#;
+    let expected = concat!(
+        "created\nstart\nwait 19\nresume 19\nwait 20\nresume 20\nfinish\ndrop 21\ndrop 20\n42\n",
+        "start\nwait 6\nresume 6\nwait 7\ncancel\ndrop 8\ndrop 7\nend\n",
+    );
+    run("resumed", source, Some(expected));
+    run("wrong-second-output", &source.replace("let b: u32", "let b: bool"), None);
+    run("second-not-future", &source.replace("step(a).await", "42u32.await"), None);
+    run("use-after-move", &source.replace("guard.n + b", "drop(guard); guard.n + b"), None);
+    let repaired = source.replace("guard.n + b + 1", "guard.n + b + 2");
+    run("repaired", &repaired, Some(&expected.replace("42", "43")));
+    let transfer = r#"use std::{future::{pending,Future}, task::{Context,Waker}};
+struct Guard { n: u32 }
+impl Drop for Guard { fn drop(&mut self) { println!("drop {}", self.n); } }
+async fn produce(n: u32) -> Guard { println!("produce {n}"); Guard { n } }
+async fn stall(g: Guard) -> u32 {
+    pending::<()>().await;
+    g.n
+}
+async fn run(n: u32) -> u32 {
+    let first = produce(n).await;
+    let second = produce(n + 1).await;
+    let third = stall(second).await;
+    first.n + third
+}
+fn main() {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut f = Box::pin(run(6));
+    assert!(f.as_mut().poll(&mut cx).is_pending());
+    assert!(f.as_mut().poll(&mut cx).is_pending());
+    println!("cancel");
+    drop(f);
+}
+"#;
+    run("move-into-child", transfer, Some("produce 6\nproduce 7\ncancel\ndrop 7\ndrop 6\n"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_inherent_methods_keep_owner_and_move_receiver() {
+    let f = Fixture::new("method-imports");
+    f.source("Cargo.toml", "[package]\nname=\"reader\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[dependencies]\nmodel={package=\"values\",path=\"values\"}\n");
+    f.source("values/Cargo.toml", "[package]\nname=\"values\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let provider = r#"#![no_std]
+pub struct Other { pub value: u32 }
+pub struct Meter { pub value: u32 }
+impl Meter {
+    pub fn add(self, x: u32) -> u32 { self.value.wrapping_add(x) }
+    pub fn low(self) -> bool { self.value < 10 }
+}
+"#;
+    let consumer = r#"use model::{Meter, Other};
+fn main() {
+    let x = Meter { value: 39 };
+    let y = Other { value: 3 };
+    let answer = x.add(y.value);
+    let low = Meter { value: answer }.low();
+    println!("{answer} {low}");
+}
+"#;
+    f.source("values/src/lib.rs", provider);
+    f.source("src/main.rs", consumer);
+    let native = || {
+        let mut c = f.native_cargo();
+        c.env_remove("CARGO_PROFILE_DEV_DEBUG").env("LUST_DAEMON_IDLE", "120");
+        c
+    };
+    f.succeeds("check", native().args(["check", "--offline"]));
+    let run = ["run", "--offline", "--quiet"];
+    assert_eq!(f.succeeds("run", native().args(run)).stdout, b"42 false\n");
+    let bin = f.root.join("target/debug/reader");
+    let before = std::fs::read(&bin).unwrap();
+    for (label, invalid) in [
+        ("other", consumer.replace("x.add(y.value)", "y.add(x.value)")),
+        ("move", consumer.replace("let low = Meter { value: answer }.low()", "let low = x.low()")),
+        ("argument", consumer.replace("x.add(y.value)", "x.add(true)")),
+        ("arity", consumer.replace("x.add(y.value)", "x.add()")),
+        ("private-root", consumer.replace("x.add(y.value)", "model::add(x, y.value)")),
+    ] {
+        f.source("src/main.rs", &invalid);
+        let result = f.invoke(label, native().args(["build", "--offline"]));
+        let errors = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(101), "{label}: {errors}");
+        assert!(!errors.contains("panicked at") && !errors.contains("integration is incomplete"), "{errors}");
+        assert_eq!(std::fs::read(&bin).unwrap(), before);
+    }
+    f.source("src/main.rs", consumer);
+    f.source("values/src/lib.rs", &provider.replace("wrapping_add", "wrapping_sub"));
+    assert_eq!(f.succeeds("relink", native().args(run)).stdout, b"36 false\n");
+    f.source("values/src/lib.rs", &provider.replace("fn add", "fn sum"));
+    let failed = f.invoke("rename", native().args(["build", "--offline"]));
+    assert_eq!(failed.status.code(), Some(101));
+    f.source("src/main.rs", &consumer.replace("x.add", "x.sum"));
+    assert_eq!(f.succeeds("repaired", native().args(run)).stdout, b"42 false\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_generic_records_substitute_across_crates_and_edits() {
+    let f = Fixture::new("generic-records");
+    f.source("Cargo.toml", "[package]\nname=\"view\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[dependencies]\nproducts={path=\"products\"}\n");
+    f.source("products/Cargo.toml", "[package]\nname=\"products\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let provider = "pub struct Pair<A, B> { pub left: A, pub ok: bool, pub right: B }\npub struct Holder<T> { pub inner: T }\n";
+    let main = r#"use products::{Pair, Holder};
+fn main() {
+    let x: Pair<u32, bool> = Pair { left: 21, ok: true, right: false };
+    let y = Holder { inner: x };
+    println!("{} {}", y.inner.left + 21, y.inner.right);
+}
+"#;
+    let native = || {
+        let mut c = f.native_cargo();
+        c.env_remove("CARGO_PROFILE_DEV_DEBUG").env("LUST_DAEMON_IDLE", "120");
+        c
+    };
+    f.source("products/src/lib.rs", provider);
+    f.source("src/main.rs", main);
+    let run = ["run", "--offline", "--quiet"];
+    f.succeeds("check", native().args(["check", "--offline"]));
+    assert_eq!(f.succeeds("prime", native().args(run)).stdout, b"42 false\n");
+    let bin = f.root.join("target/debug/view");
+    let before = std::fs::read(&bin).unwrap();
+    for (label, src, app) in [
+        ("field", provider.to_string(), main.replace("right: false", "right: 12")),
+        ("moved", provider.to_string(), main.replace("y.inner.left", "x.left")),
+        ("swap", provider.replace("left: A", "left: B").replace("right: B", "right: A"), main.to_string()),
+    ] {
+        f.source("products/src/lib.rs", &src);
+        f.source("src/main.rs", &app);
+        for op in ["check", "build"] {
+            let failed = f.invoke(&format!("{label}-{op}"), native().args([op, "--offline"]));
+            let errors = String::from_utf8_lossy(&failed.stderr);
+            assert_eq!(failed.status.code(), Some(101), "{label}: {errors}");
+            assert!(!errors.contains("panicked at") && !errors.contains("integration is incomplete"), "{errors}");
+            assert_eq!(std::fs::read(&bin).unwrap(), before);
+        }
+    }
+    f.source("src/main.rs", &main.replace("Pair<u32, bool>", "Pair<bool, u32>"));
+    assert_eq!(f.succeeds("repair", native().args(run)).stdout, b"42 false\n");
 }

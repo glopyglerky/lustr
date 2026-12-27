@@ -74,7 +74,13 @@ fn child_path_hash(parent: u64, data: DefPathData<'_>) -> u64 {
 /// The parent is the real crate identity; the namespace is ValueNs; there are
 /// no erased generic arguments, shims or invented export_name attributes.
 pub(crate) fn function_symbol(name: &str, crate_name: &str, stable_id: u64) -> String {
-    let mut out = String::from("_RNvC");
+    value_symbol(name, crate_name, stable_id, None)
+}
+
+/// Inherent methods include the impl's namespace and the receiver type.
+/// The crate starts at byte 3 after "_R", encoded as the v0 backref B2_.
+pub(crate) fn value_symbol(name: &str, crate_name: &str, stable_id: u64, owner: Option<&str>) -> String {
+    let mut out = String::from(if owner.is_some() { "_RNvMC" } else { "_RNvC" });
     // v0::push_disambiguator_fixed_len. Its fixed width is part of this pin.
     if let Some(x) = stable_id.checked_sub(1) {
         out.push('s');
@@ -82,6 +88,10 @@ pub(crate) fn function_symbol(name: &str, crate_name: &str, stable_id: u64) -> S
         out.push('_');
     }
     push_ident(crate_name, &mut out);
+    if let Some(owner) = owner {
+        out.push_str("NtB2_");
+        push_ident(owner, &mut out);
+    }
     // ValueNs disambiguator zero emits no bytes.
     push_ident(name, &mut out);
     out

@@ -217,6 +217,7 @@ fn definition_name(snapshot:&Snapshot,id:def::DiskDefId)->Value {
 }
 fn mapped_functions(functions:&[Function])->Vec<metadata::Function> {
     functions.iter().map(|f|metadata::Function {definition:native_id(f.definition()),name:f.name().into(),
+        receiver:f.receiver.as_ref().map(|(owner, item)| (owner.clone(), span(*item))),
         name_span:span(f.name_span()),span:span(f.span()),public:f.visibility()==crate::driver::library::completion::Visibility::Public,
         docs:f.docs().iter().map(|doc|metadata::DocComment{span:span(doc.span),text:doc.text.clone(),block:doc.block}).collect(),
         inline_never:f.inline_never(),
@@ -234,9 +235,14 @@ fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
     let Some(Types::Records(records)) = types else { return Vec::new(); };
     records.iter().map(|record| metadata::Record {
         definition: definition(&record.definition),
+        parameters: record.parameters.iter().map(definition).collect(),
         fields: record.fields.iter().map(|(field, ty)| metadata::RecordField {
             definition: definition(field),
-            ty: metadata::ScalarType::from_rust_name(ty.name()).expect("completed field type"),
+            ty: match ty {
+                crate::driver::imports::FieldType::Scalar(kind) => metadata::FieldType::Scalar(
+                    metadata::ScalarType::from_rust_name(kind.name()).expect("completed field type")),
+                crate::driver::imports::FieldType::Parameter(slot) => metadata::FieldType::Parameter(*slot),
+            },
         }).collect(),
     }).collect()
 }

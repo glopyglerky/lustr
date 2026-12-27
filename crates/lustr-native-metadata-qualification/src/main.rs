@@ -193,6 +193,7 @@ fn compile(source: &Path, root: &Path, receipt: &Path, sysroot: &Path, report: &
         .functions()
         .iter()
         .map(|function| metadata::Function {
+            receiver: None,
             definition: native_id(function.definition()),
             name: function.name().to_owned(),
             name_span: span(function.name_span()),

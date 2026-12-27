@@ -16681,6 +16681,21 @@ impl<'p> Ctx<'p> {
     ) -> Ty {
         let p = self.p;
         let k = &*p.known;
+        if !p.imported_methods.is_empty()
+            && let TyKind::Adt(owner, _) = self.tys.kind(self.resolve(rt))
+            && let Some(&def) = p.imported_methods.get(&(owner, name))
+            && let Some(([_receiver, params @ ..], ret, _)) = p.native_fn(def)
+        {
+            let _ = p.sig_of(&mut self.out.reads, owner);
+            let _ = p.sig_of(&mut self.out.reads, def);
+            if !turbofish.is_empty() {
+                self.err("L0105", name_span, "this method has no generic arguments", "Remove the generic arguments.");
+            }
+            self.set_res(e, Res::NativeFn(def));
+            self.check_args(params, args, name_span);
+            self.check_native_const_call(Res::NativeFn(def), name_span);
+            return ret;
+        }
         // `Box` is a builtin deref step for method calls, as in
         // Rust. Its own `clone` is found before the step (it is
         // the one Box method this wave resolves at step zero),

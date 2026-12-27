@@ -36,7 +36,24 @@ pub struct CargoDefinitions {
 pub struct RecordDefinition {
     pub name: String,
     pub hash: def::DefPathHash,
-    pub fields: Vec<(String, ScalarType)>,
+    pub parameters: Vec<String>,
+    pub fields: Vec<(String, FieldType)>,
+    pub methods: Vec<ScalarFunction>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FieldType {
+    Scalar(ScalarType),
+    Parameter(u32),
+}
+
+impl FieldType {
+    pub fn kind(self) -> ty::TyKind {
+        match self {
+            Self::Scalar(scalar) => scalar.kind(),
+            Self::Parameter(slot) => ty::TyKind::Param(ty::ParamId(slot)),
+        }
+    }
 }
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a

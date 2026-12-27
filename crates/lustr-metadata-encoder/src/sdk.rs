@@ -83,6 +83,21 @@ impl Sdk {
         self
     }
 
+    /// Reuse the authenticated core lang items when both prelude
+    /// inventories bind the identical artifact. Crate numbers stay local.
+    pub fn with_shared_core(mut self, other: &Self) -> Result<Self, String> {
+        let core = self.dependencies.iter().find(|d| d.name == "core");
+        if self.cfg_version != other.cfg_version || core.is_none() || core != other.dependencies.iter().find(|d| d.name == "core") {
+            return Err("metadata contexts refer to different core libraries".into());
+        }
+        self.core_size_traits = other.core_size_traits;
+        Ok(self)
+    }
+
+    pub(crate) fn core_ordinal(&self) -> Option<usize> {
+        self.dependencies.iter().position(|dep| dep.name == "core").map(|index| index + 1)
+    }
+
     /// A separate construction-qualified std prelude and runtime dependency
     /// inventory. The host must authenticate the receipt before supplying it.
     pub fn from_standard_facts(cfg_version: String, dependencies: Vec<SdkDependency>, receipt_hash: [u8; 32]) -> Result<Self, String> {

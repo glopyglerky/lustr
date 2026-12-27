@@ -2594,7 +2594,10 @@ fn gen_fn_policy(p: &Program, body: &Body, map: &SourceMap, base_line: u32, slot
     // wrapper's signature (the return value, the parameters) needs definitions. The C
     // prototypes of its native callees still name its other locals' types.
     let c_side = llfn.as_ref().is_none_or(|f| f.c_side);
+    // A direct Rust export with no helpers also has no C wrapper. Its
+    // nominal receiver is materialized solely by the LLVM entry block.
     for (i, t) in g.local_cty.iter().enumerate() {
+        if scalar_library && !c_side { break; }
         if release {
             // Release C: a local needs defined only what it holds by value; what it
             // points at (through `&`, `Box`, `Rc`, `Vec`, ...) it only names. A deref

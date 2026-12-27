@@ -4868,6 +4868,18 @@ impl<'p> Lower<'p> {
     }
 
     fn method_into(&mut self, e: ExprId, recv: ExprId, args: &[ExprId], dest: Option<&Place>, span: Span) {
+        if let Res::NativeFn(def) = self.ck.res(e) {
+            // Move the entire nominal receiver before evaluating arguments.
+            // Only the private temporary is projected to its scalar ABI.
+            let value = self.operand(recv);
+            let held = self.temp(self.ty(recv));
+            self.assign(Place::local(held), Rvalue::Use(value), self.span(recv));
+            let mut ops = vec![Operand::Copy(Place::local(held).project(Proj::Field(0)))];
+            ops.extend(self.call_arg_operands(args, span));
+            let d = self.call_dest(dest, self.ty(e));
+            self.call_into(CallTarget::NativeFn(def), ops, d, span);
+            return;
+        }
         // A method call reports caller locations (track_caller builtins
         // such as unwrap and pow) at the method name, as rustc does, not
         // at the receiver. A qualified-path call (`Type::name(..)`) is a

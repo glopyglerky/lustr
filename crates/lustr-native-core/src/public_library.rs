@@ -134,7 +134,7 @@ impl Installed {
                 return Err("standard metadata SDK changed while loading".into());
             }
             paths.push(standard_receipt);
-            Some(Arc::new(sdk))
+            Some(sdk)
         } else {
             None
         };
@@ -152,6 +152,7 @@ impl Installed {
         }
         let inputs=paths.into_iter().map(|p|Ok((p.clone(),stamp(&p)?))).collect::<Result<Vec<_>,String>>()?;
         let sdk=Arc::new(lustr_metadata_sdk::open_bound(&inputs[0].0,&root,protocol::library_contract::SDK_RECEIPT)?);
+        let standard = standard.map(|context| context.with_shared_core(&sdk).map(Arc::new)).transpose()?;
         let mut tools=Vec::new();
         let mut archive_inputs = Vec::new();
         for field in ["tools","allowed_sdk_libraries"] {

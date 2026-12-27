@@ -9,7 +9,7 @@
 use crate::{ast, check::{self, generics::ProjectionReferent}, def, diag, ty};
 use std::collections::{BTreeMap, BTreeSet};
 use ty::TyIntern;
-use crate::driver::imports::ScalarType;
+use crate::driver::imports::{FieldType, ScalarType};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -40,7 +40,8 @@ impl Types {
 
 pub(crate) struct Record {
     pub definition: NamedDefinition,
-    pub fields: Vec<(NamedDefinition, ScalarType)>,
+    pub parameters: Vec<NamedDefinition>,
+    pub fields: Vec<(NamedDefinition, FieldType)>,
 }
 
 pub(crate) struct Family {
@@ -90,9 +91,6 @@ pub(crate) fn complete_types(
     if !p.gx.generic_associated.is_empty() {
         return complete_family(p, map, source).map(Types::Family).map(Some);
     }
-    if p.ast.items.len() == p.fns.len() {
-        return Ok(None);
-    }
     let mut records = Vec::new();
     for item in &p.ast.items {
         if let ast::ItemKind::Struct(record) = &item.kind {
@@ -126,11 +124,11 @@ pub(crate) fn complete_types(
 /// The type always comes from the collected field, never its spelling.
 fn complete_record(p: &check::collect::Program, item: &ast::Item, record: &ast::StructDef) -> Result<Record, Error> {
     use crate::resolve::imports::VisKind;
-    let unsupported = Error::Unintegrated("struct metadata requires a public named record with public scalar fields");
+    let unsupported = Error::Unintegrated("struct metadata requires public named fields of scalar or direct type parameter type");
     let mismatch = || Error::Failed("native struct identity or fields differ from the checked declaration");
     let ast::VariantFields::Struct(written) = &record.fields else { return Err(unsupported); };
     let name = p.interner.get(record.name);
-    if item.vis != ast::Vis::Public || !item.attrs.is_empty() || !record.generics.params.is_empty()
+    if item.vis != ast::Vis::Public || !item.attrs.is_empty() || record.generics.params.len() > 16
         || !record.where_clause.preds.is_empty() || !record.derives.is_empty()
         || !name.starts_with(|c: char| c.is_ascii_uppercase()) || !name.bytes().all(|c| c.is_ascii_alphanumeric())
     {
@@ -160,6 +158,22 @@ fn complete_record(p: &check::collect::Program, item: &ast::Item, record: &ast::
     {
         return Err(mismatch());
     }
+    let mut parameters = Vec::new();
+    let collected = &p.gx.adt_generics[id.0 as usize];
+    if collected.params.len() != record.generics.params.len() { return Err(mismatch()); }
+    for (param, checked) in record.generics.params.iter().zip(&collected.params) {
+        let ast::GenericParam::Type { name, span, bounds, default: None, attrs } = param else {
+            return Err(unsupported);
+        };
+        let ident = p.interner.get(*name);
+        if !bounds.is_empty() || !attrs.is_empty() || checked.name != *name || !matches!(checked.kind, ty::ParamKind::Type)
+            || !ident.starts_with(|c: char| c.is_ascii_uppercase()) || !ident.bytes().all(|c| c.is_ascii_alphanumeric())
+        {
+            return Err(unsupported);
+        }
+        parameters.push(NamedDefinition { name: ident.into(), name_span: *span, span: *span });
+    }
+    let mut used = BTreeSet::new();
     let mut fields = Vec::with_capacity(written.len());
     for (field, checked) in written.iter().zip(&variant.fields) {
         let field_name = p.interner.get(field.name);
@@ -172,12 +186,19 @@ fn complete_record(p: &check::collect::Program, item: &ast::Item, record: &ast::
         {
             return Err(mismatch());
         }
-        let field_type = scalar_type(p.tys.kind(checked.ty))?;
+        let field_type = match p.tys.kind(checked.ty) {
+            ty::TyKind::Param(slot) if (slot.0 as usize) < parameters.len() => {
+                used.insert(slot.0);
+                FieldType::Parameter(slot.0)
+            }
+            kind => FieldType::Scalar(scalar_type(kind)?),
+        };
         let span = diag::Span { hi: checked.span.hi, ..field.span };
         fields.push((NamedDefinition { name: field_name.into(), name_span: field.span, span }, field_type));
     }
     let definition = NamedDefinition { name: name.into(), name_span: record.name_span, span: item.span };
-    Ok(Record { definition, fields })
+    if used.len() != parameters.len() { return Err(unsupported); }
+    Ok(Record { definition, parameters, fields })
 }
 
 fn complete_family(p: &check::collect::Program, map: &diag::SourceMap, source: &str) -> Result<Family, Error> {
@@ -308,6 +329,7 @@ pub(crate) struct DocComment {
 /// context must create those identities and retain an explicit mapping.
 #[derive(Clone)]
 pub(crate) struct Function {
+    pub(crate) receiver: Option<(String, diag::Span)>,
     definition: def::DiskDefId,
     local: def::LocalDefId,
     name: String,
@@ -383,6 +405,7 @@ pub(crate) enum ExpressionResolution {
     Local(u32),
     Function(def::DiskDefId),
     ImportedFunction(def::DiskDefId),
+    FirstField,
     PrimitiveOperands,
     IntegerMethod(usize),
     Other,
@@ -447,7 +470,12 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
         return Err(Error::Failed("native root policy differs from its admitted source"));
     }
     let type_items = types.map_or(0, Types::item_count);
-    if syntax.items.len() != p.fns.len() + type_items || p.fns.len() != prepared.accepted_bodies().len() {
+    let mut impls = syntax.items.iter().filter_map(|item| match &item.kind {
+        ast::ItemKind::Impl(imp) if !imp.fns.is_empty() => Some(imp.fns.len() - 1),
+        _ => None,
+    });
+    let additional_methods = impls.next().unwrap_or(0);
+    if impls.next().is_some() || syntax.items.len() + additional_methods != p.fns.len() + type_items || p.fns.len() != prepared.accepted_bodies().len() {
         return Err(Error::Unintegrated("the checked functions and type declarations do not cover the complete declaration set"));
     }
     let mut functions = Vec::new();
@@ -461,24 +489,51 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
         if p.disk_id(id) != body.definition() || !identities.insert(body.definition()) {
             return Err(Error::Failed("accepted body identity is missing or duplicated"));
         }
-        let check::collect::FnLoc::Item(item_index) = info.loc else {
-            return Err(Error::Unintegrated("associated or nested definition metadata"));
+        use check::collect::FnLoc;
+        let (item_index, method) = match info.loc {
+            FnLoc::Item(i) => (i, None),
+            FnLoc::Impl(i, k) => (i, Some(k)),
+            _ => return Err(Error::Unintegrated("associated or nested definition metadata")),
         };
-        let Some(item) = syntax.items.get(item_index as usize) else {
-            return Err(Error::Failed("native function item is absent"));
-        };
-        let ast::ItemKind::Fn(function) = &item.kind else {
-            return Err(Error::Failed("native function identity names another definition kind"));
-        };
-        if !covered_items.insert(item_index) || function.body != Some(body.body()) || function.name != info.name || function.vis != item.vis
+        let item = syntax.items.get(item_index as usize).ok_or(Error::Failed("native function item is absent"))?;
+        let function = info.def(syntax);
+        let mut parameters = Vec::new();
+        let mut receiver = None;
+        let mut span = item.span;
+        if let (ast::ItemKind::Impl(imp), Some(k)) = (&item.kind, method) {
+            let unsupported = Error::Unintegrated("inherent method requires a public single-field scalar record and by-value self");
+            let (Some(owner), Some(this), Some(Types::Records(records))) =
+                (info.owner, &function.self_param, types) else { return Err(unsupported); };
+            let name = p.interner.get(p.adt(owner).name);
+            let record = records.iter().find(|r| r.definition.name == name).ok_or(Error::Unintegrated("method receiver was not completed"))?;
+            let [(_, FieldType::Scalar(scalar))] = record.fields.as_slice() else { return Err(unsupported); };
+            if !item.attrs.is_empty() || !imp.inner_attrs.is_empty() || imp.is_unsafe || imp.is_negative
+                || imp.in_body || imp.trait_ref.is_some() || !imp.generics.params.is_empty()
+                || !imp.where_clause.preds.is_empty() || !imp.consts.is_empty() || !imp.types.is_empty()
+                || function.vis != ast::Vis::Public || !function.attrs.is_empty()
+                || this.kind != ast::SelfKind::Value || this.mutable || !this.attrs.is_empty()
+                || !matches!(info.params.first().map(|t| p.tys.kind(*t)),
+                    Some(ty::TyKind::Adt(def, ty::EMPTY_ARGS)) if def == p.def_of_adt(owner))
+                || !p.methods.get(&(owner, function.name)).is_some_and(|list| list.as_slice() == [id])
+                || imp.fns.get(k as usize).is_none_or(|f| f.name != function.name)
+            {
+                return Err(unsupported);
+            }
+            receiver = Some((name.into(), item.span));
+            parameters.push(Parameter { name: "self".into(), span: this.span, ty: *scalar });
+            span = diag::Span { hi: syntax.block(body.body()).span.hi, ..function.name_span };
+        } else if !matches!(item.kind, ast::ItemKind::Fn(_)) || method.is_some()
+            || function.vis != item.vis || item.attrs.len() != function.attrs.len()
+            || item.attrs.iter().zip(&function.attrs).any(|(item, function)| item.span != function.span)
+            || function.self_param.is_some()
         {
+            return Err(Error::Failed("native function identity differs from its declaration"));
+        }
+        if !covered_items.insert((item_index, method)) || function.body != Some(body.body()) || function.name != info.name {
             return Err(Error::Failed("native body/declaration joining is not one-to-one"));
         }
-        if item.attrs.len() != function.attrs.len()
-            || item.attrs.iter().zip(&function.attrs).any(|(item, function)| item.span != function.span)
-            || function.is_test
+        if function.is_test
             || function.qual != ast::FnQual::default()
-            || function.self_param.is_some()
             || function.variadic
             || !function.generics.params.is_empty()
             || !function.where_clause.preds.is_empty()
@@ -504,7 +559,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
                 docs.push(doc_comment(p, prepared.source(), attr)?);
             }
         }
-        if info.params.len() != function.params.len()
+        if info.params.len() != function.params.len() + parameters.len()
             || function.params.len() > 64
             || function.ret.is_none()
         {
@@ -515,8 +570,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
         if !snake_case(name) {
             return Err(Error::Unintegrated("function naming lint diagnostics"));
         }
-        let mut parameters = Vec::new();
-        for (parameter, &checked_type) in function.params.iter().zip(&info.params) {
+        for (parameter, &checked_type) in function.params.iter().zip(&info.params[parameters.len()..]) {
             if parameter.mutable || parameter.pat.is_some() || !parameter.attrs.is_empty() {
                 return Err(Error::Unintegrated("parameter pattern, attribute or mutation lint obligations"));
             }
@@ -557,7 +611,8 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
             local: id,
             name: name.into(),
             name_span: function.name_span,
-            span: item.span,
+            span,
+            receiver,
             visibility,
             docs,
             inline_never,
@@ -586,9 +641,8 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
             return Err(Error::Unintegrated("Unicode source outside completed function documentation"));
         }
     }
-    // All source-visible signatures are primitive. In one root module, actual
-    // local resolved call edges can name private functions without crossing a
-    // visibility boundary. There are no nominal types to leak in a public API.
+    // The only nominal parameter is a public record receiver. Local call
+    // edges within this root module may name private functions.
     let by_identity: BTreeMap<_, _> = functions.iter().enumerate().map(|(index, function)| (function.definition, index)).collect();
     let imported = |id: &def::DiskDefId| p.imported_crates.values().any(|stable| *stable == id.krate);
     let mut incoming = vec![0usize; functions.len()];
@@ -720,7 +774,7 @@ pub(crate) fn require_library_scalar_abi(functions: &[Function]) -> Result<(), E
 /// immediate native callers through the existing LLVM scalar library path.
 pub(crate) fn llvm_scalar_bodies(functions: &[Function]) -> BTreeSet<def::LocalDefId> {
     let rust_abi: BTreeSet<_> = functions.iter().filter(|function| {
-        function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.needs_llvm_abi())
+        function.receiver.is_some() || function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.needs_llvm_abi())
     }).map(Function::definition).collect();
     if rust_abi.is_empty() {
         return BTreeSet::new();
@@ -807,6 +861,13 @@ fn expression(
     match p.ast.exprs.get(id.0 as usize).ok_or(Error::Failed("accepted expression is absent"))? {
         ast::Expr::Int(value, _) if *value <= u64::MAX as u128 => {}
         ast::Expr::Bool(_) | ast::Expr::Char(_) => {}
+        ast::Expr::SelfValue if actual == Resolution::Parameter(0) => { reads.parameters.insert(0); }
+        ast::Expr::Field { base, .. } if actual == Resolution::FirstField
+            && body.expression(*base) == Some(Resolution::Parameter(0))
+            && p.fn_def(body.local()).self_param.is_some() =>
+        {
+            expression(p, body, *base, depth + 1, Position::Operand, reads)?;
+        }
         ast::Expr::If { cond, then, els: Some(otherwise) } => {
             expression(p, body, *cond, depth + 1, Position::Value, reads)?;
             value_block(p, body, *then, depth + 1, reads)?;

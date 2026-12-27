@@ -1,0 +1,6 @@
+mod frame {
+use vstd::prelude::*;
+verus! {
+    /* production */
+}
+}

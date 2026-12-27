@@ -283,7 +283,7 @@ pub(super) fn total_integer_method(builtin: check::Builtin) -> Option<usize> {
 }
 
 pub(super) fn source_function(p: &check::collect::Program, id: def::LocalDefId) -> bool {
-    matches!(p.fns[id.0 as usize].loc, check::collect::FnLoc::Item(_))
+    matches!(p.fns[id.0 as usize].loc, check::collect::FnLoc::Item(_) | check::collect::FnLoc::Impl(..))
         && p.gx.fn_class.get(id.0 as usize) == Some(&check::generics::FnClass::Plain)
         && p.fn_shipped_crate(id).is_none()
 }
@@ -295,6 +295,7 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
         check::Res::Fn(function) if (function.0 as usize)<p.fns.len() => Resolution::Function(p.disk_id(*function)),
         check::Res::NativeFn(definition) => p.native_fn(*definition)
             .map_or(Resolution::Other, |(_, _, linkage)| Resolution::ImportedFunction(linkage.id)),
+        check::Res::Field { derefs: 0, index: 0 } => Resolution::FirstField,
         check::Res::Bin { ld:0,rd:0 } => {
             let scalar = |expr| match checked.tys.kind(checked.ty(expr)) {
                 // Operand resolution also feeds metadata-only checks. The
@@ -353,9 +354,14 @@ pub(super) fn lowered(p: &check::collect::Program, facts: &mut AcceptedBody, bod
 // interval, including its body. Other declaration locations stay unrepresented
 // here and remain subject to the existing metadata completion refusal.
 fn function_span(p: &check::collect::Program, id: def::LocalDefId) -> Option<diag::Span> {
-    let check::collect::FnLoc::Item(index) = p.fns.get(id.0 as usize)?.loc else { return None; };
-    let item = p.ast.items.get(index as usize)?;
-    matches!(&item.kind, ast::ItemKind::Fn(_)).then_some(item.span)
+    match p.fns.get(id.0 as usize)?.loc {
+        check::collect::FnLoc::Item(index) => Some(p.ast.items.get(index as usize)?.span),
+        check::collect::FnLoc::Impl(..) => {
+            let f = p.fn_def(id);
+            Some(diag::Span { hi: p.ast.block(f.body?).span.hi, ..f.name_span })
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn store(p: &check::collect::Program, state: &mut State, facts: AcceptedBody, body_hash: u64, head_hash: u64) {

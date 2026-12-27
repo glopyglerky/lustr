@@ -14,7 +14,9 @@ SOURCE = HERE.parents[2] / "crates/lustr-native-core/src/publication_order.rs"
 RANKING = HERE.parents[2] / "compiler/native/src/driver/ranking.rs"
 NONZERO = RANKING.with_name("nonzero.rs")
 PURITY = RANKING.with_name("purity.rs")
+AST = RANKING.parents[1] / "ast.rs"
 BATCH = RANKING.with_name("test_batch.rs")
+FUTURE = RANKING.parents[2] / "library/core/src/future.rs"
 TOOLCHAIN = "1.100.1"
 SPEC = {
     "first": """ensures valid(sidecars, result), position(sidecars, result) == 0,""",
@@ -79,24 +81,33 @@ def ranking_proof(source):
 
 
 def countdown_proof(source):
+    # Use the production operator inventory, without its derive macros.
+    enums = re.findall(r"^pub enum BinOp \{(?:\s+\w+,)+\s*\}", AST.read_text(), re.MULTILINE)
+    if len(enums) != 1:
+        raise ValueError("unexpected binary operator inventory")
     start = "// proof: countdown start"
     end = "// proof: countdown end"
     if source.count(start) != 1 or source.count(end) != 1:
         raise ValueError("missing countdown checker boundary")
     code = source.split(start)[1].split(end)[0]
-    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', code) or code.count("fn ") != 1:
+    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', code) or code.count("fn ") != 2:
         raise ValueError("unexpected countdown checker inventory")
     annotations = {
+        "-> Option<(usize, u128)>\n// proof: countdown_bound": """-> (result: Option<(usize, u128)>)
+        ensures match result {
+            Some((edge, minimum)) => guarded(op, reversed, bound, edge, minimum),
+            None => true,
+        },""",
         "-> bool\n// proof: descends": """-> (result: bool)
-        ensures result ==> exists|k:int| single_decrement(changes, counter, k),""",
-        "// proof: witness": "assert(single_decrement(changes, counter, first as int));",
+        ensures result ==> exists|k:int| single_decrement(changes, counter, minimum, k),""",
+        "// proof: witness": "assert(single_decrement(changes, counter, minimum, first as int));",
         "// proof: prefix": """invariant
             first <= changes.len(), unchanged(changes, 0, first as int),
         decreases changes.len() - first,""",
         "// proof: suffix": """invariant
             first < changes.len(), i <= changes.len(),
             unchanged(changes, 0, first as int),
-            changes[first as int] == Change::Sub(destination),
+            changes[first as int] == Change::Sub(destination, step), 0 < step <= minimum,
             if destination == counter {
                 first + 1 <= i && unchanged(changes, first + 1, i as int)
             } else {
@@ -105,7 +116,7 @@ def countdown_proof(source):
             },
         decreases changes.len() - i,""",
     }
-    return annotate(code, annotations, "countdown")
+    return annotate(enums[0] + "\n" + code, annotations, "countdown")
 
 
 def nonzero_proof(source):
@@ -142,6 +153,34 @@ def nonzero_proof(source):
         decreases sites.len() - j,""",
     }
     return annotate(source, annotations, "nonzero")
+
+
+def frame_proof(future, task):
+    poll = re.findall(r"^pub enum Poll<T> \{\s+Ready\(T\),\s+Pending,\s*\}", task, re.MULTILINE)
+    start, end = "// proof: frame start", "// proof: frame end"
+    if len(poll) != 1 or future.count(start) != 1 or future.count(end) != 1:
+        raise ValueError("unexpected frame or poll definition")
+    source = future.split(start)[1].split(end)[0]
+    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', source) or source.count("fn ") != 2:
+        raise ValueError("unexpected frame inventory")
+    annotations = {
+        "-> Poll<T>\n// proof: release": """-> (result: Poll<T>)
+    ensures
+        result == state,
+        match state {
+            Poll::Pending => *final(child) == *old(child),
+            Poll::Ready(_) => *final(child) == None::<A>,
+        },""",
+        "-> Poll<(F, T)>\n// proof: action": """-> (result: Poll<(F, T)>)
+    requires old(action).is_some(),
+    ensures
+        match state {
+            Poll::Pending => *final(action) == *old(action) && result == Poll::<(F, T)>::Pending,
+            Poll::Ready(v) => *final(action) == None::<F>
+                && result == Poll::Ready((old(action)->Some_0, v)),
+        },""",
+    }
+    return annotate(poll[0] + "\n" + source, annotations, "frame")
 
 
 def batch_proof(source):
@@ -199,14 +238,30 @@ def prove(root, output):
     nonzero = NONZERO.read_text()
     purity = PURITY.read_text()
     batch = BATCH.read_text()
+    future = FUTURE.read_text()
+    task = FUTURE.with_name("task.rs").read_text()
     proof = (generate(source) + ranking_proof(ranking) + nonzero_proof(nonzero)
-             + countdown_proof(purity) + batch_proof(batch))
+             + countdown_proof(purity) + batch_proof(batch) + frame_proof(future, task))
+    pending = "Poll::Pending => Poll::Pending,"
+    if proof.count(pending) != 2 or proof.count("*child = None;") != 1:
+        raise ValueError("frame retention controls missing")
+    early_drop = proof.replace(pending, "Poll::Pending => { *child = None; Poll::Pending },", 1)
+    leaked_child = proof.replace("*child = None;", "")
+    lost_action = proof.rsplit(pending, 1)
+    lost_action = "Poll::Pending => { *action = None; Poll::Pending },".join(lost_action)
     append = "pending.append(&mut group);"
     if proof.count(append) != 1 or proof.count("if size >= cap {\n        batches.push(group);") != 1:
         raise ValueError("batch controls missing")
     reversed_group = proof.replace(append, "group.append(&mut pending); pending = group;")
     merged_limit = proof.replace("if size >= cap {\n        batches.push(group);",
                                  "if size > cap {\n        batches.push(group);")
+    limit = "if step == 0 || step > minimum"
+    if proof.count(limit) != 1 or proof.count("lower_on_true != inclusive") != 1 or proof.count("less == reversed") != 1:
+        raise ValueError("countdown bound controls missing")
+    zero_step = proof.replace(limit, "if step > minimum")
+    overshoot = proof.replace(limit, "if step == 0")
+    wrong_strictness = proof.replace("lower_on_true != inclusive", "lower_on_true == inclusive")
+    wrong_edge = proof.replace("less == reversed", "less != reversed")
     if proof.count("src == destination") != 1:
         raise ValueError("countdown temporary control missing")
     wrong_temp = proof.replace("src == destination", "src != destination")
@@ -236,9 +291,16 @@ def prove(root, output):
     env.update(RUSTUP_TOOLCHAIN=TOOLCHAIN, VERUS_Z3_PATH=str(root / "z3"))
     with tempfile.TemporaryDirectory(prefix="publication-proof-") as tmp:
         for name, text, expected, phrase in [
-            ("order", proof, 0, "22 verified, 0 errors"),
+            ("order", proof, 0, "25 verified, 0 errors"),
+            ("early_drop", early_drop, 1, "postcondition not satisfied"),
+            ("leaked_child", leaked_child, 1, "postcondition not satisfied"),
+            ("lost_action", lost_action, 1, "postcondition not satisfied"),
             ("reversed_group", reversed_group, 1, "postcondition not satisfied"),
             ("merged_limit", merged_limit, 1, "postcondition not satisfied"),
+            ("zero_step", zero_step, 1, "invariant not satisfied"),
+            ("overshoot", overshoot, 1, "invariant not satisfied"),
+            ("wrong_strictness", wrong_strictness, 1, "postcondition not satisfied"),
+            ("wrong_edge", wrong_edge, 1, "postcondition not satisfied"),
             ("extra_write", extra_write, 1, "invariant not satisfied"),
             ("wrong_temp", wrong_temp, 1, "invariant not satisfied"),
             ("wrong_order", wrong_order, 1, "postcondition not satisfied"),
@@ -258,12 +320,16 @@ def prove(root, output):
     record = dict(schema="lustr-publication-proof-v1", source_sha256=digest(source.encode()),
                   proof_sha256=digest(proof.encode()), checker_manifest_sha256=digest(pins.encode()),
                   toolchain=TOOLCHAIN, verified=["first", "advance", "validates", "path_bound", "separates", "no_zero_path",
-                                                  "target", "ordered_zero", "covers", "no_failure_path", "descends",
+                                                  "target", "ordered_zero", "covers", "no_failure_path", "countdown_bound", "descends",
                                                   "keeps_value", "countdown_descent", "contracted_path_bound",
-                                                  "test_batch::push", "test_batch::finish"],
+                                                  "test_batch::push", "test_batch::finish", "frame::release_child", "frame::take_action"],
+                  future_source_sha256=digest(future.encode()), task_source_sha256=digest(task.encode()),
+                  early_drop_rejected=True, leaked_child_rejected=True, lost_action_rejected=True,
                   batch_source_sha256=digest(batch.encode()), reversed_group_rejected=True,
                   merged_limit_rejected=True, full_backend_verified=False,
                   false_success_rejected=True, wrong_temp_rejected=True, extra_write_rejected=True,
+                  zero_step_rejected=True, overshoot_rejected=True,
+                  wrong_strictness_rejected=True, wrong_edge_rejected=True,
                   purity_source_sha256=digest(purity.encode()),
                   one_sided_rejected=True, reversed_test_rejected=True, wrong_order_rejected=True,
                   nonzero_source_sha256=digest(nonzero.encode()), open_cut_rejected=True,

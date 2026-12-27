@@ -63,10 +63,11 @@ pub struct Parameter {
     pub ty: ScalarType,
 }
 
-/// A public named struct with default Rust representation and no generics.
+/// A public named struct with default Rust representation and direct fields.
 #[derive(Clone, Debug)]
 pub struct Record {
     pub definition: NamedDefinition,
+    pub parameters: Vec<NamedDefinition>,
     pub fields: Vec<RecordField>,
 }
 
@@ -74,7 +75,13 @@ pub struct Record {
 #[derive(Clone, Debug)]
 pub struct RecordField {
     pub definition: NamedDefinition,
-    pub ty: ScalarType,
+    pub ty: FieldType,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldType {
+    Scalar(ScalarType),
+    Parameter(u32),
 }
 
 /// Declarations from one native-checked projection provider.
@@ -204,6 +211,9 @@ pub struct DocComment {
 /// checks the remaining declaration and body obligations.
 #[derive(Clone, Debug)]
 pub struct Function {
+    /// Nominal owner and enclosing impl span. Parameter zero carries the
+    /// physical ABI of the single field, not the nominal signature type.
+    pub receiver: Option<(String, Span)>,
     pub definition: NativeId,
     pub name: String,
     pub name_span: Span,
@@ -410,7 +420,23 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         let mut field_names = BTreeSet::new();
         let mut previous = item.name_span.hi;
+        let mut param_names = BTreeSet::new();
+        count = count.saturating_add(record.parameters.len());
+        if !record.parameters.is_empty() && (sdk.core_ordinal().is_none() || sdk.core_size_traits.is_none() || record.parameters.len() > 16) {
+            return Err(failure("unrepresented generic record context"));
+        }
+        for (slot, param) in record.parameters.iter().enumerate() {
+            if !named(param) || !param_names.insert(&param.name) || param.span.lo < previous || param.span.hi > item.span.hi
+                || !record.fields.iter().any(|field| field.ty == FieldType::Parameter(slot as u32))
+            {
+                return Err(failure("unused or invalid record type parameter"));
+            }
+            previous = param.span.hi;
+        }
         for field in &record.fields {
+            if matches!(field.ty, FieldType::Parameter(slot) if slot as usize >= record.parameters.len()) {
+                return Err(failure("field parameter outside record scope"));
+            }
             let field = &field.definition;
             if !named(field) || !field_names.insert(&field.name)
                 || field.span.lo < previous || field.span.hi > item.span.hi
@@ -426,11 +452,24 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     }
     let mut definitions = BTreeMap::new();
     let mut names = BTreeSet::new();
+    let mut implementation = None;
     let mut last_span_end = 0;
     for function in input.functions {
         let text = |span: Span| input.source.get(span.lo as usize..span.hi as usize);
+        if let Some((owner, span)) = &function.receiver {
+            let Some(record) = input.records.iter().find(|r| r.definition.name == *owner) else {
+                return Err(failure("inherent method has no nominal owner"));
+            };
+            if !function.public || record.fields.len() != 1
+                || function.parameters.first().is_none_or(|p| p.name != "self" || FieldType::Scalar(p.ty) != record.fields[0].ty)
+                || span.lo > function.span.lo || span.hi < function.span.hi || text(*span).is_none()
+                || implementation.replace((owner, span)).is_some_and(|prev| prev != (owner, span))
+            {
+                return Err(failure("method receiver or enclosing impl differs from completed declaration"));
+            }
+        }
         if !identifier(&function.name)
-            || !names.insert(&function.name)
+            || !names.insert((function.receiver.is_some(), &function.name))
             || definitions.insert(function.definition, function).is_some()
             || function.span.lo < last_span_end
             || function.span.lo >= function.span.hi

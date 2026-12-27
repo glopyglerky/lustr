@@ -151,12 +151,112 @@ fn record_type(cx: &mut Context, id: u32, record: &Record, fields: &[u32], seed:
     cx.opaque.emit_raw_bytes(&[0, 0]); // Untainted, exhaustive.
     cx.opaque.emit_raw_bytes(&[4, 0]); // AdtFlags::IS_STRUCT
     default_repr(cx, seed);
-    cx.opaque.emit_usize(0); // No generic arguments.
+    cx.opaque.emit_usize(record.parameters.len());
+    for (slot, param) in record.parameters.iter().enumerate() {
+        cx.opaque.emit_u8(1); // GenericArg::Type
+        parameter_type(cx, slot as u32, &param.name);
+    }
+}
+
+pub(super) struct Inherent<'a> {
+    pub id: u32,
+    pub owner: u32,
+    pub record: &'a Record,
+    pub span: Span,
+    pub methods: Vec<u32>,
+}
+
+impl Inherent<'_> {
+    pub fn self_type(&self, cx: &mut Context, root: u64) {
+        let hash = type_path_hash(root, &self.record.definition.name);
+        record_type(cx, self.owner, self.record, &[self.owner + 1], root.wrapping_mul(3).wrapping_add(hash));
+    }
+
+    pub fn write(&self, cx: &mut Context, root: u64, paths: &mut HashTableOwned) -> Result<(), String> {
+        let hash = sole_impl_hash(root);
+        if paths.insert(&hash, &self.id).is_some() {
+            return Err("metadata impl definition path hash collision".into());
+        }
+        Definition { index: self.id, parent: 0, key: 1, kind: 25, hash,
+            name: None, span: self.span, ident_span: None }.write(cx);
+        let index = self.id as usize;
+        cx.table("constness").set(index, &[1]); // NotConst
+        cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+        cx.array_fact("inherent_impls", self.owner as usize, &[self.id], |cx, id| cx.local_def(*id));
+        cx.array_fact("associated_item_or_field_def_ids", index, &self.methods, |cx, id| cx.local_def(*id));
+        cx.fact("generics_of", index, empty_generics);
+        cx.fact("explicit_clauses_of", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+        cx.fact("type_of", index, |cx| self.self_type(cx, root));
+        Ok(())
+    }
+}
+
+fn parameter_type(cx: &mut Context, slot: u32, name: &str) {
+    cx.opaque.emit_u8(24); // TyKind::Param
+    cx.opaque.emit_u32(slot);
+    cx.symbol(name);
+}
+
+fn record_parameters(
+    cx: &mut Context, sdk: &Sdk, paths: &mut HashTableOwned, id: u32, hash: u64, record: &Record,
+) -> Result<(), String> {
+    let index = id as usize;
+    let params = &record.parameters;
+    let mut ids = Vec::with_capacity(params.len());
+    for param in params {
+        let slot = id + 1 + ids.len() as u32;
+        let param_hash = type_path_hash(hash, &param.name);
+        if paths.insert(&param_hash, &slot).is_some() {
+            return Err("metadata parameter definition path hash collision".into());
+        }
+        named(slot, id, 11, param_hash, param).write(cx);
+        cx.fact("object_lifetime_default", slot as usize, |cx| cx.opaque.emit_u8(0));
+        ids.push(slot);
+    }
+    cx.fact("generics_of", index, |cx| {
+        cx.opaque.emit_raw_bytes(&[0, 0]); // Root declaration, no inherited parameters.
+        cx.opaque.emit_usize(params.len());
+        for (slot, (&def, param)) in ids.iter().zip(params).enumerate() {
+            cx.symbol(&param.name);
+            cx.def(def);
+            cx.opaque.emit_usize(slot);
+            cx.opaque.emit_raw_bytes(&[0, 1, 0, 0]); // Type, no default, nonsynthetic.
+        }
+        cx.opaque.emit_usize(params.len());
+        for (slot, &def) in ids.iter().enumerate() {
+            cx.def(def);
+            cx.opaque.emit_usize(slot);
+        }
+        cx.opaque.emit_raw_bytes(&[0, 0, 0]);
+    });
+    cx.fact("explicit_clauses_of", index, |cx| {
+        cx.opaque.emit_u8(0);
+        cx.opaque.emit_usize(params.len());
+        for (slot, param) in params.iter().enumerate() {
+            // Every admitted parameter has the implicit core::marker::Sized bound.
+            cx.opaque.emit_raw_bytes(&[0, 0, 0]);
+            cx.opaque.emit_usize(sdk.core_ordinal().unwrap());
+            cx.opaque.emit_usize(sdk.core_size_traits.unwrap()[0]);
+            cx.opaque.emit_raw_bytes(&[1, 1]);
+            parameter_type(cx, slot as u32, &param.name);
+            cx.opaque.emit_u8(0);
+            cx.span(param.name_span);
+        }
+    });
+    // Each parameter occurs directly as a field, hence covariant and
+    // present in the representation. At most one DenseBitSet word is needed.
+    cx.array_fact("variances_of", index, params, |cx, _| cx.opaque.emit_u8(0));
+    cx.fact("params_in_repr", index, |cx| {
+        cx.opaque.emit_usize(params.len());
+        cx.opaque.emit_usize(usize::from(!params.is_empty()));
+        if !params.is_empty() { cx.opaque.emit_u64((1u64 << params.len()) - 1); }
+    });
+    Ok(())
 }
 
 pub(super) fn encode_records(
     cx: &mut Context, root: u64, path_map: &mut HashTableOwned, children: &mut Vec<u32>,
-    mut id: u32, records: &[Record],
+    mut id: u32, records: &[Record], sdk: &Sdk,
 ) -> Result<(), String> {
     for record in records {
         let index = id as usize;
@@ -168,17 +268,14 @@ pub(super) fn encode_records(
         children.push(id);
         public(cx, id);
         cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
-        cx.fact("generics_of", index, empty_generics);
-        cx.fact("explicit_clauses_of", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
-        cx.array_fact::<()>("variances_of", index, &[], |_, _| unreachable!());
+        record_parameters(cx, sdk, path_map, id, hash, record)?;
         let seed = root.wrapping_mul(3).wrapping_add(hash);
         cx.fact("repr_options", index, |cx| default_repr(cx, seed));
-        cx.fact("params_in_repr", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
         // Variant index zero, relative discriminant zero, no ctor, exhaustive.
         cx.fact("variant_data", index, |cx| cx.opaque.emit_raw_bytes(&[0, 1, 0, 0, 0]));
         let mut fields = Vec::with_capacity(record.fields.len());
         for field in &record.fields {
-            let field_id = id + 1 + fields.len() as u32;
+            let field_id = id + 1 + (fields.len() + record.parameters.len()) as u32;
             fields.push(field_id);
             let field_index = field_id as usize;
             // Fields share the ValueNs discriminator with functions, with
@@ -194,18 +291,22 @@ pub(super) fn encode_records(
             cx.fact("generics_of", field_index, |cx| {
                 cx.opaque.emit_u8(1); // Some(parent)
                 cx.def(id);
-                cx.opaque.emit_raw_bytes(&[0; 6]);
+                cx.opaque.emit_usize(record.parameters.len());
+                cx.opaque.emit_raw_bytes(&[0; 5]);
             });
             cx.fact("explicit_clauses_of", field_index, |cx| {
                 cx.opaque.emit_u8(1);
                 cx.def(id);
                 cx.opaque.emit_usize(0);
             });
-            cx.fact("type_of", field_index, |cx| cx.opaque.emit_raw_bytes(field.ty.metadata_tags()));
+            cx.fact("type_of", field_index, |cx| match field.ty {
+                crate::FieldType::Scalar(kind) => cx.opaque.emit_raw_bytes(kind.metadata_tags()),
+                crate::FieldType::Parameter(slot) => parameter_type(cx, slot, &record.parameters[slot as usize].name),
+            });
         }
         cx.array_fact("associated_item_or_field_def_ids", index, &fields, |cx, &field| cx.local_def(field));
         cx.fact("type_of", index, |cx| record_type(cx, id, record, &fields, seed));
-        id += 1 + fields.len() as u32;
+        id += 1 + (fields.len() + record.parameters.len()) as u32;
     }
     Ok(())
 }

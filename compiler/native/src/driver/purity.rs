@@ -8,7 +8,7 @@ use crate::{
     check::collect::Program,
     def::{DiskDefId, LocalDefId},
     ir::{Body, CallTarget, Const, Operand, Place, Rvalue, StmtKind, Terminator},
-    ty::{TyIntern, TyKind},
+    ty::{IntTy, TyIntern, TyKind},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -241,17 +241,46 @@ fn excludes_panics(body: &Body<'_>, graph: &[Vec<usize>], failures: &[usize]) ->
     false
 }
 
-// A Keep preserves the counter, but may replace any temporary. A Sub
-// writes counter - 1 to its destination. A Copy writes a local to the
-// counter. Other counter writes and kills are rejected during extraction.
 // proof: countdown start
+// Return the branch index (true = 0) and a positive lower bound on
+// the counter there. Reversed puts the literal on the left. Equality
+// with a positive literal gives its exact value, inequality with zero
+// gives a minimum of one.
+fn countdown_bound(op: &BinOp, reversed: bool, bound: u128) -> Option<(usize, u128)>
+// proof: countdown_bound
+{
+    let (less, inclusive) = match op {
+        BinOp::Eq => return if bound == 0 { Some((1, 1)) } else { Some((0, bound)) },
+        BinOp::Ne => return if bound == 0 { Some((0, 1)) } else { Some((1, bound)) },
+        BinOp::Lt => (true, false),
+        BinOp::Le => (true, true),
+        BinOp::Gt => (false, false),
+        BinOp::Ge => (false, true),
+        _ => return None,
+    };
+    // Negating the comparison also exchanges strict and inclusive.
+    let lower_on_true = less == reversed;
+    let edge = if lower_on_true { 0 } else { 1 };
+    if lower_on_true != inclusive {
+        if bound == u128::MAX { return None; }
+        Some((edge, bound + 1))
+    } else if bound > 0 {
+        Some((edge, bound))
+    } else {
+        None
+    }
+}
+
+// A Keep preserves the counter, but may replace any temporary. A Sub
+// writes counter - step to its destination. A Copy writes a local to
+// the counter. Other counter writes and kills fail during extraction.
 enum Change {
     Keep,
-    Sub(u32),
+    Sub(u32, u128),
     Copy(u32),
 }
 
-fn descends(changes: &[Change], counter: u32) -> bool
+fn descends(changes: &[Change], counter: u32, minimum: u128) -> bool
 // proof: descends
 {
     let mut first = 0;
@@ -266,10 +295,13 @@ fn descends(changes: &[Change], counter: u32) -> bool
     if first == changes.len() {
         return false;
     }
-    let destination = match changes[first] {
-        Change::Sub(dst) => dst,
+    let (destination, step) = match changes[first] {
+        Change::Sub(dst, step) => (dst, step),
         _ => return false,
     };
+    if step == 0 || step > minimum {
+        return false;
+    }
     let mut i = first + 1;
     if destination != counter {
         if i == changes.len() {
@@ -294,10 +326,25 @@ fn descends(changes: &[Change], counter: u32) -> bool
 }
 // proof: countdown end
 
+struct Guard {
+    counter: u32,
+    ty: IntTy,
+    edge: usize,
+    minimum: u128,
+}
+
+fn unsigned_literal(o: &Operand, ty: IntTy) -> Option<u128> {
+    match o {
+        Operand::Const(Const::Int(bits, actual))
+            if *actual == ty && !ty.signed() && *bits <= ty.max128() => Some(*bits),
+        _ => None,
+    }
+}
+
 // Only use a direct comparison in the header. Neither a stale boolean
 // from another block nor a counter replaced after the test can guard a
-// subtraction. The result names the nonzero successor by edge index.
-fn countdown_guard(body: &Body<'_>, header: &crate::ir::BlockData) -> Option<(u32, usize)> {
+// subtraction. Reject bounds outside the counter's actual width.
+fn countdown_guard(body: &Body<'_>, header: &crate::ir::BlockData) -> Option<Guard> {
     let Terminator::If(test, ..) = &header.term else { return None };
     let test = scalar(test)?;
     for stmt in header.stmts.iter().rev() {
@@ -305,30 +352,22 @@ fn countdown_guard(body: &Body<'_>, header: &crate::ir::BlockData) -> Option<(u3
             StmtKind::StorageDead(id) | StmtKind::Drop(id) if *id == test => return None,
             StmtKind::Assign(place, value) if place.local == test => {
                 let Rvalue::Bin(op, a, b) = value else { return None };
-                let (counter, reversed) = match (a, b) {
-                    (o, Operand::Const(Const::Int(0, _))) => (scalar(o)?, false),
-                    (Operand::Const(Const::Int(0, _)), o) => (scalar(o)?, true),
+                let (counter, literal, reversed) = match (scalar(a), scalar(b)) {
+                    (Some(id), None) => (id, b, false),
+                    (None, Some(id)) => (id, a, true),
                     _ => return None,
                 };
                 let decl = body.locals.get(counter as usize)?;
-                if !matches!(body.tys.kind(decl.ty), TyKind::Int(ty) if !ty.signed()) {
-                    return None;
-                }
-                if header.stmts.iter().any(|s| match &s.kind {
+                let TyKind::Int(ty) = body.tys.kind(decl.ty) else { return None };
+                let (edge, minimum) = countdown_bound(op, reversed, unsigned_literal(literal, ty)?)?;
+                if minimum > ty.max128() || header.stmts.iter().any(|s| match &s.kind {
                     StmtKind::Assign(p, _) => p.local == counter,
                     StmtKind::StorageDead(id) | StmtKind::Drop(id) => *id == counter,
                     _ => false,
                 }) {
                     return None;
                 }
-                let edge = match op {
-                    BinOp::Ne => 0,
-                    BinOp::Eq => 1,
-                    BinOp::Gt if !reversed => 0,
-                    BinOp::Lt if reversed => 0,
-                    _ => return None,
-                };
-                return Some((counter, edge));
+                return Some(Guard { counter, ty, edge, minimum });
             }
             _ => {}
         }
@@ -336,30 +375,45 @@ fn countdown_guard(body: &Body<'_>, header: &crate::ir::BlockData) -> Option<(u3
     None
 }
 
-fn unit_sub(x: &Operand, y: &Operand, counter: u32) -> bool {
-    scalar(x) == Some(counter) && matches!(y, Operand::Const(Const::Int(1, _)))
-}
-
 // Extract a single-entry path back to the same test. Every step has a
 // unique predecessor (no bypass of the guard) and one normal successor
 // (no branch around the decrement). Account for every checked subtraction,
 // even those targeting temporaries or unrelated locals.
 fn countdown(
-    body: &Body<'_>, graph: &[Vec<usize>], incoming: &[usize], head: usize, mut i: usize, counter: u32,
+    body: &Body<'_>, graph: &[Vec<usize>], incoming: &[usize], head: usize, guard: &Guard,
 ) -> Option<Vec<usize>> {
+    let counter = guard.counter;
+    let mut i = graph[head][guard.edge];
     let mut path = Vec::new();
-    let mut changes = Vec::new();
     while i != head {
         if i == 0 || incoming[i] != 1 || graph[i].len() != 1 || path.len() >= graph.len() {
             return None;
         }
         path.push(i);
+        i = graph[i][0];
+    }
+
+    // Look backwards to distinguish a wrapping update via a temporary
+    // from a total wrapping calculation unrelated to the counter write.
+    // Checked subtraction is always an obligation, even for unused results.
+    let mut changes = Vec::new();
+    for &i in path.iter().rev() {
         let block = &body.blocks[i];
-        for stmt in &block.stmts {
+        if let Terminator::Call { target, args, dest, .. } = &block.term {
+            let feeds_counter = dest.local == counter
+                || matches!(changes.last(), Some(Change::Copy(src)) if *src == dest.local);
+            changes.push(match (target, args.as_slice()) {
+                _ if !feeds_counter => Change::Keep,
+                (CallTarget::Builtin(crate::check::Builtin::WrappingSub), [x, y])
+                    if scalar(x) == Some(counter) => Change::Sub(dest.local, unsigned_literal(y, guard.ty)?),
+                _ => return None,
+            });
+        }
+        for stmt in block.stmts.iter().rev() {
             changes.push(match &stmt.kind {
                 StmtKind::Assign(p, Rvalue::Bin(BinOp::Sub, x, y)) => {
-                    if !unit_sub(x, y, counter) { return None; }
-                    Change::Sub(p.local)
+                    if scalar(x) != Some(counter) { return None; }
+                    Change::Sub(p.local, unsigned_literal(y, guard.ty)?)
                 }
                 StmtKind::Assign(p, Rvalue::Use(o)) if p.local == counter => Change::Copy(scalar(o)?),
                 StmtKind::Assign(p, _) if p.local == counter => return None,
@@ -367,17 +421,9 @@ fn countdown(
                 _ => Change::Keep,
             });
         }
-        if let Terminator::Call { target, args, dest, .. } = &block.term {
-            changes.push(match (target, args.as_slice()) {
-                (CallTarget::Builtin(crate::check::Builtin::WrappingSub), [x, y])
-                    if unit_sub(x, y, counter) => Change::Sub(dest.local),
-                _ if dest.local == counter => return None,
-                _ => Change::Keep,
-            });
-        }
-        i = graph[i][0];
     }
-    descends(&changes, counter).then_some(path)
+    changes.reverse();
+    descends(&changes, counter, guard.minimum).then_some(path)
 }
 
 // A certified nonzero edge returns to the header with a strictly smaller
@@ -393,9 +439,9 @@ fn terminates(body: &Body<'_>, graph: &[Vec<usize>], mut subtractions: BTreeSet<
     let mut residual = graph.to_vec();
     for (head, edges) in graph.iter().enumerate() {
         if edges.len() != 2 { continue; }
-        let Some((counter, edge)) = countdown_guard(body, &body.blocks[head]) else { continue };
-        if let Some(path) = countdown(body, graph, &incoming, head, edges[edge], counter) {
-            residual[head].remove(edge);
+        let Some(guard) = countdown_guard(body, &body.blocks[head]) else { continue };
+        if let Some(path) = countdown(body, graph, &incoming, head, &guard) {
+            residual[head].remove(guard.edge);
             for i in path {
                 subtractions.remove(&i);
             }
@@ -538,16 +584,40 @@ mod tests {
     #[test]
     fn countdown_requires_exactly_one_guarded_update() {
         use super::{descends, Change::*};
-        assert!(descends(&[Keep, Sub(1), Keep], 1));
-        assert!(descends(&[Sub(2), Copy(2)], 1));
-        assert!(!descends(&[], 1));
-        assert!(!descends(&[Keep], 1));
-        assert!(!descends(&[Sub(2)], 1));
-        assert!(!descends(&[Sub(2), Copy(3)], 1));
-        assert!(!descends(&[Sub(2), Keep, Copy(2)], 1));
-        assert!(!descends(&[Sub(1), Copy(2)], 1));
-        assert!(!descends(&[Sub(1), Sub(1)], 1));
-        assert!(!descends(&[Copy(2), Sub(1)], 1));
+        assert!(descends(&[Keep, Sub(1, 1), Keep], 1, 1));
+        assert!(descends(&[Sub(2, 1), Copy(2)], 1, 1));
+        assert!(!descends(&[], 1, 1));
+        assert!(!descends(&[Keep], 1, 1));
+        assert!(!descends(&[Sub(2, 1)], 1, 1));
+        assert!(!descends(&[Sub(2, 1), Copy(3)], 1, 1));
+        assert!(!descends(&[Sub(2, 1), Keep, Copy(2)], 1, 1));
+        assert!(!descends(&[Sub(1, 1), Copy(2)], 1, 1));
+        assert!(!descends(&[Sub(1, 1), Sub(1, 1)], 1, 1));
+        assert!(!descends(&[Copy(2), Sub(1, 1)], 1, 1));
+        assert!(descends(&[Keep, Sub(2, 7), Copy(2), Keep], 1, 8));
+        assert!(descends(&[Sub(1, u128::MAX)], 1, u128::MAX));
+        assert!(!descends(&[Sub(1, 0)], 1, 8));
+        assert!(!descends(&[Sub(2, 9), Copy(2)], 1, 8));
+    }
+
+    #[test]
+    fn countdown_bounds_respect_order_width_and_strictness() {
+        use super::{countdown_bound, unsigned_literal, BinOp::*, Const, IntTy::*, Operand};
+        assert_eq!(countdown_bound(&Gt, false, 6), Some((0, 7)));
+        assert_eq!(countdown_bound(&Le, true, 7), Some((0, 7)));
+        assert_eq!(countdown_bound(&Lt, false, 7), Some((1, 7)));
+        assert_eq!(countdown_bound(&Ge, true, 6), Some((1, 7)));
+        assert_eq!(countdown_bound(&Eq, false, 0), Some((1, 1)));
+        assert_eq!(countdown_bound(&Ne, true, 7), Some((1, 7)));
+        assert_eq!(countdown_bound(&Ge, false, 0), None);
+        assert_eq!(countdown_bound(&Gt, false, u128::MAX), None);
+        assert_eq!(countdown_bound(&Le, true, u128::MAX), Some((0, u128::MAX)));
+        assert_eq!(countdown_bound(&Add, false, 7), None);
+        let literal = |n, ty| Operand::Const(Const::Int(n, ty));
+        assert_eq!(unsigned_literal(&literal(255, U8), U8), Some(255));
+        assert_eq!(unsigned_literal(&literal(256, U8), U8), None);
+        assert_eq!(unsigned_literal(&literal(7, I8), I8), None);
+        assert_eq!(unsigned_literal(&literal(7, U16), U8), None);
     }
 
     #[test]

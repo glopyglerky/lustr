@@ -401,6 +401,9 @@ pub struct Program {
     /// Imported metadata's actual stable identities, indexed by this shared
     /// request's crate handles. Nominal reads must not hash a session index.
     pub imported_crates: HashMap<CrateId, StableCrateHash>,
+    /// Imported inherent methods are keyed by nominal identity. They
+    /// have linkage but no local body or root value namespace binding.
+    pub imported_methods: HashMap<(DefId, Sym), DefId>,
     /// Each function's stable identity, in `fns` order (the `Vec<DefId>` side
     /// table of docs/ARCH.md section 1.7). User Adts carry their `DefId` in
     /// `defs` and in the type store, where `TyKind::Adt(DefId, ArgsId)` reads it.
@@ -3565,6 +3568,7 @@ fn collect_with_definitions_inner(
         krate: crate_ids.local,
         stable_crate: crate_ids.stable,
         imported_crates: HashMap::default(),
+        imported_methods: HashMap::default(),
         fn_defs: Vec::new(),
         def_by_hash: Default::default(),
         std_fns: Vec::new(),

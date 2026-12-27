@@ -4610,54 +4610,145 @@ impl<'a> Parser<'a> {
         ["::", "core", "future", name].map(|s| PathSeg::plain(self.interner.intern(s))).to_vec()
     }
 
-    // Construct typed closure environments in the same arena as the
-    // user's expressions. Nested frames have consumed their own awaits.
-    // The child is created lazily and the continuation remains owned by
-    // the frame until the child completes or the frame is cancelled.
-    fn async_frame(&mut self, body: BlockId, first: usize, is_move: bool, ret: Option<TyId>, span: Span, captures: Vec<Stmt>) -> ExprId {
-        let mut args = Vec::new();
-        let mut params = Vec::new();
-        let block = &mut self.ast.blocks[body.0 as usize];
-        let forward = block.stmts.is_empty() && block.tail_attrs.is_empty()
-            && block.tail.is_some_and(|e| matches!(self.ast.exprs[e.0 as usize], Expr::Await(_)));
-        if forward && let Some(tail) = block.tail.take()
-            && let Expr::Await(value) = self.ast.exprs[tail.0 as usize]
-        {
-            block.tail = Some(value);
-            block.stmts = captures;
-            let start = self.push_expr(Expr::Block(body), span);
-            self.ast.exprs[tail.0 as usize] = Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: start };
-            args.push(tail);
-        } else {
-            // Only split an unconditional first statement. The existing
-            // let pattern, annotation and else branch remain in the
-            // continuation and are checked against the child's output.
-            let first_await = match block.stmts.first() {
-                Some(Stmt::Expr { expr, semi: true, attrs })
-                | Some(Stmt::Let { init: Some(expr), attrs, .. }) if attrs.is_empty() => Some(*expr),
-                _ => None,
-            };
-            block.stmts.splice(..0, captures);
-            if let Some(expr) = first_await
-                && let Expr::Await(value) = self.ast.exprs[expr.0 as usize]
-            {
-                let result = self.interner.intern("$await_output");
-                let site = self.ast.expr_spans[expr.0 as usize];
-                // Await yields a value. A bare path would be a place, so
-                // `let _ = child.await` would keep the result alive until
-                // the end of the continuation instead of this statement.
-                let output = self.push_expr(Expr::Path(vec![PathSeg::plain(result)]), site);
-                let moved = self.push_block(Block {
-                    inner_attrs: vec![], stmts: vec![], tail: Some(output), tail_attrs: vec![], span: site,
-                });
-                self.ast.exprs[expr.0 as usize] = Expr::Block(moved);
-                let pat = self.push_pat(Pat::Binding { name: result, mutable: false, by_ref: false }, site);
-                params.push(ClosureParam { pat, ty: None, attrs: vec![], span: site });
-                args.push(self.push_expr(Expr::Closure { is_move, is_async: false, params: vec![], ret: None, body: value }, site));
+    fn future_call(&mut self, name: &str, args: Vec<ExprId>, span: Span) -> ExprId {
+        let path = self.future_path(name);
+        let callee = self.push_expr(Expr::Path(path), span);
+        self.push_expr(Expr::Call { callee, args }, span)
+    }
+
+    // A direct call argument or the awaited future itself is passed by
+    // value. Do not add an artificial use after that transfer. Ordinary
+    // uses in the continuation still go through move and borrow checking.
+    fn async_transfers(&self, expr: ExprId, taken: &mut std::collections::HashSet<Sym>) {
+        let expr = match *self.ast.expr(expr) {
+            Expr::Await(child) => child,
+            _ => expr,
+        };
+        let args = match self.ast.expr(expr) {
+            Expr::Call { args, .. } | Expr::MethodCall { args, .. } => args.as_slice(),
+            _ => std::slice::from_ref(&expr),
+        };
+        for &arg in args {
+            if let Expr::Path(path) = self.ast.expr(arg) && let [seg] = path.as_slice() {
+                taken.insert(seg.name);
             }
         }
-        // In an expression context only an immediately-ready child can
-        // be eliminated. A concrete Ready<T> parameter enforces this.
+    }
+
+    // A move closure would otherwise capture just a Copy field, or
+    // nothing for an unused guard. Read each binding by shared reference
+    // in reverse declaration order, so cancellation owns and drops the
+    // whole local. The borrow ends before the original statement runs.
+    fn async_locals(&mut self, prefix: &[Stmt], child: ExprId) -> Vec<Stmt> {
+        let mut keep = Vec::new();
+        let mut taken = std::collections::HashSet::new();
+        self.async_transfers(child, &mut taken);
+        let mut visible = std::collections::HashSet::new();
+        for stmt in prefix.iter().rev() {
+            let (pat, init, span) = match stmt {
+                Stmt::Let { pat, init: Some(init), attrs, span, .. } if attrs.is_empty() => (*pat, *init, *span),
+                Stmt::Expr { expr, attrs, .. } if attrs.is_empty() => {
+                    self.async_transfers(*expr, &mut taken);
+                    continue;
+                }
+                _ => continue,
+            };
+            let mut pats = vec![pat];
+            while let Some(pat) = pats.pop() {
+                let name = match self.ast.pat(pat) {
+                    Pat::Binding { name, .. } => *name,
+                    Pat::At { name, inner, .. } => {
+                        pats.push(*inner);
+                        *name
+                    }
+                    Pat::Tuple(items) | Pat::TupleStruct { elems: items, .. } => {
+                        pats.extend(items);
+                        continue;
+                    }
+                    Pat::Struct { fields, .. } => {
+                        pats.extend(fields.iter().map(|(_, p)| p));
+                        continue;
+                    }
+                    Pat::Ref { inner, .. } | Pat::Paren(inner) => {
+                        pats.push(*inner);
+                        continue;
+                    }
+                    Pat::Or(items) => {
+                        pats.extend(items.first());
+                        continue;
+                    }
+                    Pat::Slice { prefix, middle, suffix } => {
+                        pats.extend(prefix);
+                        pats.extend(middle);
+                        pats.extend(suffix);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let shadowed = !visible.insert(name);
+                if taken.remove(&name) { continue; }
+                if shadowed {
+                    self.defer(not_yet("L0405", span, "retaining a shadowed local across an await"));
+                    continue;
+                }
+                let place = self.push_expr(Expr::Path(vec![PathSeg::plain(name)]), span);
+                let borrow = self.push_expr(Expr::Ref { mutable: false, raw: false, expr: place }, span);
+                let wildcard = self.push_pat(Pat::Wild, span);
+                keep.push(Stmt::Let { pat: wildcard, ty: None, init: Some(borrow), els: None, attrs: vec![], span });
+            }
+            // Matching a place with a wildcard need not move that place.
+            if !matches!(self.ast.expr(init), Expr::Path(_)) || matches!(self.ast.pat(pat), Pat::Binding { by_ref: false, .. }) {
+                self.async_transfers(init, &mut taken);
+            }
+        }
+        keep
+    }
+
+    // Split unconditional statement and tail awaits from right to left.
+    // A continuation returns the next frame, except the last one which
+    // returns the user's output. Only the outer thunk runs on first poll.
+    fn async_frame(&mut self, body: BlockId, first: usize, is_move: bool, ret: Option<TyId>, span: Span, captures: Vec<Stmt>) -> ExprId {
+        let block = &mut self.ast.blocks[body.0 as usize];
+        block.stmts.splice(..0, captures);
+        let mut stmts = std::mem::take(&mut block.stmts);
+        let mut tail = block.tail.take();
+        let mut tail_attrs = std::mem::take(&mut block.tail_attrs);
+        let mut suspended = false;
+        for index in (0..=stmts.len()).rev() {
+            let expr = match stmts.get(index) {
+                Some(Stmt::Expr { expr, semi: true, attrs })
+                | Some(Stmt::Let { init: Some(expr), attrs, .. }) if attrs.is_empty() => *expr,
+                None if tail_attrs.is_empty() && tail.is_some() => tail.unwrap(),
+                _ => continue,
+            };
+            let Expr::Await(child) = *self.ast.expr(expr) else { continue };
+            let site = self.ast.expr_spans[expr.0 as usize];
+            let result = self.interner.intern("$await_output");
+            // Yield an rvalue so a wildcard drops the result at the end
+            // of this statement. Keep the original pattern, type and else.
+            let output = self.push_expr(Expr::Path(vec![PathSeg::plain(result)]), site);
+            let moved = self.push_block(Block {
+                inner_attrs: vec![], stmts: vec![], tail: Some(output), tail_attrs: vec![], span: site,
+            });
+            self.ast.exprs[expr.0 as usize] = Expr::Block(moved);
+            let pat = self.push_pat(Pat::Binding { name: result, mutable: false, by_ref: false }, site);
+            let params = vec![ClosureParam { pat, ty: None, attrs: vec![], span: site }];
+            let mut continuation = self.async_locals(&stmts[..index], child);
+            continuation.extend(stmts.drain(index..));
+            let rest = self.push_block(Block {
+                inner_attrs: vec![], stmts: continuation, tail, tail_attrs: std::mem::take(&mut tail_attrs), span,
+            });
+            let rest = self.push_expr(Expr::Block(rest), span);
+            let run = self.push_expr(Expr::Closure {
+                is_move: true, is_async: false, params, ret: if suspended { None } else { ret }, body: rest,
+            }, site);
+            let adapter = if suspended { "__lustr_chain" } else { "__lustr_then" };
+            tail = Some(self.future_call(adapter, vec![child, run], site));
+            suspended = true;
+        }
+        // Nested frames already consumed their awaits. In any remaining
+        // expression context the concrete Ready<T> parameter still rules
+        // out suspending under a branch, loop or other expression.
         for i in first..self.ast.exprs.len() {
             if let Expr::Await(value) = self.ast.exprs[i] {
                 let path = self.future_path("__lustr_ready");
@@ -4665,16 +4756,19 @@ impl<'a> Parser<'a> {
                 self.ast.exprs[i] = Expr::Call { callee, args: vec![value] };
             }
         }
-        if forward {
-            let path = self.future_path("__lustr_forward");
-            let callee = self.push_expr(Expr::Path(path), span);
-            return self.push_expr(Expr::Call { callee, args }, span);
-        }
-        let path = self.future_path(if args.is_empty() { "__lustr_defer" } else { "__lustr_then" });
-        let callee = self.push_expr(Expr::Path(path), span);
-        let block = self.push_expr(Expr::Block(body), span);
-        args.push(self.push_expr(Expr::Closure { is_move, is_async: false, params, ret, body: block }, span));
-        self.push_expr(Expr::Call { callee, args }, span)
+        let block = &mut self.ast.blocks[body.0 as usize];
+        block.stmts = stmts;
+        block.tail = tail;
+        block.tail_attrs = tail_attrs;
+        // The outer block now includes the generated continuation chain.
+        let depth = self.block_kids_depth(self.ast.block(body)).saturating_add(1);
+        self.note_depth(depth, span);
+        self.depths.blocks[body.0 as usize] = depth;
+        let start = self.push_expr(Expr::Block(body), span);
+        let thunk = self.push_expr(Expr::Closure {
+            is_move, is_async: false, params: vec![], ret: if suspended { None } else { ret }, body: start,
+        }, span);
+        self.future_call(if suspended { "__lustr_forward" } else { "__lustr_defer" }, vec![thunk], span)
     }
 
     fn closure_expr(&mut self, start: Span) -> PResult<ExprId> {

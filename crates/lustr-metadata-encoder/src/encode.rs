@@ -8,7 +8,7 @@ use core::hash::{Hash, Hasher};
 use md5::{Digest, Md5};
 use twox_hash::XxHash3_128;
 
-use crate::identity::{function_path_hash, function_symbol, stable_crate_id};
+use crate::identity::{function_path_hash, sole_impl_hash, stable_crate_id, value_symbol};
 use crate::table::{Table, TableBuilder};
 use crate::upstream::codec::Encoder;
 use crate::upstream::mem_encoder::MemEncoder;
@@ -157,9 +157,29 @@ pub(crate) fn encode(
     let mut definitions = Vec::with_capacity(input.functions.len());
     let mut mappings = Vec::with_capacity(input.emitted.len());
     let first_function = if family.is_some() { projection::FIRST_FUNCTION } else { 1 };
+    let first_record = first_function + input.functions.len() as u32;
+    let mut inherent = None;
+    if let Some((name, span)) = input.functions.iter().find_map(|f| f.receiver.as_ref()) {
+        let mut id = first_record;
+        let mut owner = None;
+        for record in input.records {
+            if record.definition.name == *name { owner = Some((id, record)); }
+            id += 1 + (record.fields.len() + record.parameters.len()) as u32;
+        }
+        let (owner, record) = owner.ok_or("missing inherent impl record")?;
+        inherent = Some(projection::Inherent { id, owner, record, span: *span, methods: Vec::new() });
+    }
+    let mut children = Vec::new();
     for (n, function) in input.functions.iter().enumerate() {
         let index = first_function + n as u32;
-        let hash = function_path_hash(stable_id, &function.name);
+        let parent = if function.receiver.is_some() {
+            inherent.as_mut().unwrap().methods.push(index);
+            sole_impl_hash(stable_id)
+        } else {
+            children.push(index);
+            stable_id
+        };
+        let hash = function_path_hash(parent, &function.name);
         if path_map.insert(&hash, &index).is_some() {
             return Err("metadata DefPathHash collision; the original definition allocation cannot continue".into());
         }
@@ -167,7 +187,7 @@ pub(crate) fn encode(
         if link {
             mappings.push(SymbolMapping { definition: function.definition, rust_def_index: index,
                 rust_def_path_hash: hash, native_symbol: emitted[&function.definition].clone(),
-                rust_symbol: function_symbol(&function.name, input.crate_name, stable_id), public: function.public });
+                rust_symbol: value_symbol(&function.name, input.crate_name, stable_id, function.receiver.as_ref().map(|r| r.0.as_str())), public: function.public });
         }
     }
 
@@ -204,21 +224,23 @@ pub(crate) fn encode(
         let index = index as usize;
         cx.table("def_path_hashes").set(index, &hash.to_le_bytes());
         cx.fact("def_keys", index, |cx| {
-            cx.opaque.emit_u8(1); cx.local_def(0);
+            cx.opaque.emit_u8(1);
+            cx.local_def(if function.receiver.is_some() { inherent.as_ref().unwrap().id } else { 0 });
             cx.opaque.emit_u8(6); // Original DefPathData::ValueNs
             cx.symbol(&function.name);
             cx.opaque.emit_u32(0);
         });
     }
-    let mut children: Vec<u32> = definitions.iter().map(|&(index, _)| index).collect();
+    if let Some(implementation) = &inherent {
+        implementation.write(&mut cx, stable_id, &mut path_map)?;
+    }
     let (traits, impls) = if let Some(family) = family {
         projection::encode_family(&mut cx, sdk, stable_id, &mut path_map, &mut children, family)?
     } else {
         (Array::EMPTY, Array::EMPTY)
     };
     if !input.records.is_empty() {
-        let first_record = first_function + input.functions.len() as u32;
-        projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children, first_record, input.records)?;
+        projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children, first_record, input.records, sdk)?;
     }
     cx.array_fact("module_children_non_reexports", 0, &children, |cx, &id| cx.local_def(id));
     cx.table("def_kind").set(0, &[1]); // FixedSizeEncoding: Mod + 1.
@@ -229,7 +251,12 @@ pub(crate) fn encode(
 
     for (function, &(def_index, _)) in input.functions.iter().zip(&definitions) {
         let index = def_index as usize;
-        cx.table("def_kind").set(index, &[12]); // FixedSizeEncoding: Fn + 1.
+        let implementation = function.receiver.as_ref().map(|_| inherent.as_ref().unwrap());
+        if implementation.is_some() {
+            cx.fact("assoc_container", index, |cx| cx.opaque.emit_u8(1)); // InherentImpl
+            cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+        }
+        cx.table("def_kind").set(index, &[if implementation.is_some() { 15 } else { 12 }]);
         cx.fact("def_span", index, |cx| cx.span(function.span));
         cx.fact("def_ident_span", index, |cx| cx.span(function.name_span));
         // Rust retains source doc comments for downstream exported definitions.
@@ -248,14 +275,18 @@ pub(crate) fn encode(
         cx.fact("fn_sig", index, |cx| {
             cx.opaque.emit_usize(0); // Binder bound vars, original order.
             cx.opaque.emit_usize(function.parameters.len() + 1);
-            for ty in function.parameters.iter().map(|param| param.ty).chain([function.result]) {
+            if let Some(implementation) = implementation {
+                implementation.self_type(cx, stable_id);
+            }
+            for ty in function.parameters.iter().skip(usize::from(implementation.is_some())).map(|param| param.ty).chain([function.result]) {
                 cx.opaque.emit_raw_bytes(ty.metadata_tags());
             }
             cx.opaque.emit_u8(2 | (1 << 6)); // Rust packed ABI + safe.
             cx.opaque.emit_u8(u8::MAX); // No splatted argument.
         });
         cx.fact("generics_of", index, |cx| {
-            cx.opaque.emit_u8(0); // parent None
+            cx.opaque.emit_u8(u8::from(implementation.is_some()));
+            if let Some(implementation) = implementation { cx.def(implementation.id); }
             cx.opaque.emit_usize(0); // parent_count
             cx.opaque.emit_usize(0); // own_params
             cx.opaque.emit_usize(0); // param_def_id_to_index
@@ -264,7 +295,8 @@ pub(crate) fn encode(
             cx.opaque.emit_u8(0); // has_late_bound_regions None
         });
         cx.fact("explicit_clauses_of", index, |cx| {
-            cx.opaque.emit_u8(0); // parent None
+            cx.opaque.emit_u8(u8::from(implementation.is_some()));
+            if let Some(implementation) = implementation { cx.def(implementation.id); }
             cx.opaque.emit_usize(0); // actually no clauses
         });
         cx.fact("type_of", index, |cx| {
