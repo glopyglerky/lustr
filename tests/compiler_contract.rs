@@ -4817,9 +4817,11 @@ fn cargo_native_pure_library_checks_guards_before_emitting_division() {
     let policy = r#"#![no_std]
 pub fn share(n: u16) -> u16 { if n == 0 { 0 } else { 12345 / n } }
 pub fn leftover(n: u16) -> u16 { if n != 0 { 12345 % n } else { 0 } }
+pub fn ratio(a: i8, d: i8) -> i8 { if d > 0 { a / d } else { 0 } }
+pub fn balance(a: i8, d: i8) -> i8 { if 0 >= d { 0 } else { a % d } }
 "#;
     f.source("quotas/src/lib.rs", policy);
-    f.source("src/main.rs", "fn main(){ let _n = quotas::share(0) ^ quotas::leftover(7); }\n");
+    f.source("src/main.rs", "fn main(){ let _n = quotas::share(0) ^ quotas::leftover(7); let _s = quotas::ratio(17,3) ^ quotas::balance(17,3); }\n");
     let proof_log = f.root.join("proofs");
     let compile = |op: &str| {
         let mut cmd = f.native_cargo();
@@ -4841,6 +4843,12 @@ pub fn leftover(n: u16) -> u16 { if n != 0 { 12345 % n } else { 0 } }
         assert_eq!(quotas::share(n), 12345u16.checked_div(n).unwrap_or(0));
         assert_eq!(quotas::leftover(n), 12345u16.checked_rem(n).unwrap_or(0));
     }
+    for a in i8::MIN..=i8::MAX {
+        for d in i8::MIN..=i8::MAX {
+            assert_eq!(quotas::ratio(a, d), if d > 0 { a / d } else { 0 });
+            assert_eq!(quotas::balance(a, d), if d > 0 { a % d } else { 0 });
+        }
+    }
 }
 "#);
     let reader = f.root.join("reader");
@@ -4857,6 +4865,10 @@ pub fn leftover(n: u16) -> u16 { if n != 0 { 12345 % n } else { 0 } }
     assert_eq!(proofs.lines().count(), 4);
     for (label, invalid) in [
         ("inverted", policy.replace("n == 0", "n != 0")),
+        ("min-div", policy.replace("d > 0", "d != 0")),
+        ("min-rem", policy.replace("0 >= d", "0 == d")),
+        ("zero-div", policy.replace("d > 0", "d >= 0")),
+        ("zero-rem", policy.replace("0 >= d", "0 > d")),
         ("unguarded", policy.replace("if n != 0 { 12345 % n } else { 0 }", "12345 % n")),
     ] {
         f.source("quotas/src/lib.rs", &invalid);
@@ -4937,6 +4949,8 @@ fn cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs() {
         ("dispatch", "fn dispatch(go:bool,ready:bool) { if go && ready { assert!(go); } } fn main(){dispatch(true,true);}"),
         ("deny", "fn dispatch(go:bool) { if go {return;} assert!(!go); } fn main(){dispatch(false);}"),
         ("assert-divisor", "fn quota(n:u32)->u32 { if n==0 {return 0;} assert!(n!=0); 80/n } fn main(){let _n=quota(4);}"),
+        ("separate", "fn safe(a:bool,b:bool){if a {assert!(a);} if b {assert!(b);}} fn main(){safe(true,false);}"),
+        ("signed-literal", "fn safe(a:i32)->i32{a/2} fn main(){let _q=safe(10);}"),
         ("dead-panic", "fn safe(n:u32){if n==0 {if n!=0 {panic!(\"bad\");}}} fn main(){safe(0);}"),
     ] {
         f.source("src/main.rs", valid);
@@ -4948,6 +4962,8 @@ fn cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs() {
     for (label, invalid) in [
         ("inverted-assert", "fn bad(go:bool){if go {assert!(!go);}} fn main(){bad(false);}"),
         ("joined-assert", "fn bad(go:bool,ready:bool){if go || ready {assert!(go);}} fn main(){bad(true,true);}"),
+        ("partial", "fn bad(a:bool,b:bool){if a {assert!(a);} if b {assert!(a);}} fn main(){bad(true,true);}"),
+        ("negative-div", "fn bad(x:i32,d:i32)->i32 { if d<0 {x/d} else {0} } fn main(){let _n=bad(7,2);}"),
         ("wrong-assert", "fn bad(go:bool,ready:bool){if ready {assert!(go);}} fn main(){bad(true,true);}"),
         ("overwritten-assert", "fn bad(mut go:bool){if go {go=false;assert!(go);}} fn main(){bad(false);}"),
         ("assert-false", "fn main(){assert!(false);}"),

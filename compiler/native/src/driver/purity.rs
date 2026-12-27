@@ -93,13 +93,17 @@ fn scalar(o: &Operand) -> Option<u32> {
     }
 }
 
-// Split on one unchanged parameter. The hypothesis is "false" for a
-// boolean or "zero" for an integer. A test whose value is unknown keeps
-// both successors, including any paths admitted by a conservative join.
+// Zero and Other partition an unchanged input (false and true for a
+// boolean). MinusOne is a separate, exact signed overflow hypothesis.
+// An unknown comparison must retain both successors.
+#[derive(Clone, Copy, PartialEq)]
+enum Input { Zero, Other, MinusOne }
+
 fn under_guard(
-    block: &crate::ir::BlockData, parameter: u32, zero: bool, incoming: Option<(u32, bool)>,
+    block: &crate::ir::BlockData, parameter: u32, input: Input, incoming: Option<(u32, bool)>,
 ) -> Option<usize> {
     let Terminator::If(test, yes, no) = &block.term else { return None };
+    let zero = input == Input::Zero;
     let branch = |when_zero| Some(super::nonzero::target(yes.0 as usize, no.0 as usize, zero, when_zero));
     let mut test = scalar(test)?;
     if test == parameter { return branch(false); }
@@ -112,6 +116,20 @@ fn under_guard(
                         if test == parameter { return branch(false); }
                     }
                     Rvalue::Un(UnOp::Not, o) if scalar(o) == Some(parameter) => return branch(true),
+                    Rvalue::Bin(op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b)
+                        if input != Input::Other =>
+                    {
+                        let reversed = if scalar(a) == Some(parameter) && matches!(b, Operand::Const(Const::Int(0, _))) {
+                            false
+                        } else if scalar(b) == Some(parameter) && matches!(a, Operand::Const(Const::Int(0, _))) {
+                            true
+                        } else {
+                            return None;
+                        };
+                        let take = super::nonzero::ordered_zero(input == Input::MinusOne, reversed,
+                            matches!(op, BinOp::Lt | BinOp::Le), matches!(op, BinOp::Le | BinOp::Ge));
+                        return Some(if take { yes.0 as usize } else { no.0 as usize });
+                    }
                     Rvalue::Bin(op @ (BinOp::Eq | BinOp::Ne), a, b) => {
                         let constant = if scalar(a) == Some(parameter) { b }
                             else if scalar(b) == Some(parameter) { a }
@@ -152,7 +170,7 @@ struct Cut {
 // Track the tested boolean on an incoming edge. This covers the join
 // that lowering introduces for && and ||. A second incompatible input
 // discards the fact and schedules the block again with both paths open.
-fn reach(body: &Body<'_>, graph: &[Vec<usize>], parameter: u32, zero: bool) -> Cut {
+fn reach(body: &Body<'_>, graph: &[Vec<usize>], parameter: u32, input: Input) -> Cut {
     let mut edges = Vec::new();
     let mut incoming = vec![None; graph.len()];
     let mut possible = vec![false; graph.len()];
@@ -160,7 +178,7 @@ fn reach(body: &Body<'_>, graph: &[Vec<usize>], parameter: u32, zero: bool) -> C
     let mut pending = vec![0usize];
     while let Some(i) = pending.pop() {
         let block = &body.blocks[i];
-        let selected = under_guard(block, parameter, zero, incoming[i]);
+        let selected = under_guard(block, parameter, input, incoming[i]);
         for &to in &graph[i] {
             if selected.is_some_and(|target| to != target) { continue; }
             edges.push((i, to));
@@ -181,29 +199,44 @@ fn reach(body: &Body<'_>, graph: &[Vec<usize>], parameter: u32, zero: bool) -> C
     Cut { edges, possible }
 }
 
-fn prove_nonzero(body: &Body<'_>, graph: &[Vec<usize>], divisor: u32, sites: &[usize]) -> bool {
+fn safe_divisor(body: &Body<'_>, graph: &[Vec<usize>], divisor: u32, sites: &[usize]) -> bool {
     let Some(decl) = body.locals.get(divisor as usize) else { return false };
-    // Signed MIN / -1 and MIN % -1 also panic, so nonzero is insufficient.
-    if !matches!(body.tys.kind(decl.ty), TyKind::Int(t) if !t.signed()) || !stable(body, divisor) {
-        return false;
+    let TyKind::Int(ty) = body.tys.kind(decl.ty) else { return false };
+    if !stable(body, divisor) { return false; }
+    let zero = reach(body, graph, divisor, Input::Zero);
+    if !ty.signed() {
+        return super::nonzero::separates(&zero.edges, &zero.possible, sites);
     }
-    let cut = reach(body, graph, divisor, true);
-    super::nonzero::separates(&cut.edges, &cut.possible, sites)
+    // MIN / -1 and MIN % -1 panic, including without overflow checks.
+    // Exclude -1 for every numerator, without assuming anything about it.
+    let minus_one = reach(body, graph, divisor, Input::MinusOne);
+    super::nonzero::covers(&zero.edges, &zero.possible, &minus_one.edges, &minus_one.possible, sites)
 }
 
 fn excludes_panics(body: &Body<'_>, graph: &[Vec<usize>], failures: &[usize]) -> bool {
     if failures.is_empty() { return true; }
+    let mut pending = failures.to_vec();
     for id in 1..=body.arg_count {
         let Some(decl) = body.locals.get(id) else { return false };
         let Ok(parameter) = u32::try_from(id) else { return false };
         if !matches!(body.tys.kind(decl.ty), TyKind::Int(_) | TyKind::Bool) || !stable(body, parameter) {
             continue;
         }
-        let zero = reach(body, graph, parameter, true);
-        let other = reach(body, graph, parameter, false);
-        if super::nonzero::covers(&zero.edges, &zero.possible, &other.edges, &other.possible, failures) {
-            return true;
+        let zero = reach(body, graph, parameter, Input::Zero);
+        let other = reach(body, graph, parameter, Input::Other);
+        // Independent assertions can have independent witnesses. Both
+        // halves for any one site must refer to the SAME parameter.
+        let mut covered = Vec::new();
+        pending.retain(|&i| {
+            if zero.possible[i] || other.possible[i] { return true; }
+            covered.push(i);
+            false
+        });
+        if !covered.is_empty()
+            && !super::nonzero::covers(&zero.edges, &zero.possible, &other.edges, &other.possible, &covered) {
+            return false;
         }
+        if pending.is_empty() { return true; }
     }
     false
 }
@@ -236,7 +269,9 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
                     if local(place) && operand(x) && operand(y) =>
                 {
                     if let Operand::Const(Const::Int(bits, ty)) = y {
-                        if *bits == 0 || ty.signed() || (ty.bits() < 128 && *bits >= (1u128 << ty.bits())) {
+                        // Accept only positive values representable by the operand type.
+                        let width = ty.bits() - if ty.signed() { 1 } else { 0 };
+                        if *bits == 0 || (width < 128 && *bits >= (1u128 << width)) {
                             return Err("divisor needs a range proof");
                         }
                     } else {
@@ -283,7 +318,7 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
         return Err("an assertion or panic is reachable or lacks a proof");
     }
     for (divisor, sites) in divisors {
-        if !prove_nonzero(body, &edges, divisor, &sites) {
+        if !safe_divisor(body, &edges, divisor, &sites) {
             return Err("division or remainder needs a nonzero and overflow proof on every path");
         }
     }

@@ -25,6 +25,14 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+P4/P5 extend the scalar proof in `43efa54a` with separate exclusion of
+zero and negative one for signed division and remainder, plus independent
+witnesses for distinct assertions. The LLVM path requires the current
+program witness. The [verification record](native-verification.md) describes
+the controls and their limits. blueFe `fc186347` now rejects changes to
+out-of-line module files between check and build. General library metadata,
+async execution and end-to-end platform properties remain open.
+
 P1/P2/P3 now preserve relative module-local standard macro imports in
 core-prelude tests and describe boxed sized pointees in native debug
 information. The metadata path can check primitive operations with 128-bit

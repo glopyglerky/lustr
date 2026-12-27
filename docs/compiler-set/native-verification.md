@@ -27,7 +27,11 @@ It checks that every selected target produced evidence in both phases,
 checks the source and output hashes, and joins each dependency to an earlier
 proved artifact. It follows ordinary dependencies outside the workspace,
 rejects ambiguous or duplicate evidence, and checks the same target roots,
-package manifests and lockfile across both phases. No Rust SDK comparison is needed to use the command.
+package manifests and lockfile across both phases. The runner also checks
+the files and expansion dependencies from compiler dep-info, tracked
+environment reads and target features. A change to a child module can
+invalidate the report without touching the crate root. Use a stable,
+trusted checkout. No Rust SDK comparison is needed to use the command.
 
 An accepted example uses a guard to rule out division by zero.
 
@@ -56,20 +60,24 @@ input or that the quotient meets a product requirement.
   certification.
   Unwind cleanup can be skipped only for an operation whose totality is
   discharged. Every normally reachable successor must be represented.
-* **Arithmetic.** Unsigned division and remainder require a nonzero constant
-  or an immutable-in-the-IR parameter proved nonzero at every use. Under the
-  zero hypothesis, a direct equality or inequality against zero fixes the
-  branch. An unknown condition admits both successors. A proposed set of reachable
-  blocks has to contain the entry, be closed under the resulting edges and
-  exclude each division site. Writes to the parameter invalidate this
-  argument. Signed division needs an additional overflow argument and is
-  refused. The current guard inference is intentionally incomplete.
-* **Assertions.** For a body with panic sites, the checker looks for one
-  unchanged boolean or integer argument that separates every failure from
-  the entry. It checks both false and true, or both zero and nonzero. On
-  a short-circuit path it can track the boolean tested on the incoming
-  edge. A second incoming edge that disagrees discards the fact and
-  reopens the block. Both sets of possible paths must exclude every panic.
+* **Arithmetic.** Division and remainder require a positive representable
+  constant or an unchanged parameter. The compiler tests reachability with
+  that parameter set to zero. For signed operations it also checks a separate
+  case with the divisor set to negative one. Both operations can panic on
+  the minimum signed integer and negative one, even with overflow checks
+  disabled. An unsigned nonzero guard suffices. A signed positive guard
+  suffices, while a signed nonzero guard alone fails. The analysis does
+  not yet infer a narrower range for the numerator.
+  For each exceptional input, the checker evaluates direct comparisons
+  against zero in either operand order. An unknown condition admits both
+  successors. The reachable set must contain the entry, be closed under
+  those edges and exclude every division or remainder site for that input.
+* **Assertions.** For each failure site the checker looks for an unchanged
+  boolean or integer argument. Both cases for that same argument, false
+  and true or zero and nonzero, must exclude the site. Two separate
+  assertions may use different arguments. On a short-circuit path the
+  checker can track the boolean tested on the incoming edge. A second
+  incoming edge that disagrees discards the fact and reopens the block.
   The proof therefore covers the guard in the following example even
   for callers that pass false. Replacing `assert!(allowed)` with
   `assert!(!allowed)` makes the proof fail.
@@ -113,7 +121,7 @@ Root source hashes do not describe an entire repository or all macro inputs.
 
 ## Verified arithmetic across crates
 
-A verified library can export guarded unsigned division and remainder.
+A verified library can export guarded integer division and remainder.
 
 ```rust
 #![no_std]
@@ -121,7 +129,18 @@ A verified library can export guarded unsigned division and remainder.
 pub fn share(n: u16) -> u16 {
     if n == 0 { 0 } else { 12345 / n }
 }
+
+pub fn ratio(a: i8, d: i8) -> i8 {
+    if d > 0 { a / d } else { 0 }
+}
 ```
+
+The [installed Cargo test](../../tests/compiler_contract.rs) links a separate
+Rust caller against the native archive. It compares both signed operations
+for all 65,536 pairs of 8-bit inputs and both unsigned operations for all
+65,536 divisors of a fixed 16-bit numerator. These 262,144 comparisons cover
+the four test functions. Weakened signed guards must fail at compile time
+and leave the previous executable and proof log unchanged.
 
 The compiler discards the previous program's witness on preparation. Only
 a successful check of all current bodies, effects and local calls can
@@ -174,10 +193,11 @@ python3 -B tools/verification/abi/verify.py --kit "$PACKAGE/toolchain"
 
 The [decision record](evidence/native-verification-20261227/decisions.json)
 covers the publication transitions, the rank validator and a path-length
-bound, branch selection, reachability under a zero hypothesis, and
+bound, branch selection, signed comparisons against zero in either order,
+reachability under an exceptional input hypothesis, and
 exclusion of failure paths under both input conditions. Removing the
-closure check, allowing equal ranks, reversing the branch, skipping the
-second input condition or reporting success after a failed sync each
+closure check, allowing equal ranks, reversing the branch, swapping the
+ordered comparison, skipping the second input condition or reporting success after a failed sync each
 broke the proof.
 Filesystem controls inject every rename and sync failure for batches with
 zero through two sidecars. Verus and Z3 run during qualification. Ordinary

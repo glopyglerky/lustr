@@ -5102,7 +5102,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..6a52dd88d9bc83e5f3e7f5a56ebc9f1c
          // locals 8.. hold &l2, &l5, &l6, &l7 for the four prints.
          let ref_i64 = body.tys.mk_ref(false, i64_ty);
 diff --git a/src/cgen/ll.rs b/src/cgen/ll.rs
-index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997ea09f09f4 100644
+index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..87bd0405d0e64652174fb8bc845fe771cc1a66b5 100644
 --- a/src/cgen/ll.rs
 +++ b/src/cgen/ll.rs
 @@ -19,6 +19,7 @@
@@ -5433,19 +5433,23 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
          d.push_str(&allocas);
          d.push_str(&entry);
          d.push_str(&flags);
-@@ -1396,6 +1493,11 @@ impl FnGen<'_, '_> {
+@@ -1396,6 +1493,15 @@ impl FnGen<'_, '_> {
                      (Sub, true) => "fsub",
                      (Mul, true) => "fmul",
                      (Div, true) => "fdiv",
-+                    // LLVM integer division by zero is undefined. Require
-+                    // the checked nonzero witness for this exact program.
-+                    (Div | Rem, false) if matches!(at, CTy::Int(i) if !i.signed()) && self.p.totality.get().is_some() => {
-+                        if *op == Div { "udiv" } else { "urem" }
++                    // Require the program's own proof excluding zero and
++                    // the signed MIN / -1 and MIN % -1 exceptional cases.
++                    (Div | Rem, false) if self.p.totality.get().is_some() => {
++                        let CTy::Int(i) = at else { return false };
++                        match (i.signed(), *op == Div) {
++                            (false, true) => "udiv", (false, false) => "urem",
++                            (true, true) => "sdiv", (true, false) => "srem",
++                        }
 +                    }
                      (BitAnd, false) => "and",
                      (BitOr, false) => "or",
                      (BitXor, false) => "xor",
-@@ -1722,7 +1824,8 @@ impl FnGen<'_, '_> {
+@@ -1722,7 +1828,8 @@ impl FnGen<'_, '_> {
          self.note_callee(f);
          let id = names::fn_tag(self.slots.of(f));
          self.ll_note_proto(f, &id);
@@ -5455,7 +5459,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
          ll.conts += 1;
          let k = ll.conts;
          let mut vals: Vec<String> = Vec::new();
-@@ -1731,7 +1834,7 @@ impl FnGen<'_, '_> {
+@@ -1731,7 +1838,7 @@ impl FnGen<'_, '_> {
          let mut temps: Vec<(String, u64)> = Vec::new();
          ll.decls.insert("declare void @llvm.lifetime.start.p0(i64, ptr)".into());
          ll.decls.insert("declare void @llvm.lifetime.end.p0(i64, ptr)".into());
@@ -5464,7 +5468,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
          // A moved whole local passed by pointer goes as itself: the caller never reads it
          // again (its flag is clear), so the callee may own that memory, as rustc does.
          let direct: Vec<bool> = args
-@@ -1765,10 +1868,10 @@ impl FnGen<'_, '_> {
+@@ -1765,10 +1872,10 @@ impl FnGen<'_, '_> {
              }
          }
          for (j, (a, pt)) in args.iter().zip(&pts).enumerate() {
@@ -5477,7 +5481,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
                      let ext = if ext.is_empty() { String::new() } else { format!("{ext} ") };
                      vals.push(format!("{t} {ext}{v}"));
                  }
-@@ -1830,7 +1933,7 @@ impl FnGen<'_, '_> {
+@@ -1830,7 +1937,7 @@ impl FnGen<'_, '_> {
              _ => "void".into(),
          };
          let assign = if ret_ty == "void" { String::new() } else { format!("%v{k} = ") };
@@ -5486,7 +5490,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
          match unwind {
              Some(u) => {
                  ll.pads.insert(u);
-@@ -1874,7 +1977,11 @@ impl FnGen<'_, '_> {
+@@ -1874,7 +1981,11 @@ impl FnGen<'_, '_> {
          let (da, dalign) = self.ll_addr(ll, &dp);
          match rp {
              Pass::Scalar(t, _) => {
@@ -5499,7 +5503,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
              }
              Pass::Bits(n) => {
                  let _ = writeln!(ll.body, "  store {} %v{k}, ptr {da}, align {}", bits_types(n).0, dalign.min(n));
-@@ -1909,6 +2016,70 @@ impl FnGen<'_, '_> {
+@@ -1909,6 +2020,70 @@ impl FnGen<'_, '_> {
          true
      }
  
@@ -5570,7 +5574,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
      /// For each block, the locals whose drop flag may be set at its terminator: a write to a
      /// local (an assign to it or a part, a call result) may set its flag; a move of the whole
      /// local or its drop clears it. A move this does not model counts as still set, so a
-@@ -2620,9 +2791,8 @@ impl FnGen<'_, '_> {
+@@ -2620,9 +2795,8 @@ impl FnGen<'_, '_> {
          true
      }
  
@@ -5582,7 +5586,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
      fn ll_native_builtin(&mut self, ll: &mut Ll, b: Builtin, args: &[Operand], dest: &Place) -> bool {
          use Builtin as B;
          let p = self.p;
-@@ -2630,10 +2800,77 @@ impl FnGen<'_, '_> {
+@@ -2630,10 +2804,77 @@ impl FnGen<'_, '_> {
              return false;
          }
          let Some(dp) = self.ll_plan(ll, dest) else { return false };
@@ -5661,7 +5665,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
          let usize_dest = dp.ty == CTy::Int(IntTy::Usize);
          let bool_dest = dp.ty == CTy::Bool;
          // The value: `Word(i64 value)` or `Str(ptr, len)`.
-@@ -2939,7 +3176,7 @@ fn source_fn_attrs(p: &Program, f: LocalDefId) -> String {
+@@ -2939,7 +3180,7 @@ fn source_fn_attrs(p: &Program, f: LocalDefId) -> String {
                  if let crate::ast::AttrInput::List(_, trees) = &a.input {
                      for t in trees {
                          if let TokenTree::Token(t) = t
@@ -5670,7 +5674,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
                          {
                              match p.name(n) {
                                  "always" => how = " alwaysinline",
-@@ -3066,11 +3303,16 @@ fn ll_proto(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3066,11 +3307,16 @@ fn ll_proto(p: &Program, f: LocalDefId, id: &str) -> String {
  
  /// The LLVM declaration of written fn `f`'s internal ABI entry `fl_<id>`: the types and
  /// extension attributes of its definition (`FnGen::ll_define`).
@@ -5689,7 +5693,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
          Pass::Scalar(t, ext) => {
              if ext.is_empty() {
                  t.to_string()
-@@ -3087,7 +3329,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3087,7 +3333,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
          Pass::Skip => "void".into(),
      };
      for &t in &info.params {
@@ -5698,7 +5702,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
              Pass::Skip => {}
              Pass::Scalar(t, ext) => params.push(if ext.is_empty() { t.to_string() } else { format!("{t} {ext}") }),
              Pass::Bits(n) => params.push(bits_types(n).0.into()),
-@@ -3098,7 +3340,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3098,7 +3344,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
      if crate::check::caller::is_track_caller(p, f) {
          params.push("ptr, i64".into());
      }
@@ -5707,7 +5711,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
  }
  
  /// The line that ends an LLVM unit's plain C prelude (only its wrappers' types): what
-@@ -3253,6 +3495,16 @@ impl CRefs {
+@@ -3253,6 +3499,16 @@ impl CRefs {
          self.tramps.extend(&other.tramps);
      }
  
@@ -5724,7 +5728,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
      /// The C of LLVM fn `id`'s `code` this build needs: its wrapper when some text calls it
      /// or its trampoline is needed (the trampoline calls the wrapper), the trampoline when
      /// some text names it, the `fl_` prototype with the wrapper. Empty when neither.
-@@ -3351,6 +3603,11 @@ impl Adapters {
+@@ -3351,6 +3607,11 @@ impl Adapters {
  /// The `.ll` text of one release fn unit: the declarations its fns name (each once) and
  /// their definitions, then an `available_externally` copy of each fn in `inl`
  /// (`ll_inline_set`). Empty when no fn of the unit has LLVM IR.
@@ -5736,7 +5740,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
  pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> String {
      if slots.iter().all(|&s| fns[s].ll.is_empty()) {
          return String::new();
-@@ -3371,24 +3628,37 @@ pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> S
+@@ -3371,24 +3632,37 @@ pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> S
          .iter()
          .chain(inl)
          .filter_map(|&s| {
@@ -5782,7 +5786,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..bf2e42ba2983994ceb938c0c0ce0997e
      }
      // `LUST_LL_COPY=internal` (measurement): copies are the unit's own internal fns instead,
      // as release C's static copies are, so a training build counts each unit's copy in its
-@@ -3467,6 +3737,36 @@ mod tests {
+@@ -3467,6 +3741,36 @@ mod tests {
          assert_eq!(out, want);
      }
  
@@ -15452,10 +15456,10 @@ index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..01df94e574338ad8a822704f3c166fae
 +}
 diff --git a/src/driver/nonzero.rs b/src/driver/nonzero.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b18c8b7d868850beb2c6fcde945d742c001db058
+index 0000000000000000000000000000000000000000..a74b7756089c143d4b6f65bf6a27589fc1b3037d
 --- /dev/null
 +++ b/src/driver/nonzero.rs
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,61 @@
 +//! Validate a proposed over-approximation of reachable blocks for one
 +//! input condition. Each checked set contains the entry, is closed under
 +//! the selected successors and excludes every listed failure site.
@@ -15508,6 +15512,14 @@ index 0000000000000000000000000000000000000000..b18c8b7d868850beb2c6fcde945d742c
 +    zero_seen.len() == other_seen.len()
 +        && separates(zero_edges, zero_seen, sites)
 +        && separates(other_edges, other_seen, sites)
++}
++
++// Compare the exact divisor hypothesis (-1 or 0) with zero. Reversed
++// places the constant on the left. Inclusive admits equality.
++pub(super) fn ordered_zero(negative: bool, reversed: bool, less: bool, inclusive: bool) -> bool
++// proof: ordered_zero
++{
++    if negative { less != reversed } else { inclusive }
 +}
 diff --git a/src/driver/patch.rs b/src/driver/patch.rs
 index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61de63caa6 100644
@@ -15807,10 +15819,10 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
      /// as collect does (before mono, so no concrete vtable is asked for).
 diff --git a/src/driver/purity.rs b/src/driver/purity.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..dec3f970c038393bc906e97807a74d3dbd4db713
+index 0000000000000000000000000000000000000000..484cd06521276285db6cc995681c7262b3eeb875
 --- /dev/null
 +++ b/src/driver/purity.rs
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,374 @@
 +//! An opt-in proof over the checked, borrow-checked IR. The only effects
 +//! admitted by this contract are local scalar operations and calls whose
 +//! callees have the same contract. Every normal path must terminate.
@@ -15906,13 +15918,17 @@ index 0000000000000000000000000000000000000000..dec3f970c038393bc906e97807a74d3d
 +    }
 +}
 +
-+// Split on one unchanged parameter. The hypothesis is "false" for a
-+// boolean or "zero" for an integer. A test whose value is unknown keeps
-+// both successors, including any paths admitted by a conservative join.
++// Zero and Other partition an unchanged input (false and true for a
++// boolean). MinusOne is a separate, exact signed overflow hypothesis.
++// An unknown comparison must retain both successors.
++#[derive(Clone, Copy, PartialEq)]
++enum Input { Zero, Other, MinusOne }
++
 +fn under_guard(
-+    block: &crate::ir::BlockData, parameter: u32, zero: bool, incoming: Option<(u32, bool)>,
++    block: &crate::ir::BlockData, parameter: u32, input: Input, incoming: Option<(u32, bool)>,
 +) -> Option<usize> {
 +    let Terminator::If(test, yes, no) = &block.term else { return None };
++    let zero = input == Input::Zero;
 +    let branch = |when_zero| Some(super::nonzero::target(yes.0 as usize, no.0 as usize, zero, when_zero));
 +    let mut test = scalar(test)?;
 +    if test == parameter { return branch(false); }
@@ -15925,6 +15941,20 @@ index 0000000000000000000000000000000000000000..dec3f970c038393bc906e97807a74d3d
 +                        if test == parameter { return branch(false); }
 +                    }
 +                    Rvalue::Un(UnOp::Not, o) if scalar(o) == Some(parameter) => return branch(true),
++                    Rvalue::Bin(op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b)
++                        if input != Input::Other =>
++                    {
++                        let reversed = if scalar(a) == Some(parameter) && matches!(b, Operand::Const(Const::Int(0, _))) {
++                            false
++                        } else if scalar(b) == Some(parameter) && matches!(a, Operand::Const(Const::Int(0, _))) {
++                            true
++                        } else {
++                            return None;
++                        };
++                        let take = super::nonzero::ordered_zero(input == Input::MinusOne, reversed,
++                            matches!(op, BinOp::Lt | BinOp::Le), matches!(op, BinOp::Le | BinOp::Ge));
++                        return Some(if take { yes.0 as usize } else { no.0 as usize });
++                    }
 +                    Rvalue::Bin(op @ (BinOp::Eq | BinOp::Ne), a, b) => {
 +                        let constant = if scalar(a) == Some(parameter) { b }
 +                            else if scalar(b) == Some(parameter) { a }
@@ -15965,7 +15995,7 @@ index 0000000000000000000000000000000000000000..dec3f970c038393bc906e97807a74d3d
 +// Track the tested boolean on an incoming edge. This covers the join
 +// that lowering introduces for && and ||. A second incompatible input
 +// discards the fact and schedules the block again with both paths open.
-+fn reach(body: &Body<'_>, graph: &[Vec<usize>], parameter: u32, zero: bool) -> Cut {
++fn reach(body: &Body<'_>, graph: &[Vec<usize>], parameter: u32, input: Input) -> Cut {
 +    let mut edges = Vec::new();
 +    let mut incoming = vec![None; graph.len()];
 +    let mut possible = vec![false; graph.len()];
@@ -15973,7 +16003,7 @@ index 0000000000000000000000000000000000000000..dec3f970c038393bc906e97807a74d3d
 +    let mut pending = vec![0usize];
 +    while let Some(i) = pending.pop() {
 +        let block = &body.blocks[i];
-+        let selected = under_guard(block, parameter, zero, incoming[i]);
++        let selected = under_guard(block, parameter, input, incoming[i]);
 +        for &to in &graph[i] {
 +            if selected.is_some_and(|target| to != target) { continue; }
 +            edges.push((i, to));
@@ -15994,29 +16024,44 @@ index 0000000000000000000000000000000000000000..dec3f970c038393bc906e97807a74d3d
 +    Cut { edges, possible }
 +}
 +
-+fn prove_nonzero(body: &Body<'_>, graph: &[Vec<usize>], divisor: u32, sites: &[usize]) -> bool {
++fn safe_divisor(body: &Body<'_>, graph: &[Vec<usize>], divisor: u32, sites: &[usize]) -> bool {
 +    let Some(decl) = body.locals.get(divisor as usize) else { return false };
-+    // Signed MIN / -1 and MIN % -1 also panic, so nonzero is insufficient.
-+    if !matches!(body.tys.kind(decl.ty), TyKind::Int(t) if !t.signed()) || !stable(body, divisor) {
-+        return false;
++    let TyKind::Int(ty) = body.tys.kind(decl.ty) else { return false };
++    if !stable(body, divisor) { return false; }
++    let zero = reach(body, graph, divisor, Input::Zero);
++    if !ty.signed() {
++        return super::nonzero::separates(&zero.edges, &zero.possible, sites);
 +    }
-+    let cut = reach(body, graph, divisor, true);
-+    super::nonzero::separates(&cut.edges, &cut.possible, sites)
++    // MIN / -1 and MIN % -1 panic, including without overflow checks.
++    // Exclude -1 for every numerator, without assuming anything about it.
++    let minus_one = reach(body, graph, divisor, Input::MinusOne);
++    super::nonzero::covers(&zero.edges, &zero.possible, &minus_one.edges, &minus_one.possible, sites)
 +}
 +
 +fn excludes_panics(body: &Body<'_>, graph: &[Vec<usize>], failures: &[usize]) -> bool {
 +    if failures.is_empty() { return true; }
++    let mut pending = failures.to_vec();
 +    for id in 1..=body.arg_count {
 +        let Some(decl) = body.locals.get(id) else { return false };
 +        let Ok(parameter) = u32::try_from(id) else { return false };
 +        if !matches!(body.tys.kind(decl.ty), TyKind::Int(_) | TyKind::Bool) || !stable(body, parameter) {
 +            continue;
 +        }
-+        let zero = reach(body, graph, parameter, true);
-+        let other = reach(body, graph, parameter, false);
-+        if super::nonzero::covers(&zero.edges, &zero.possible, &other.edges, &other.possible, failures) {
-+            return true;
++        let zero = reach(body, graph, parameter, Input::Zero);
++        let other = reach(body, graph, parameter, Input::Other);
++        // Independent assertions can have independent witnesses. Both
++        // halves for any one site must refer to the SAME parameter.
++        let mut covered = Vec::new();
++        pending.retain(|&i| {
++            if zero.possible[i] || other.possible[i] { return true; }
++            covered.push(i);
++            false
++        });
++        if !covered.is_empty()
++            && !super::nonzero::covers(&zero.edges, &zero.possible, &other.edges, &other.possible, &covered) {
++            return false;
 +        }
++        if pending.is_empty() { return true; }
 +    }
 +    false
 +}
@@ -16049,7 +16094,9 @@ index 0000000000000000000000000000000000000000..dec3f970c038393bc906e97807a74d3d
 +                    if local(place) && operand(x) && operand(y) =>
 +                {
 +                    if let Operand::Const(Const::Int(bits, ty)) = y {
-+                        if *bits == 0 || ty.signed() || (ty.bits() < 128 && *bits >= (1u128 << ty.bits())) {
++                        // Accept only positive values representable by the operand type.
++                        let width = ty.bits() - if ty.signed() { 1 } else { 0 };
++                        if *bits == 0 || (width < 128 && *bits >= (1u128 << width)) {
 +                            return Err("divisor needs a range proof");
 +                        }
 +                    } else {
@@ -16096,7 +16143,7 @@ index 0000000000000000000000000000000000000000..dec3f970c038393bc906e97807a74d3d
 +        return Err("an assertion or panic is reachable or lacks a proof");
 +    }
 +    for (divisor, sites) in divisors {
-+        if !prove_nonzero(body, &edges, divisor, &sites) {
++        if !safe_divisor(body, &edges, divisor, &sites) {
 +            return Err("division or remainder needs a nonzero and overflow proof on every path");
 +        }
 +    }

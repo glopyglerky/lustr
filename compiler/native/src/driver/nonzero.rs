@@ -51,3 +51,11 @@ pub(super) fn covers(
         && separates(zero_edges, zero_seen, sites)
         && separates(other_edges, other_seen, sites)
 }
+
+// Compare the exact divisor hypothesis (-1 or 0) with zero. Reversed
+// places the constant on the left. Inclusive admits equality.
+pub(super) fn ordered_zero(negative: bool, reversed: bool, less: bool, inclusive: bool) -> bool
+// proof: ordered_zero
+{
+    if negative { less != reversed } else { inclusive }
+}

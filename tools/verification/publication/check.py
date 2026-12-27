@@ -77,9 +77,20 @@ def ranking_proof(source):
 
 
 def nonzero_proof(source):
-    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', source) or source.count("fn ") != 3:
+    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', source) or source.count("fn ") != 4:
         raise ValueError("unexpected nonzero checker inventory")
     annotations = {
+        "-> bool\n// proof: ordered_zero": """-> (result: bool)
+        ensures result == ({
+            let divisor: int = if negative { -1 } else { 0 };
+            let lhs: int = if reversed { 0 } else { divisor };
+            let rhs: int = if reversed { divisor } else { 0 };
+            if less {
+                if inclusive { lhs <= rhs } else { lhs < rhs }
+            } else {
+                if inclusive { lhs >= rhs } else { lhs > rhs }
+            }
+        }),""",
         "-> usize\n// proof: target": """-> (result: usize)
         ensures result == (if zero { if true_when_zero { yes } else { no } }
                            else { if true_when_zero { no } else { yes } }),""",
@@ -132,6 +143,9 @@ def prove(root, output):
     if proof.count(omitted) != 1:
         raise ValueError("input coverage control missing")
     one_sided = proof.replace(omitted, "")
+    if proof.count("less != reversed") != 1:
+        raise ValueError("ordered comparison control missing")
+    wrong_order = proof.replace("less != reversed", "less == reversed")
     reversed_test = proof.replace("if zero == true_when_zero", "if zero != true_when_zero")
     fault = "if success { Decision::Durable } else { Decision::DurabilityUnknown }"
     if proof.count(fault) != 1:
@@ -141,7 +155,8 @@ def prove(root, output):
     env.update(RUSTUP_TOOLCHAIN=TOOLCHAIN, VERUS_Z3_PATH=str(root / "z3"))
     with tempfile.TemporaryDirectory(prefix="publication-proof-") as tmp:
         for name, text, expected, phrase in [
-            ("order", proof, 0, "13 verified, 0 errors"),
+            ("order", proof, 0, "14 verified, 0 errors"),
+            ("wrong_order", wrong_order, 1, "postcondition not satisfied"),
             ("one_sided", one_sided, 1, "postcondition not satisfied"),
             ("reversed_test", reversed_test, 1, "postcondition not satisfied"),
             ("open_cut", open_cut, 1, "invariant not satisfied"),
@@ -158,8 +173,8 @@ def prove(root, output):
     record = dict(schema="lustr-publication-proof-v1", source_sha256=digest(source.encode()),
                   proof_sha256=digest(proof.encode()), checker_manifest_sha256=digest(pins.encode()),
                   toolchain=TOOLCHAIN, verified=["first", "advance", "validates", "path_bound", "separates", "no_zero_path",
-                                                  "target", "covers", "no_failure_path"], false_success_rejected=True,
-                  one_sided_rejected=True, reversed_test_rejected=True,
+                                                  "target", "ordered_zero", "covers", "no_failure_path"], false_success_rejected=True,
+                  one_sided_rejected=True, reversed_test_rejected=True, wrong_order_rejected=True,
                   nonzero_source_sha256=digest(nonzero.encode()), open_cut_rejected=True,
                   rank_source_sha256=digest(ranking.encode()), equal_ranks_rejected=True,
                   filesystem_verified=False, full_compiler_verified=False)

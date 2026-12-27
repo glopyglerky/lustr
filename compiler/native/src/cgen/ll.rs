@@ -1493,10 +1493,14 @@ impl FnGen<'_, '_> {
                     (Sub, true) => "fsub",
                     (Mul, true) => "fmul",
                     (Div, true) => "fdiv",
-                    // LLVM integer division by zero is undefined. Require
-                    // the checked nonzero witness for this exact program.
-                    (Div | Rem, false) if matches!(at, CTy::Int(i) if !i.signed()) && self.p.totality.get().is_some() => {
-                        if *op == Div { "udiv" } else { "urem" }
+                    // Require the program's own proof excluding zero and
+                    // the signed MIN / -1 and MIN % -1 exceptional cases.
+                    (Div | Rem, false) if self.p.totality.get().is_some() => {
+                        let CTy::Int(i) = at else { return false };
+                        match (i.signed(), *op == Div) {
+                            (false, true) => "udiv", (false, false) => "urem",
+                            (true, true) => "sdiv", (true, false) => "srem",
+                        }
                     }
                     (BitAnd, false) => "and",
                     (BitOr, false) => "or",

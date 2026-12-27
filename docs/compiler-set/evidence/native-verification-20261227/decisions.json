@@ -4,10 +4,10 @@
   "false_success_rejected": true,
   "filesystem_verified": false,
   "full_compiler_verified": false,
-  "nonzero_source_sha256": "9bbea70c0aeba9533087da315a5418d5b47e6c70d2ab7ba82b7033df858a3dd5",
+  "nonzero_source_sha256": "ddd65829d73ed30e0fed67e93c43d706ccd46f32fb8ea57c148969c769298d2e",
   "one_sided_rejected": true,
   "open_cut_rejected": true,
-  "proof_sha256": "eeddf201c2332131a8509af8ab8c163831d93c40487a466f42608d992f3282cd",
+  "proof_sha256": "be3e3b84a1ef905058367bf697687aaa61fc598c5f0566d0f3210eee99a63a62",
   "rank_source_sha256": "319f18bbb8d017152b807cf13339cfcbbedf3e4d1aede75f894fef5d8211635e",
   "reversed_test_rejected": true,
   "schema": "lustr-publication-proof-v1",
@@ -21,7 +21,9 @@
     "separates",
     "no_zero_path",
     "target",
+    "ordered_zero",
     "covers",
     "no_failure_path"
-  ]
+  ],
+  "wrong_order_rejected": true
 }
