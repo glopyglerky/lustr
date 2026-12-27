@@ -28733,6 +28733,16 @@ index 0000000000000000000000000000000000000000..7c3d224a1f42ca8864bb7c5ec941bfec
 +}
 +
 +fn main() {}
+diff --git a/tests/fail/await_in_non_async_closure.rs b/tests/fail/await_in_non_async_closure.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba313d478c481b545adf4809bd4349dcf07b2908
+--- /dev/null
++++ b/tests/fail/await_in_non_async_closure.rs
+@@ -0,0 +1,4 @@
++// expect: L0405
++fn main() {
++    let _future = async { let _closure = || core::future::ready(1).await; };
++}
 diff --git a/tests/fail/closure_reads_creator_item_bound.rs b/tests/fail/closure_reads_creator_item_bound.rs
 deleted file mode 100644
 index 73003c0034ae4f5ba3c37306400598aed9cd6ef1..0000000000000000000000000000000000000000
@@ -39517,7 +39527,7 @@ index 0000000000000000000000000000000000000000..d050497ab0ea3d8e2930d6cb66928c5d
 +    }
 +}
 diff --git a/tests/reject/async_block.rs b/tests/reject/async_block.rs
-index 6dcf897950e0ad54b99e352a2ab25ba01288507e..ba313d478c481b545adf4809bd4349dcf07b2908 100644
+index 6dcf897950e0ad54b99e352a2ab25ba01288507e..7421cc2ea69622fa557aba8c594aaecde664ae4c 100644
 --- a/tests/reject/async_block.rs
 +++ b/tests/reject/async_block.rs
 @@ -1,5 +1,4 @@
@@ -39525,7 +39535,7 @@ index 6dcf897950e0ad54b99e352a2ab25ba01288507e..ba313d478c481b545adf4809bd4349dc
  fn main() {
 -    let _f = async { 1 };
 -    println!("hi");
-+    let _future = async { let _closure = || core::future::ready(1).await; };
++    let _future = async { let _closure = async || core::future::ready(1).await; };
  }
 diff --git a/tests/reject/async_fn.rs b/tests/reject/async_fn.rs
 index 4cfa4c29eb08a1f46290655e0bf6bc17190d9cdd..f9b0d783f0326d675ec6d61f5f07b8984033c6cb 100644

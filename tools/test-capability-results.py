@@ -219,6 +219,17 @@ class ResultControls(unittest.TestCase):
                 with self.subTest(mutation=mutation is None), self.assertRaisesRegex(ValueError, "fixtures differ"):
                     Q.pinned_probes(root)
                 fixture.write_bytes(original)
+            negative = native / "tests/capabilities/rejected-async.rs"
+            method = negative.read_bytes()
+            for mutation in (method.replace(b"L0405", b"ok"), method + b"\n"):
+                negative.write_bytes(mutation)
+                with self.assertRaisesRegex(ValueError, "fixtures differ"):
+                    Q.pinned_probes(root)
+            negative.write_bytes(method)
+            negative.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "fixtures differ"):
+                Q.pinned_probes(root)
+            negative.chmod(0o644)
             loader = native / "scripts/test-capabilities.py"
             loader.write_text("# empty declaration probe\n")
             with self.assertRaisesRegex(ValueError, "declaration probe differs"):
