@@ -33,8 +33,8 @@ def column(bit):
 # OR and XOR operate on all Unicode lanes independently, with no carries.
 CHAR = tuple(column(bit) for bit in range(32))
 BOOL = "zeroext i1"
-RESULT = {"enabled": BOOL, "decide": BOOL, "choose": "i32", "route": "i32"}
-CALLS = {"enabled": (), "decide": ("enabled",), "choose": ("enabled",),
+RESULT = {"permits": BOOL, "enabled": BOOL, "decide": BOOL, "choose": "i32", "route": "i32"}
+CALLS = {"permits": (), "enabled": (), "decide": ("enabled",), "choose": ("enabled",),
          "route": ("decide", "choose")}
 
 
@@ -45,6 +45,7 @@ def specification(active):
     fallback = tuple(DOMAIN if z & (1 << i) else 0 for i in range(32))
     filtered = tuple((c & ~x) | (d & x) for c, d in zip(CHAR, fallback, strict=True))
     return {
+        "permits": (DOMAIN ^ x if active else 0,),
         "enabled": (DOMAIN ^ x if active else 0,),
         "decide": (DOMAIN if active else x,),
         "choose": filtered if active else fallback,

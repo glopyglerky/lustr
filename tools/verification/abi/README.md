@@ -16,7 +16,7 @@ fallback. The runner accepts no external fixture, model, or cached proof.
 
 ## Claim
 
-For each of the four functions in [the fixed two-crate fixture](verify.py),
+For each of the five functions in [the fixed two-crate fixture](verify.py),
 the emitted LLVM function terminates with the following result for every
 defined pair of Rust inputs. There are 2,224,128 pairs per function. The
 first input ranges over both booleans and the second over all 1,112,064
@@ -24,6 +24,7 @@ Unicode scalar values, including noncharacters and excluding surrogates.
 
 | Function of `a: bool` and `c: char` | Independent expected result |
 | --- | --- |
+| `gates::Gate::permits` (by-value receiver with field `a`) | True exactly when `a` and `c != 'x'` |
 | `gates::enabled` (private) | True exactly when `a` and `c != 'x'` |
 | `gates::decide` | True exactly when `a` or `c == 'x'` |
 | `gates::choose` | `c` when `a` and `c != 'x'`, otherwise `'z'` |
@@ -77,6 +78,13 @@ values through the complete call graph.
    procedure with `route(false, U+0000)` returning 122 instead of 0.
    A parser, build, or hash failure cannot satisfy this control.
 
+6. A C caller linked with the five exact renamed objects repeats the
+   computation on every defined input, including both values of the
+   single-field boolean receiver. It checks the loop count and each
+   result. A second link replaces only the method with its comparison
+   inverted. That executable must return 11 from the method check.
+   Compiler failures, signals and failures in other checks are rejected.
+
 ## Trust and limits
 
 The proof depends on the hand-written correspondence of the source and
@@ -89,8 +97,10 @@ its source provenance. Object replay connects the checked IR to the archive
 but cannot establish that Clang, symbol rewriting, linking or hardware
 preserve its semantics.
 
-No generated program runs here. Runtime and independent SDK interoperability
-checks live separately in
+The executable comparison depends on the C caller, the system linker
+and the host. It checks results for this finite domain. It cannot prove
+the absence of all other observable behaviors. Separate Rust consumer
+checks live in
 [`cargo_native_bool_char_signatures_are_distinct_from_same_width_integers`](../../../tests/compiler_contract.rs).
 This check makes no claim about other programs, invalid inputs, metadata
 semantics in general, other profiles or targets, unwinding, the Rust frontend,

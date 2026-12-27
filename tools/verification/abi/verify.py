@@ -16,9 +16,13 @@ from bitvectors import Counterexample, prove, require
 TARGET = "x86_64-unknown-linux-gnu"
 BUILD = ["build", "--frozen", "--jobs", "1", "--message-format=json"]
 PROFILE = {"debug_assertions": True, "overflow_checks": True, "panic_abort": True}
-CRATES = {"gates": ("enabled", "decide", "choose"), "relay": ("route",)}
+CRATES = {"gates": ("enabled", "decide", "choose", "permits"), "relay": ("route",)}
 FIXTURE = {
     "gates/src/lib.rs": """#![no_std]
+pub struct Gate { pub active: bool }
+impl Gate {
+    pub fn permits(self, ch: char) -> bool { self.active && ch != 'x' }
+}
 fn enabled(active: bool, ch: char) -> bool { active && ch != 'x' }
 pub fn decide(active: bool, ch: char) -> bool { !enabled(!active, ch) }
 pub fn choose(active: bool, ch: char) -> char { if enabled(active, ch) { ch } else { 'z' } }
@@ -134,8 +138,10 @@ def bind_artifacts(root, messages, reports, identities, run, assemble):
                             "symbols_sha256": digest(symbols), "functions": {}}
         for name, obj in objects.items():
             native[name], rust[name] = obj["native_symbol"], obj["rust_symbol"]
+            owner = "NtB2_4Gate" if name == "permits" else ""
+            prefix = "_RNvMC" if owner else "_RNvC"
             require(re.fullmatch(r"f_[0-9a-f]{16}", native[name]) and
-                    re.fullmatch(rf"_RNvC\w+_{len(crate)}{crate}{len(name)}{name}", rust[name]),
+                    re.fullmatch(rf"{prefix}\w+_{len(crate)}{crate}{owner}{len(name)}{name}", rust[name]),
                     f"{name} symbol binding")
             member = obj["member"]
             require(re.fullmatch(rf"{crate}_([0-9a-f]{{16}})\.o", member), "invalid member")
@@ -163,6 +169,64 @@ def bind_artifacts(root, messages, reports, identities, run, assemble):
 
     require(len(set(native.values())) == len(native), "duplicate native symbol")
     return modules, native, rust, artifacts
+
+
+def check_machine_code(root, env, run, reports, artifacts, rust):
+    """Execute the exact renamed archive members on the complete defined domain."""
+    objects = {}
+    for crate, data in artifacts.items():
+        for name, obj in data["functions"].items():
+            path = reports[crate][0] / "staging" / obj["member"]
+            require(digest(path) == obj["member_sha256"], "archive member changed before link")
+            objects[name] = path
+    # Use the scalar x86-64 call interface, including the single-field
+    # receiver. No Rust code is recompiled for the executable comparison.
+    declarations = []
+    for name in CRATES["gates"] + CRATES["relay"]:
+        ty = "_Bool" if name in ("permits", "enabled", "decide") else "unsigned"
+        declarations.append(f'extern {ty} {name}(_Bool, unsigned) __asm__("{rust[name]}");')
+    harness = ("\n".join(declarations) + r"""
+int main(void) {
+    unsigned pairs = 0;
+    for (unsigned a = 0; a < 2; ++a) {
+        for (unsigned c = 0; c < 0x110000; ++c) {
+            if (c >= 0xd800 && c <= 0xdfff) continue;
+            if (permits(a, c) != (a && c != 'x')) return 11;
+            if (enabled(a, c) != (a && c != 'x')) return 12;
+            if (decide(a, c) != (a || c == 'x')) return 13;
+            if (choose(a, c) != (a && c != 'x' ? c : 'z')) return 14;
+            if (route(a, c) != (!a && c != 'x' ? c : 'z')) return 15;
+            ++pairs;
+        }
+    }
+    return pairs == 2224128 ? 0 : 16;
+}
+""").encode("ascii")
+    run("clang", f"--target={TARGET}", "-O0", "-x", "c", "-c", "-", "-o", "check.o", data=harness)
+
+    def link_and_run(name, members, expected):
+        run("clang", f"--target={TARGET}", "check.o", *members.values(), "-o", name)
+        binary = root / name
+        result = subprocess.run([binary], cwd=root, env=env, capture_output=True, timeout=30)
+        require(result.returncode == expected and not result.stdout and not result.stderr,
+                f"{name} executable returned {result.returncode}, expected {expected}")
+        return digest(binary)
+
+    executable = link_and_run("abi", objects, 0)
+    # Change a single machine-code input, retaining the already checked
+    # caller and the real symbol. Failure must come from the receiver test.
+    ir = artifacts["gates"]["functions"]["permits"]["llvm_ir"]
+    require(ir.count("icmp ne i32 ") == 1, "unexpected receiver comparison")
+    mutant = ir.replace("icmp ne i32 ", "icmp eq i32 ")
+    run("clang", f"--target={TARGET}", "-Wno-override-module", "-O0", "-x", "ir", "-c", "-",
+        "-o", "fault.o", data=mutant.encode("ascii"))
+    run("llvm-objcopy", f"--redefine-syms={reports['gates'][0] / 'staging/symbols.map'}",
+        "fault.o", "mutated.o")
+    rejected = link_and_run("faulty", {**objects, "permits": root / "mutated.o"}, 11)
+    require(executable != rejected, "machine-code control reproduced the original executable")
+    return {"inputs_per_function": 2_224_128, "harness_sha256": sha(harness),
+            "executable_sha256": executable, "mutant_sha256": rejected,
+            "mutation": "Gate::permits char comparison inverted", "rejected_status": 11}
 
 
 def verify(kit, root):
@@ -218,20 +282,21 @@ def verify(kit, root):
     modules, native, rust, artifacts = bind_artifacts(root, messages, reports, identities, run, assemble)
     counts = prove(modules, native, rust)
     control = negative_control(modules, native, rust, assemble)
+    machine = check_machine_code(root, env, run, reports, artifacts, rust)
     require(all((root / p).read_bytes() == text.encode() for p, text in FIXTURE.items()),
             "build changed the fixture")
     require(all(digest(p) == identities[n] for n, p in inputs.items()), "verification inputs changed")
     return {
-        "schema": "lustr-bool-char-ir-v1", "target": TARGET, "profile": PROFILE,
+        "schema": "lustr-bool-char-ir-v2", "machine_code": machine, "target": TARGET, "profile": PROFILE,
         "cargo_args": BUILD, "trace": trace, "LUSTR_DENY_RUST_DRIVER": "1",
         "input_sha256": identities, "fixture_sha256": {p: sha(t.encode()) for p, t in FIXTURE.items()},
         "artifacts": artifacts, "verified_inputs_per_function": counts, "negative_control": control,
         "statement": {
             "inputs": "bool (i1 zeroext), char (i32 Unicode scalar), all pairs",
-            "outputs": "enabled and decide return bool, choose and route return char",
+            "outputs": "permits, enabled and decide return bool, choose and route return char",
             "property": "total and equal to bitvectors.specification on every input",
             "assumptions": "defined inputs, natural alignment, isolated stack slots, direct linked calls",
-            "scope": "LLVM IR only, no runtime or backend correctness claim",
+            "scope": "LLVM IR proof and exhaustive execution of these linked members only",
         },
     }
 
