@@ -9544,7 +9544,7 @@ index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..704232efe84a66e8dc2a5a6df93bdd26
      // method call by name (`1i32.add(2)`, `s.deref()`) needs the trait
      // imported, by name or by a glob of `std::ops`. Operator syntax does
 diff --git a/src/check/mod.rs b/src/check/mod.rs
-index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910eaf4e511 100644
+index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0f61ec55c0f63fa60e82d4122fe2400b29b36c53 100644
 --- a/src/check/mod.rs
 +++ b/src/check/mod.rs
 @@ -1367,6 +1367,8 @@ pub enum Res {
@@ -9668,7 +9668,28 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
              _ => None,
          }
      }
-@@ -12117,12 +12149,15 @@ impl<'p> Ctx<'p> {
+@@ -5651,7 +5683,19 @@ impl<'p> Ctx<'p> {
+                                 let bound_old = self.trail.get(trail..).unwrap_or(&[]).iter().any(|&v| {
+                                     if v >= generics::INFER_MARKER_BASE { v < consts } else { (v as usize) < vars }
+                                 });
+-                                if self.obl.note_requeued(trait_ref, span, depth, id, &args) || bound_old {
++                                // Only top-level variables allocated by this probe are
++                                // interchangeable across attempts. Keep all existing
++                                // variables, structured types and const arguments exact.
++                                let key = args.iter().map(|&arg| {
++                                    if let GenericArg::Ty(t) = arg
++                                        && let TyKind::Infer(v) = self.tys.kind(t)
++                                        && let Some(slot) = (v.index() as usize).checked_sub(vars)
++                                    {
++                                        return obligations::RequeueArg::Fresh(slot, v.1);
++                                    }
++                                    obligations::RequeueArg::Exact(arg)
++                                });
++                                if self.obl.note_requeued(trait_ref, span, depth, id, key) || bound_old {
+                                     progress = true;
+                                 } else {
+                                     self.obl.truncate(queued);
+@@ -12117,12 +12161,15 @@ impl<'p> Ctx<'p> {
              let bound = self.binding(Namespace::Value, name);
              if let BindingRes::Def(def) = bound
                  && p.binding_kind(def) == Some(DefsKind::Fn)
@@ -9685,7 +9706,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
                  match p.binding_kind(def) {
                      Some(DefsKind::Const) => {
                          if let Some(idx) = p.const_by_def(def) {
-@@ -12262,7 +12297,7 @@ impl<'p> Ctx<'p> {
+@@ -12262,7 +12309,7 @@ impl<'p> Ctx<'p> {
              }
              if self.name(segs[1].name) == "UNICODE_VERSION" {
                  use crate::ty::consteval::ConstValue;
@@ -9694,7 +9715,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
                  let u8t = int(IntTy::U8);
                  let ts = self.tys.intern_tys(&[u8t, u8t, u8t]);
                  let ty = self.tys.intern(TyKind::Tuple(ts));
-@@ -12904,6 +12939,13 @@ impl<'p> Ctx<'p> {
+@@ -12904,6 +12951,13 @@ impl<'p> Ctx<'p> {
              return Some(Res::Builtin(b));
          }
          if ty_name == k.Box {
@@ -9708,7 +9729,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
              if item == k.new {
                  return Some(Res::Builtin(Builtin::BoxNew));
              }
-@@ -14195,7 +14237,8 @@ impl<'p> Ctx<'p> {
+@@ -14195,7 +14249,8 @@ impl<'p> Ctx<'p> {
                      .builtin_item_res(def, cargs)
                      .or_else(|| self.prim_item_res(def, cargs))
                      .map(|(r, _, _)| r)
@@ -9718,7 +9739,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
              },
              _ => None,
          }
-@@ -14464,6 +14507,23 @@ impl<'p> Ctx<'p> {
+@@ -14464,6 +14519,23 @@ impl<'p> Ctx<'p> {
          if is_value {
              return self.value_call(e, callee, args, span);
          }
@@ -9742,7 +9763,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
          // `std::mem::drop(value)`: move the value and drop it now.
          // A user fn or body item named `drop` shadows the prelude
          // name, so the one-segment form checks those first.
-@@ -16621,6 +16681,21 @@ impl<'p> Ctx<'p> {
+@@ -16621,6 +16693,21 @@ impl<'p> Ctx<'p> {
      ) -> Ty {
          let p = self.p;
          let k = &*p.known;
@@ -9764,7 +9785,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
          // `Box` is a builtin deref step for method calls, as in
          // Rust. Its own `clone` is found before the step (it is
          // the one Box method this wave resolves at step zero),
-@@ -17542,7 +17617,7 @@ impl<'p> Ctx<'p> {
+@@ -17542,7 +17629,7 @@ impl<'p> Ctx<'p> {
              (_, TyKind::Error) => return ERROR,
              _ => None,
          };
@@ -9773,7 +9794,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
              Some((b, autoref, params, ret)) => {
                  if autoref != Autoref::None {
                      self.check_packed_borrow(recv, name_span);
-@@ -17635,6 +17710,20 @@ impl<'p> Ctx<'p> {
+@@ -17635,6 +17722,20 @@ impl<'p> Ctx<'p> {
      /// predicates, encoding; TRIAGE T8/T12). The receiver form
      /// follows std: ASCII predicates and case maps take `&self`,
      /// the Unicode predicates take `self`.
@@ -9794,7 +9815,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
      fn char_method(&mut self, name: Sym) -> Option<(Builtin, Autoref, Vec<Ty>, Ty)> {
          use Builtin as B;
          let k = &*self.p.known;
-@@ -19163,11 +19252,21 @@ impl<'p> Ctx<'p> {
+@@ -19163,11 +19264,21 @@ impl<'p> Ctx<'p> {
      }
  
      /// `assert_eq!`/`assert_ne!` operand types `a` and `b`: one type with
@@ -9817,7 +9838,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
          } else if self.unify(a, b) {
              let a = self.deep(a);
              if !has_eq(self.p, &self.tys, a) || !has_debug(self.p, &self.tys, a) {
-@@ -19566,13 +19665,18 @@ impl<'p> Ctx<'p> {
+@@ -19566,13 +19677,18 @@ impl<'p> Ctx<'p> {
          }
          let mut seen = vec![false; variant.fields.len()];
          for &(fname, fspan, fe) in fields {
@@ -9838,7 +9859,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
                      let want = if gen_args.is_empty() { variant.fields[i].ty } else { self.subst_norm(variant.fields[i].ty, &gen_args, fspan) };
                      self.expect_expr(fe, want);
                      self.reject_unsized_value(fe);
-@@ -24947,8 +25051,8 @@ impl<'p> Ctx<'p> {
+@@ -24947,8 +25063,8 @@ impl<'p> Ctx<'p> {
                  self.err(
                      "L0640",
                      span,
@@ -9849,7 +9870,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
                  );
              }
          }
-@@ -25536,7 +25640,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
+@@ -25536,7 +25652,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,
@@ -9865,6 +9886,68 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..2faeda3d7531b5f419286c5898ff7910
              }
          } else {
              match self.cx.resolve_assoc(segs, span) {
+diff --git a/src/check/obligations.rs b/src/check/obligations.rs
+index 298aed4950551fa1fe8597807870f617363285d5..41ddf847286aabde690a4016bb543afe1f975220 100644
+--- a/src/check/obligations.rs
++++ b/src/check/obligations.rs
+@@ -15,7 +15,7 @@
+ use crate::diag::Span;
+ use crate::intern::FxMap;
+ use crate::traits::ImplId;
+-use crate::ty::{AssocEqData, GenericArg, TraitRef, Ty};
++use crate::ty::{AssocEqData, GenericArg, InferKind, TraitRef, Ty};
+ 
+ /// One pending obligation plus the span that needs it.
+ #[derive(Clone, Copy, Debug)]
+@@ -38,6 +38,17 @@ pub enum Obligation {
+     StaticSource { ty: Ty, span: Span },
+ }
+ 
++/// Only for detecting a repeated selection. A probe may allocate a new,
++/// still unconstrained output each time (e.g. `F: FnMut() -> Poll<T>`
++/// before the closure signature is available). Compare such variables by
++/// their slot within this probe, preserving kind and aliasing. The solver
++/// and the queued predicates always use the original inference variables.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum RequeueArg {
++    Exact(GenericArg),
++    Fresh(usize, InferKind),
++}
++
+ /// The per-body work queue. Runs happen in `check/mod.rs`; see
+ /// the file header.
+ #[derive(Default)]
+@@ -45,7 +56,7 @@ pub struct Obligations {
+     queue: Vec<Obligation>,
+     /// The impl and args each re-queued trait obligation (trait
+     /// ref, span, depth) was last selected with; see `note_requeued`.
+-    requeued: FxMap<(TraitRef, Span, u16), (ImplId, Vec<GenericArg>)>,
++    requeued: FxMap<(TraitRef, Span, u16), (ImplId, Vec<RequeueArg>)>,
+     /// Obligations taken from the queue so far (each run round and
+     /// the literal fallback take them all): the queue's work count
+     /// (`Checked::queue_work`).
+@@ -121,15 +132,17 @@ impl Obligations {
+     /// same impl and args: the nested predicates of that selection
+     /// are queued, so this one repeats them and settles nothing.
+     /// A selection with other args (a variable got bound) is new.
+-    pub fn note_requeued(&mut self, trait_ref: TraitRef, span: Span, depth: u16, id: ImplId, args: &[GenericArg]) -> bool {
++    pub(super) fn note_requeued(
++        &mut self, trait_ref: TraitRef, span: Span, depth: u16, id: ImplId, args: impl Iterator<Item = RequeueArg> + Clone,
++    ) -> bool {
+         match self.requeued.get_mut(&(trait_ref, span, depth)) {
+-            Some(last) if last.0 == id && last.1 == args => false,
++            Some(last) if last.0 == id && last.1.iter().copied().eq(args.clone()) => false,
+             Some(last) => {
+-                *last = (id, args.to_vec());
++                *last = (id, args.collect());
+                 true
+             }
+             None => {
+-                self.requeued.insert((trait_ref, span, depth), (id, args.to_vec()));
++                self.requeued.insert((trait_ref, span, depth), (id, args.collect()));
+                 true
+             }
+         }
 diff --git a/src/check/outlives.rs b/src/check/outlives.rs
 index 01217ad379d1e563a95cc34dfccbfd4ce4fbebca..0f4b9c47c3f7d45ede04ee9ca6f4651964e782d7 100644
 --- a/src/check/outlives.rs

@@ -5683,7 +5683,19 @@ impl<'p> Ctx<'p> {
                                 let bound_old = self.trail.get(trail..).unwrap_or(&[]).iter().any(|&v| {
                                     if v >= generics::INFER_MARKER_BASE { v < consts } else { (v as usize) < vars }
                                 });
-                                if self.obl.note_requeued(trait_ref, span, depth, id, &args) || bound_old {
+                                // Only top-level variables allocated by this probe are
+                                // interchangeable across attempts. Keep all existing
+                                // variables, structured types and const arguments exact.
+                                let key = args.iter().map(|&arg| {
+                                    if let GenericArg::Ty(t) = arg
+                                        && let TyKind::Infer(v) = self.tys.kind(t)
+                                        && let Some(slot) = (v.index() as usize).checked_sub(vars)
+                                    {
+                                        return obligations::RequeueArg::Fresh(slot, v.1);
+                                    }
+                                    obligations::RequeueArg::Exact(arg)
+                                });
+                                if self.obl.note_requeued(trait_ref, span, depth, id, key) || bound_old {
                                     progress = true;
                                 } else {
                                     self.obl.truncate(queued);

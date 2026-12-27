@@ -15,7 +15,7 @@
 use crate::diag::Span;
 use crate::intern::FxMap;
 use crate::traits::ImplId;
-use crate::ty::{AssocEqData, GenericArg, TraitRef, Ty};
+use crate::ty::{AssocEqData, GenericArg, InferKind, TraitRef, Ty};
 
 /// One pending obligation plus the span that needs it.
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +38,17 @@ pub enum Obligation {
     StaticSource { ty: Ty, span: Span },
 }
 
+/// Only for detecting a repeated selection. A probe may allocate a new,
+/// still unconstrained output each time (e.g. `F: FnMut() -> Poll<T>`
+/// before the closure signature is available). Compare such variables by
+/// their slot within this probe, preserving kind and aliasing. The solver
+/// and the queued predicates always use the original inference variables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RequeueArg {
+    Exact(GenericArg),
+    Fresh(usize, InferKind),
+}
+
 /// The per-body work queue. Runs happen in `check/mod.rs`; see
 /// the file header.
 #[derive(Default)]
@@ -45,7 +56,7 @@ pub struct Obligations {
     queue: Vec<Obligation>,
     /// The impl and args each re-queued trait obligation (trait
     /// ref, span, depth) was last selected with; see `note_requeued`.
-    requeued: FxMap<(TraitRef, Span, u16), (ImplId, Vec<GenericArg>)>,
+    requeued: FxMap<(TraitRef, Span, u16), (ImplId, Vec<RequeueArg>)>,
     /// Obligations taken from the queue so far (each run round and
     /// the literal fallback take them all): the queue's work count
     /// (`Checked::queue_work`).
@@ -121,15 +132,17 @@ impl Obligations {
     /// same impl and args: the nested predicates of that selection
     /// are queued, so this one repeats them and settles nothing.
     /// A selection with other args (a variable got bound) is new.
-    pub fn note_requeued(&mut self, trait_ref: TraitRef, span: Span, depth: u16, id: ImplId, args: &[GenericArg]) -> bool {
+    pub(super) fn note_requeued(
+        &mut self, trait_ref: TraitRef, span: Span, depth: u16, id: ImplId, args: impl Iterator<Item = RequeueArg> + Clone,
+    ) -> bool {
         match self.requeued.get_mut(&(trait_ref, span, depth)) {
-            Some(last) if last.0 == id && last.1 == args => false,
+            Some(last) if last.0 == id && last.1.iter().copied().eq(args.clone()) => false,
             Some(last) => {
-                *last = (id, args.to_vec());
+                *last = (id, args.collect());
                 true
             }
             None => {
-                self.requeued.insert((trait_ref, span, depth), (id, args.to_vec()));
+                self.requeued.insert((trait_ref, span, depth), (id, args.collect()));
                 true
             }
         }

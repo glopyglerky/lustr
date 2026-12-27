@@ -1,6 +1,6 @@
 # Exact candidate source identities; this does not admit a release.
 reference_revision = "240e08d91d4aed0299639f6f11fd522912b248f9"
 reference_tree = "0ab1b09815802894e6078de0af59273cbdf46cb0"
-patch_blob = "7f87f4a222db74fd8a49d97a6481051dab41c95e"
-integrated_tree = "32e6fab5760d6ef39eb1b7c44b4889ef519ac8ac"
-qualification_blob = "0c6e98fdf629db30778b6c3a0a713ef4b7c7034e"
+patch_blob = "b1c331c0f81e583b22f73727241e1c5a7f1bb921"
+integrated_tree = "42dee30b40a3ff971772c9a212a7b6a3c53e1ba2"
+qualification_blob = "6f9b0d5f6e9a5532175dddfa06709270e3e21b80"

@@ -5932,6 +5932,15 @@ fn main() {
         "start\nwait 6\nresume 6\nwait 7\ncancel\ndrop 8\ndrop 7\nend\n",
     );
     run("resumed", source, Some(expected));
+    // Wrapping poll_fn in an async function adds another Future selection
+    // while the nested closure output is still being inferred.
+    let nested = source
+        .replace("fn step(n: u32) -> impl Future<Output = u32>", "async fn step(n: u32) -> u32")
+        .replace("    })\n}", "    }).await\n}");
+    assert!(nested.contains("}).await"));
+    run("nested", &nested, Some(expected));
+    run("wrong-closure-output", &nested.replace("Poll::Ready(n + 1)", "Poll::Ready(false)"), None);
+    run("nested-repair", &nested, Some(expected));
     run("wrong-second-output", &source.replace("let b: u32", "let b: bool"), None);
     run("second-not-future", &source.replace("step(a).await", "42u32.await"), None);
     run("use-after-move", &source.replace("guard.n + b", "drop(guard); guard.n + b"), None);
