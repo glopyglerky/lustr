@@ -4772,9 +4772,24 @@ fn cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs() {
         assert_eq!(proofs(), rows);
     }
     f.succeeds("execute", &mut Command::new(&binary));
+    for (label, body) in [
+        ("guard-zero", "if x == 0 { 0 } else { 84 / x }"),
+        ("guard-inverse", "if 0 != x { 84 % x } else { 1 }"),
+        ("constant", "x / 7"),
+    ] {
+        f.source("src/main.rs", &format!("fn ratio(x: u32) -> u32 {{ {body} }} fn main() {{ let _n = ratio(3); }}"));
+        for op in ["check", "build"] {
+            run(label, op, None, "worker.sock");
+        }
+        f.succeeds(&format!("{label}-run"), &mut Command::new(&binary));
+    }
     for (label, invalid) in [
         ("io", "fn main() { println!(\"forbidden\"); }"),
         ("loop", "fn main() { loop {} }"),
+        ("inverted", "fn bad(x:u32)->u32 { if x == 0 { 10/x } else { 0 } } fn main(){let _n=bad(1);}"),
+        ("signed", "fn bad(x:i32)->i32 { if x != 0 { 10/x } else { 0 } } fn main(){let _n=bad(1);}"),
+        ("overwritten", "fn bad(mut x:u32,y:u32)->u32 { if x != 0 { x=y; 10/x } else { 0 } } fn main(){let _n=bad(1,0);}"),
+        ("unrelated", "fn bad(x:u32,y:u32)->u32 { if x != 0 { 10/y } else { 0 } } fn main(){let _n=bad(1,0);}"),
         ("cycle", "fn again(n: u32) -> u32 { again(n) } fn main() { let _n = again(1); }"),
         ("panic", "fn bad(n: u32) -> u32 { 1 / n } fn main() { let _n = bad(0); }"),
     ] {
@@ -4799,4 +4814,37 @@ fn cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs() {
     assert_eq!(proofs().len(), rows.len()+2);
     let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
     assert!(!trace.contains("rust-complement") && !trace.contains("pinned-rust"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn native_library_inactive_modules_do_not_request_shipped_functions() {
+    let f = Fixture::new("inactive-modules");
+    f.source("Cargo.toml", "[package]\nname=\"inactive\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let src = r#"#![no_std]
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+mod tests {
+    use core::marker::PhantomData;
+    #[derive(Debug)]
+    struct Tag<T> { marker: PhantomData<T> }
+    #[test]
+    fn active_only_in_tests() {
+        let tag: Tag<u32> = Tag { marker: PhantomData };
+        std::println!("{:?}", tag);
+    }
+}
+pub fn enabled(x: u32) -> bool { x < 10 }
+"#;
+    f.source("src/lib.rs", src);
+    let out = f.succeeds("active", f.native_cargo().args(["test", "--lib", "--offline", "--", "--nocapture"]));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Tag { marker: PhantomData<u32> }"));
+    for (label, content) in [("inactive", src.to_owned()), ("changed", src.replace("u32>", "u64>"))] {
+        f.source("src/lib.rs", &content);
+        f.succeeds(label, f.native_cargo().args(["build", "--lib", "--offline"]));
+    }
+    f.source("src/lib.rs", &src.replace("x < 10", "x"));
+    assert_eq!(f.invoke("invalid", f.native_cargo().args(["check","--lib","--offline"])).status.code(), Some(101));
 }

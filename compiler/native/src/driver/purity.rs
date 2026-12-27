@@ -82,6 +82,77 @@ fn ranked(edges: &[Vec<usize>]) -> bool {
     remaining == 0 && super::ranking::validates(edges, &ranks)
 }
 
+fn scalar(o: &Operand) -> Option<u32> {
+    match o {
+        Operand::Copy(p) | Operand::Move(p) if local(p) => Some(p.local),
+        _ => None,
+    }
+}
+
+// Under the hypothesis that the parameter equals zero, this comparison
+// determines exactly one edge. Take both edges for every other condition.
+fn when_zero(block: &crate::ir::BlockData, divisor: u32) -> Option<usize> {
+    let Terminator::If(test, yes, no) = &block.term else { return None };
+    let test = scalar(test)?;
+    for stmt in block.stmts.iter().rev() {
+        match &stmt.kind {
+            StmtKind::Assign(place, value) if place.local == test => {
+                let Rvalue::Bin(op, a, b) = value else { return None };
+                let zero = |o: &Operand| matches!(o, Operand::Const(Const::Int(0, _)));
+                if !(scalar(a) == Some(divisor) && zero(b) || zero(a) && scalar(b) == Some(divisor)) {
+                    return None;
+                }
+                return match op {
+                    BinOp::Eq => Some(yes.0 as usize),
+                    BinOp::Ne => Some(no.0 as usize),
+                    _ => None,
+                };
+            }
+            StmtKind::StorageDead(id) | StmtKind::Drop(id) if *id == test => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn prove_nonzero(body: &Body<'_>, graph: &[Vec<usize>], divisor: u32, sites: &[usize]) -> bool {
+    // A parameter cannot change through an alias in scalar IR. Refuse
+    // any direct write, even on a path that might be infeasible.
+    if divisor == 0 || divisor as usize > body.arg_count {
+        return false;
+    }
+    let Some(decl) = body.locals.get(divisor as usize) else { return false };
+    // Signed MIN / -1 and MIN % -1 also panic, so nonzero is insufficient.
+    if !matches!(body.tys.kind(decl.ty), TyKind::Int(t) if !t.signed()) {
+        return false;
+    }
+    let mut edges = Vec::new();
+    let mut successors = Vec::with_capacity(graph.len());
+    for (i, block) in body.blocks.iter().enumerate() {
+        if matches!(&block.term, Terminator::Call { dest, .. } if dest.local == divisor)
+            || block.stmts.iter().any(|s| matches!(&s.kind, StmtKind::Assign(p, _) if p.local == divisor))
+        {
+            return false;
+        }
+        let at = edges.len();
+        let selected = when_zero(block, divisor);
+        for &to in &graph[i] {
+            if selected.is_none_or(|target| to == target) {
+                edges.push((i, to));
+            }
+        }
+        successors.push(at..edges.len());
+    }
+    let mut possible = vec![false; graph.len()];
+    let mut pending = vec![0usize];
+    while let Some(i) = pending.pop() {
+        if possible[i] { continue; }
+        possible[i] = true;
+        pending.extend(edges[successors[i].clone()].iter().map(|&(_, to)| to));
+    }
+    super::nonzero::separates(&edges, &possible, sites)
+}
+
 fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> {
     if body.locals.iter().any(|l| !matches!(body.tys.kind(l.ty), TyKind::Unit | TyKind::Bool | TyKind::Char | TyKind::Int(_))) {
         return Err("a local requires a non-scalar ownership or drop proof");
@@ -89,6 +160,7 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
     if body.blocks.is_empty() { return Err("missing control flow"); }
     let mut edges = vec![Vec::new(); body.blocks.len()];
     let mut calls = BTreeSet::new();
+    let mut divisors = BTreeMap::<u32, Vec<usize>>::new();
     // Start at the actual entry. Lowering also emits disconnected
     // cleanup blocks ending in Unreachable, even after scalar operations.
     // A normal edge into such a block is always rejected. An unwind edge
@@ -104,6 +176,18 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
         for stmt in &block.stmts {
             match &stmt.kind {
                 StmtKind::Assign(place, value) if local(place) && total(value) => {}
+                StmtKind::Assign(place, Rvalue::Bin(BinOp::Div | BinOp::Rem, x, y))
+                    if local(place) && operand(x) && operand(y) =>
+                {
+                    if let Operand::Const(Const::Int(bits, ty)) = y {
+                        if *bits == 0 || ty.signed() || (ty.bits() < 128 && *bits >= (1u128 << ty.bits())) {
+                            return Err("divisor needs a range proof");
+                        }
+                    } else {
+                        let id = scalar(y).ok_or("divisor has no scalar proof")?;
+                        divisors.entry(id).or_default().push(i);
+                    }
+                }
                 // All locals above are primitive and have no destructors.
                 StmtKind::Drop(_) | StmtKind::StorageDead(_) | StmtKind::FakeRead(_) => {}
                 StmtKind::Print { .. } => return Err("I/O is outside the pure contract"),
@@ -139,6 +223,11 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
         pending.extend(next.iter().copied());
     }
     if !ranked(&edges) { return Err("control flow requires a termination proof"); }
+    for (divisor, sites) in divisors {
+        if !prove_nonzero(body, &edges, divisor, &sites) {
+            return Err("division or remainder needs a nonzero and overflow proof on every path");
+        }
+    }
     Ok(BodyProof { calls, blocks })
 }
 

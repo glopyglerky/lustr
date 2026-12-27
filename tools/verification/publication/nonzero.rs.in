@@ -1,0 +1,45 @@
+mod nonzero {
+use vstd::prelude::*;
+verus! {
+    pub(super) open spec fn closed(possible: &[bool], e: (usize, usize)) -> bool {
+        e.0 < possible.len() && e.1 < possible.len() &&
+        (possible[e.0 as int] ==> possible[e.1 as int])
+    }
+
+    pub(super) open spec fn separated(edges: &[(usize, usize)], possible: &[bool], sites: &[usize]) -> bool {
+        possible.len() > 0 && possible[0] &&
+        (forall|i:int| 0 <= i < edges.len() ==> closed(possible, edges[i])) &&
+        (forall|j:int| 0 <= j < sites.len() ==>
+            #[trigger] sites[j] < possible.len() && !possible[sites[j] as int])
+    }
+
+    spec fn path_from_entry(edges: &[(usize, usize)], path: Seq<usize>) -> bool {
+        path.len() > 0 && path[0] == 0 &&
+        forall|i:int| 0 <= i < path.len()-1 ==>
+            edges@.contains((#[trigger] path[i], path[i+1]))
+    }
+
+    // If these are the edges left under the zero hypothesis, no finite
+    // execution prefix from the entry can end at a division site.
+    proof fn no_zero_path(edges: &[(usize, usize)], possible: &[bool], sites: &[usize], path: Seq<usize>, k: int)
+        requires
+            separated(edges, possible, sites), path_from_entry(edges, path), 0 <= k < path.len(),
+        ensures
+            path[k] < possible.len(), possible[path[k] as int], !sites@.contains(path[k]),
+        decreases k,
+    {
+        if k > 0 {
+            no_zero_path(edges, possible, sites, path, k-1);
+            let e = (path[k-1], path[k]);
+            assert(edges@.contains(e));
+            let i = choose|i:int| 0 <= i < edges.len() && edges[i] == e;
+            assert(closed(possible, edges[i]));
+        }
+        if sites@.contains(path[k]) {
+            let j = choose|j:int| 0 <= j < sites.len() && sites[j] == path[k];
+            assert(!possible[sites[j] as int]);
+        }
+    }
+    /* production */
+}
+}

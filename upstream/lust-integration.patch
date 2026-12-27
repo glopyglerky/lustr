@@ -15211,22 +15211,23 @@ index bab64be43909404e5ceb7b7fc52b70869ed0bf4b..d29476f42ba539f0a9f67484dd5c0641
                          _ => return None,
                      }
 diff --git a/src/driver/mod.rs b/src/driver/mod.rs
-index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..1f51224cd71f25ee39e4967e2e3ddfb454dc76ab 100644
+index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..01df94e574338ad8a822704f3c166fae2d66c272 100644
 --- a/src/driver/mod.rs
 +++ b/src/driver/mod.rs
-@@ -7,6 +7,11 @@ mod ir_cache;
+@@ -7,6 +7,12 @@ mod ir_cache;
  pub mod buildscript;
  pub mod cache;
  mod compile;
 +pub(crate) mod purity;
 +mod ranking;
++mod nonzero;
 +#[cfg(feature = "exclusive-native")]
 +pub(crate) use compile::prepare_library_import;
 +pub mod imports;
  mod const_reach;
  pub(crate) mod kept_delta;
  mod kept_derive;
-@@ -22,6 +27,10 @@ mod patch;
+@@ -22,6 +28,10 @@ mod patch;
  pub(crate) mod sig_nodes;
  mod span_shift;
  mod session;
@@ -15237,7 +15238,7 @@ index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..1f51224cd71f25ee39e4967e2e3ddfb4
  pub(crate) mod release_c;
  pub mod read_cover;
  
-@@ -34,7 +43,52 @@ pub(crate) use patch::drop_unkept;
+@@ -34,7 +44,52 @@ pub(crate) use patch::drop_unkept;
  /// patch oracle (`item_oracle.rs`) a daemon check request then compares
  /// its answer with a fresh session's.
  pub fn compile(req: &Request, session: &mut Session) -> Response {
@@ -15291,7 +15292,7 @@ index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..1f51224cd71f25ee39e4967e2e3ddfb4
      if item_oracle::on() {
          item_oracle::compare_response(req, session, &resp);
      }
-@@ -45,10 +99,79 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -45,10 +100,79 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
  /// background guard checks: their file can change while they run, so a
  /// second read of it may see other bytes.
  pub fn compile_background(req: &Request, session: &mut Session) -> Response {
@@ -15372,6 +15373,47 @@ index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..1f51224cd71f25ee39e4967e2e3ddfb4
 +    fn checked(&self, _phase: Prepared<'_>, _function: crate::def::LocalDefId, _checked: &crate::check::Checked<'_>, _diagnostics: &[crate::diag::Diag]) {}
 +    fn lowered(&self, _phase: Prepared<'_>, _function: crate::def::LocalDefId, _body: &crate::ir::Body<'_>, _diagnostics: &[crate::diag::Diag]) {}
 +    fn diagnostics(&self, _phase: Prepared<'_>, _diagnostics: &[crate::diag::Diag]) {}
++}
+diff --git a/src/driver/nonzero.rs b/src/driver/nonzero.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d682e6dc2f070e94dcfe05a970fe6cc6e137a11
+--- /dev/null
++++ b/src/driver/nonzero.rs
+@@ -0,0 +1,35 @@
++//! Validate a proposed over-approximation of the blocks reachable when a
++//! divisor is zero. Every possible path starts at block 0, stays in the
++//! set, and avoids every site requiring a nonzero divisor.
++
++pub(super) fn separates(edges: &[(usize, usize)], possible: &[bool], sites: &[usize]) -> bool
++// proof: separates
++{
++    if possible.len() == 0 || !possible[0] {
++        return false;
++    }
++    let mut i = 0;
++    while i < edges.len()
++    // proof: closure
++    {
++        let (from, to) = edges[i];
++        if from >= possible.len() || to >= possible.len() {
++            return false;
++        }
++        if possible[from] && !possible[to] {
++            return false;
++        }
++        i += 1;
++    }
++    let mut j = 0;
++    while j < sites.len()
++    // proof: sites
++    {
++        let site = sites[j];
++        if site >= possible.len() || possible[site] {
++            return false;
++        }
++        j += 1;
++    }
++    true
 +}
 diff --git a/src/driver/patch.rs b/src/driver/patch.rs
 index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61de63caa6 100644
@@ -15671,10 +15713,10 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
      /// as collect does (before mono, so no concrete vtable is asked for).
 diff --git a/src/driver/purity.rs b/src/driver/purity.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a59f897e068ec762b4ce5ceebfe37a6ff1429ec5
+index 0000000000000000000000000000000000000000..52a103b549badb2ead9e989e99814b7f00105902
 --- /dev/null
 +++ b/src/driver/purity.rs
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,279 @@
 +//! An opt-in proof over the checked, borrow-checked IR. The only effects
 +//! admitted by this contract are local scalar operations and calls whose
 +//! callees have the same contract. Every normal path must terminate.
@@ -15759,6 +15801,77 @@ index 0000000000000000000000000000000000000000..a59f897e068ec762b4ce5ceebfe37a6f
 +    remaining == 0 && super::ranking::validates(edges, &ranks)
 +}
 +
++fn scalar(o: &Operand) -> Option<u32> {
++    match o {
++        Operand::Copy(p) | Operand::Move(p) if local(p) => Some(p.local),
++        _ => None,
++    }
++}
++
++// Under the hypothesis that the parameter equals zero, this comparison
++// determines exactly one edge. Take both edges for every other condition.
++fn when_zero(block: &crate::ir::BlockData, divisor: u32) -> Option<usize> {
++    let Terminator::If(test, yes, no) = &block.term else { return None };
++    let test = scalar(test)?;
++    for stmt in block.stmts.iter().rev() {
++        match &stmt.kind {
++            StmtKind::Assign(place, value) if place.local == test => {
++                let Rvalue::Bin(op, a, b) = value else { return None };
++                let zero = |o: &Operand| matches!(o, Operand::Const(Const::Int(0, _)));
++                if !(scalar(a) == Some(divisor) && zero(b) || zero(a) && scalar(b) == Some(divisor)) {
++                    return None;
++                }
++                return match op {
++                    BinOp::Eq => Some(yes.0 as usize),
++                    BinOp::Ne => Some(no.0 as usize),
++                    _ => None,
++                };
++            }
++            StmtKind::StorageDead(id) | StmtKind::Drop(id) if *id == test => return None,
++            _ => {}
++        }
++    }
++    None
++}
++
++fn prove_nonzero(body: &Body<'_>, graph: &[Vec<usize>], divisor: u32, sites: &[usize]) -> bool {
++    // A parameter cannot change through an alias in scalar IR. Refuse
++    // any direct write, even on a path that might be infeasible.
++    if divisor == 0 || divisor as usize > body.arg_count {
++        return false;
++    }
++    let Some(decl) = body.locals.get(divisor as usize) else { return false };
++    // Signed MIN / -1 and MIN % -1 also panic, so nonzero is insufficient.
++    if !matches!(body.tys.kind(decl.ty), TyKind::Int(t) if !t.signed()) {
++        return false;
++    }
++    let mut edges = Vec::new();
++    let mut successors = Vec::with_capacity(graph.len());
++    for (i, block) in body.blocks.iter().enumerate() {
++        if matches!(&block.term, Terminator::Call { dest, .. } if dest.local == divisor)
++            || block.stmts.iter().any(|s| matches!(&s.kind, StmtKind::Assign(p, _) if p.local == divisor))
++        {
++            return false;
++        }
++        let at = edges.len();
++        let selected = when_zero(block, divisor);
++        for &to in &graph[i] {
++            if selected.is_none_or(|target| to == target) {
++                edges.push((i, to));
++            }
++        }
++        successors.push(at..edges.len());
++    }
++    let mut possible = vec![false; graph.len()];
++    let mut pending = vec![0usize];
++    while let Some(i) = pending.pop() {
++        if possible[i] { continue; }
++        possible[i] = true;
++        pending.extend(edges[successors[i].clone()].iter().map(|&(_, to)| to));
++    }
++    super::nonzero::separates(&edges, &possible, sites)
++}
++
 +fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> {
 +    if body.locals.iter().any(|l| !matches!(body.tys.kind(l.ty), TyKind::Unit | TyKind::Bool | TyKind::Char | TyKind::Int(_))) {
 +        return Err("a local requires a non-scalar ownership or drop proof");
@@ -15766,6 +15879,7 @@ index 0000000000000000000000000000000000000000..a59f897e068ec762b4ce5ceebfe37a6f
 +    if body.blocks.is_empty() { return Err("missing control flow"); }
 +    let mut edges = vec![Vec::new(); body.blocks.len()];
 +    let mut calls = BTreeSet::new();
++    let mut divisors = BTreeMap::<u32, Vec<usize>>::new();
 +    // Start at the actual entry. Lowering also emits disconnected
 +    // cleanup blocks ending in Unreachable, even after scalar operations.
 +    // A normal edge into such a block is always rejected. An unwind edge
@@ -15781,6 +15895,18 @@ index 0000000000000000000000000000000000000000..a59f897e068ec762b4ce5ceebfe37a6f
 +        for stmt in &block.stmts {
 +            match &stmt.kind {
 +                StmtKind::Assign(place, value) if local(place) && total(value) => {}
++                StmtKind::Assign(place, Rvalue::Bin(BinOp::Div | BinOp::Rem, x, y))
++                    if local(place) && operand(x) && operand(y) =>
++                {
++                    if let Operand::Const(Const::Int(bits, ty)) = y {
++                        if *bits == 0 || ty.signed() || (ty.bits() < 128 && *bits >= (1u128 << ty.bits())) {
++                            return Err("divisor needs a range proof");
++                        }
++                    } else {
++                        let id = scalar(y).ok_or("divisor has no scalar proof")?;
++                        divisors.entry(id).or_default().push(i);
++                    }
++                }
 +                // All locals above are primitive and have no destructors.
 +                StmtKind::Drop(_) | StmtKind::StorageDead(_) | StmtKind::FakeRead(_) => {}
 +                StmtKind::Print { .. } => return Err("I/O is outside the pure contract"),
@@ -15816,6 +15942,11 @@ index 0000000000000000000000000000000000000000..a59f897e068ec762b4ce5ceebfe37a6f
 +        pending.extend(next.iter().copied());
 +    }
 +    if !ranked(&edges) { return Err("control flow requires a termination proof"); }
++    for (divisor, sites) in divisors {
++        if !prove_nonzero(body, &edges, divisor, &sites) {
++            return Err("division or remainder needs a nonzero and overflow proof on every path");
++        }
++    }
 +    Ok(BodyProof { calls, blocks })
 +}
 +
@@ -22361,7 +22492,7 @@ index fc01334135114510c734e64d61334ecbfc3ce108..247c3b8dcf032bdc1f57382d0112f4a6
  pub mod stdpaths;
  pub mod worklist;
 diff --git a/src/resolve/worklist.rs b/src/resolve/worklist.rs
-index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb84f16c1b 100644
+index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5197a3c3ca43a7ec848f1d0ccb57164fd815d037 100644
 --- a/src/resolve/worklist.rs
 +++ b/src/resolve/worklist.rs
 @@ -32,7 +32,7 @@ use crate::driver::graph::Namespace;
@@ -22861,7 +22992,87 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
              root_path: root,
              root_text,
              env,
-@@ -2479,7 +2640,7 @@ struct UseSite {
+@@ -2188,7 +2349,8 @@ fn outline_mods(
+     job: &CrateJob,
+     interner: &Interner,
+     diags: &mut Vec<Diag>,
+-) -> FxMap<Vec<Sym>, ModuleId> {
++) -> (FxMap<Vec<Sym>, ModuleId>, Vec<std::ops::Range<usize>>) {
++    let mut disabled = Vec::new();
+     let (file_path, file_module, dir_owner) = (discs[di].path.clone(), discs[di].module, discs[di].dir_owner);
+     let mut inline_modules: FxMap<Vec<Sym>, ModuleId> = FxMap::default();
+     inline_modules.insert(Vec::new(), file_module);
+@@ -2210,6 +2372,9 @@ fn outline_mods(
+         };
+         if !enabled {
+             if decl.inline {
++                if let Some(end) = decl.inline_end {
++                    disabled.push(decl.span.lo as usize..end as usize);
++                }
+                 let mut key = decl.container.clone();
+                 key.push(decl.name);
+                 disabled_containers.push(key);
+@@ -2301,7 +2466,25 @@ fn outline_mods(
+             }
+         }
+     }
+-    inline_modules
++    (inline_modules, disabled)
++}
++
++/// The original outline supplies non-overlapping, source-ordered disabled
++/// modules. Only active code can demand a shipped definition. The parser
++/// still receives the complete token stream and checks disabled syntax.
++fn active_std_asks(own: &str, disabled: &[std::ops::Range<usize>]) -> StdPlan {
++    let mut need = StdPlan::default();
++    let mut start = 0;
++    for range in disabled {
++        if range.start >= own.len() { break; }
++        if range.end > own.len() || range.start >= range.end || !own.is_char_boundary(range.end) {
++            return StdPlan::asks(own);
++        }
++        let Some(active) = own.get(start..range.start) else { return StdPlan::asks(own) };
++        need = need.or(StdPlan::asks(active));
++        start = range.end;
++    }
++    need.or(StdPlan::asks(&own[start..]))
+ }
+ 
+ /// Binds one outline's textual macro names in the macro namespace:
+@@ -2373,7 +2556,6 @@ fn process_disc_orig(
+         Some(lo) if file_id == FileId(0) => text.get(..lo as usize).unwrap_or(&text),
+         _ => &text,
+     };
+-    *std_asks = std_asks.or(cache.std_asks(&file_key, text_hash, file_id, own));
+     let lexed = match cache.raw(&file_key, text_hash, file_id) {
+         Some(l) => l,
+         None => match lex_file(&text, file_id, interner) {
+@@ -2382,6 +2564,7 @@ fn process_disc_orig(
+                 l
+             }
+             Err(d) => {
++                *std_asks = std_asks.or(cache.std_asks(&file_key, text_hash, file_id, own));
+                 diags.push(d);
+                 return;
+             }
+@@ -2395,7 +2578,15 @@ fn process_disc_orig(
+             o
+         }
+     };
+-    let inline = outline_mods(di, &outline, &lexed.strings.clone(), discs, queue, tables, shared, job, interner, diags);
++    let (inline, disabled) = outline_mods(di, &outline, &lexed.strings, discs, queue, tables, shared, job, interner, diags);
++    let asks = if disabled.is_empty() {
++        cache.std_asks(&file_key, text_hash, file_id, own)
++    } else {
++        // Which ranges are active depends on this invocation's cfg.
++        // A text-only cache cannot safely answer that question.
++        active_std_asks(own, &disabled)
++    };
++    *std_asks = std_asks.or(asks);
+     bind_outline_macros(&outline, module, &inline, job, tables, interner);
+     discs[di].use_sites = cache.use_sites(&file_key, text_hash, file_id, &tables.modules[module.0 as usize].path);
+     discs[di].outline = outline;
+@@ -2479,7 +2670,7 @@ struct UseSite {
  fn use_seg_sym(tok: crate::lexer::Tok, interner: &Interner) -> Option<Sym> {
      use crate::lexer::Tok;
      Some(match tok {
@@ -22870,7 +23081,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
          Tok::SelfLower => interner.intern("self"),
          Tok::Super => interner.intern("super"),
          Tok::Crate => interner.intern("crate"),
-@@ -2562,7 +2723,7 @@ fn parse_use_trees(
+@@ -2562,7 +2753,7 @@ fn parse_use_trees(
              }
              Some(Tok::As) => {
                  match tok(i + 1) {
@@ -22879,7 +23090,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
                      Some(Tok::Underscore) => underscore = true,
                      _ => return,
                  }
-@@ -2663,7 +2824,7 @@ fn restricted_vis(inner: &[crate::lexer::TokenTree], module: &[Sym]) -> Option<V
+@@ -2663,7 +2854,7 @@ fn restricted_vis(inner: &[crate::lexer::TokenTree], module: &[Sym]) -> Option<V
              Tok::Super => {
                  out.pop();
              }
@@ -22888,7 +23099,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
              _ => return Some(module.to_vec()),
          }
      }
-@@ -2687,7 +2848,7 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
+@@ -2687,7 +2878,7 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
                      TokenTree::Token(t) => t.span,
                      _ => unreachable!(),
                  };
@@ -22897,7 +23108,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
                  i += 2;
                  continue;
              }
-@@ -2740,10 +2901,10 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
+@@ -2740,10 +2931,10 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
  fn rename_macro_token(tokens: &mut [crate::lexer::Token], alias: Sym) {
      use crate::lexer::Tok;
      if let Some(t) = tokens.get_mut(2)
@@ -22910,7 +23121,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
      }
  }
  
-@@ -2900,7 +3061,7 @@ impl MacroEnv {
+@@ -2900,7 +3091,7 @@ impl MacroEnv {
                  collect(&disc.outline, orig, &mut owned);
              }
              if let Some(Some(exp)) = expanded.get(di)
@@ -22919,7 +23130,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
              {
                  // Only `outline.macros` feeds this collect, and a
                  // macro definition needs a `macro_rules`
-@@ -3329,8 +3490,13 @@ impl MacroEnv {
+@@ -3329,8 +3520,13 @@ impl MacroEnv {
                      .collect();
                  names.sort_by(|a, b| interner.get(a.0).cmp(interner.get(b.0)));
                  for (name, src_idx) in names {
@@ -22935,7 +23146,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
                      let key = (site.module.clone(), name);
                      match found.iter_mut().find(|(k, _)| *k == key) {
                          Some((_, (_, s, a))) => *a |= amb || *s != src_idx,
-@@ -3488,6 +3654,8 @@ fn resolve_one(
+@@ -3488,6 +3684,8 @@ fn resolve_one(
      client: &crate::expand::ClientView,
      interner: &Interner,
      known: &Known,
@@ -22944,7 +23155,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
  ) -> Result<CrateOut, OneError> {
      let input = &job.input;
      let mut timings: Vec<(&'static str, f64)> = Vec::new();
-@@ -3520,6 +3688,20 @@ fn resolve_one(
+@@ -3520,6 +3718,20 @@ fn resolve_one(
      if !diags.is_empty() {
          return Err(OneError { diags, seen: seen_of(&discs), std_asks });
      }
@@ -22965,7 +23176,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
      lap!("resolve: discovery");
      // Unknown cfg names (L0520) are checked on the original tokens of
      // every file before expansion can strip the item that carries one, on
-@@ -3565,8 +3747,10 @@ fn resolve_one(
+@@ -3565,8 +3777,10 @@ fn resolve_one(
          // file of the crate). An expansion that read outside data (`env!`,
          // the `include!` family) comes back only while each of those reads
          // reads the same (`expand::deps_stale_in`).
@@ -22978,7 +23189,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
          // Each macro source's hash and the seeds it names, and each file's reachable seeds
          // (`MacroEnv::reach`) and key, on the pool.
          let seed_index = keep.then(|| crate::expand::SeedReach::new(&menv.seeds, interner));
-@@ -3625,10 +3809,12 @@ fn resolve_one(
+@@ -3625,10 +3839,12 @@ fn resolve_one(
                  real_path: path.clone(),
                  cargo_env: input.cargo_env.clone(),
                  src: &text,
@@ -22992,7 +23203,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
                  client,
              };
              let spliced = menv.splice(di, orig, job.magic);
-@@ -3691,7 +3877,7 @@ fn resolve_one(
+@@ -3691,7 +3907,7 @@ fn resolve_one(
          let macro_rules = interner.intern("macro_rules");
          let outlines = par_map(&indices, |&di| {
              let exp = expanded[di].as_ref()?;
@@ -23001,7 +23212,16 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
                  true => scan::outline(exp, interner),
                  false => scan::Outline::default(),
              })
-@@ -3734,7 +3920,7 @@ fn resolve_one(
+@@ -3699,7 +3915,7 @@ fn resolve_one(
+         for (di, outline) in outlines.into_iter().enumerate() {
+             let (Some(exp), Some(outline)) = (expanded[di].as_ref(), outline) else { continue };
+             let disc_module = discs[di].module;
+-            let inline = outline_mods(di, &outline, &exp.strings, &mut discs, &mut new_queue, tables, shared, job, interner, &mut diags);
++            let (inline, _) = outline_mods(di, &outline, &exp.strings, &mut discs, &mut new_queue, tables, shared, job, interner, &mut diags);
+             bind_outline_macros(&outline, disc_module, &inline, job, tables, interner);
+         }
+         while let Some(di) = new_queue.pop() {
+@@ -3734,7 +3950,7 @@ fn resolve_one(
          }
      }
      // The local crate's files for its `FileExpander` (stored at the end).
@@ -23010,7 +23230,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
      let seen_files: Vec<(FileId, (usize, Vec<Sym>, PathBuf))> = match keep_expander {
          true => discs.iter().enumerate().map(|(di, d)| (d.file_id, (di, tables.modules[d.module.0 as usize].path.clone(), d.path.clone()))).collect(),
          false => Vec::new(),
-@@ -3759,7 +3945,7 @@ fn resolve_one(
+@@ -3759,7 +3975,7 @@ fn resolve_one(
      // hashes (0 keys nothing).
      let mut order: Vec<usize> = (0..discs.len()).collect();
      order.sort_by_key(|&di| discs[di].file_id.0);
@@ -23019,7 +23239,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
      let exp_hashes = if keep {
          par_map(&order, |&di| match (exp_known.get(di).copied().flatten(), expanded[di].as_ref(), discs[di].lexed.as_ref()) {
              (Some(h), Some(_), _) => h,
-@@ -3792,7 +3978,11 @@ fn resolve_one(
+@@ -3792,7 +4008,11 @@ fn resolve_one(
          // its missing `;` ends at the cut), and the answer must be the
          // one-piece answer.
          let segments = if keep { vec![0..lexed.tokens.len()] } else { item_segments(&lexed.tokens, interner) };
@@ -23032,7 +23252,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
              vec![parser::parse(&lexed, interner, known)?]
          } else {
              // Later segments start under the file's inner allows, as
-@@ -3894,7 +4084,7 @@ fn resolve_one(
+@@ -3894,7 +4114,7 @@ fn resolve_one(
          );
      }
      lap!("resolve: strip+register");
@@ -23041,7 +23261,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
          Ok(ds) => inner_diags.extend(ds),
          Err(e) => inner_diags.push(Diag::new("L0506", Span::default(), e, "This is a lust bug; report it.")),
      }
-@@ -4299,6 +4489,7 @@ fn resolve_one(
+@@ -4299,6 +4519,7 @@ fn resolve_one(
          cache.file_expander = Some(std::sync::Arc::new(FileExpander {
              resolve: cache.resolves,
              menv,
@@ -23049,7 +23269,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
              magic: job.magic,
              env: input.env.clone(),
              cargo_env: input.cargo_env.clone(),
-@@ -4428,7 +4619,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
+@@ -4428,7 +4649,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
                      j += 1;
                  }
                  if toks.get(j).map(|t| t.tok) == Some(Tok::LBracket) {
@@ -23058,7 +23278,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
                          && interner.get(s) == "macro_use"
                      {
                          pending = true;
-@@ -4455,7 +4646,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
+@@ -4455,7 +4676,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
              Tok::Extern if depth == 0 => {
                  if pending
                      && toks.get(i + 1).map(|t| t.tok) == Some(Tok::Crate)
@@ -23067,7 +23287,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
                  {
                      out.push((toks[i].span.lo, interner.get(name).to_string()));
                  }
-@@ -5284,11 +5475,20 @@ fn register_items(
+@@ -5284,11 +5505,20 @@ fn register_items(
                  {
                      tables.alloc_roots.push(module);
                  }
@@ -23088,7 +23308,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
                  if e.name == interner.intern("self") && e.rename.is_none() {
                      diags.push(Diag::new(
                          "L0001",
-@@ -6318,6 +6518,21 @@ impl Rewrite<'_> {
+@@ -6318,6 +6548,21 @@ impl Rewrite<'_> {
      /// path's own span for diagnostics; `ns` and `scopes` are the
      /// namespace and frames the checker will read the rewritten path in.
      fn apply(&mut self, segs: &mut Vec<PathSeg>, res: PathRes, span: Span, module: ModuleId, ns: Namespace, scopes: &[Frame]) {
@@ -23110,7 +23330,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
          match res {
              PathRes::Done(Target::Def(def)) => {
                  if let Some(info) = self.tables.def_info.get(&def) {
-@@ -8802,7 +9017,7 @@ mod tests {
+@@ -8802,7 +9047,7 @@ mod tests {
          let interner = Interner::default();
          let src = "fn a() { \"x\"; 1.5; }\nmacro_rules! m { () => { (\"y\", 2.5, 'c') } }\nfn b() { \"z\"; }";
          let lexed = lexer::lex(src, FileId(0), 0, &interner).unwrap();
@@ -23119,7 +23339,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
          let (lo, hi) = macro_tok_range(&lexed.tokens, at);
          let (toks, strings) = own_def_strings(&lexed.tokens[lo..hi], &lexed.strings);
          assert!(strings.len() < lexed.strings.len(), "{strings:?} vs {:?}", lexed.strings);
-@@ -8943,6 +9158,7 @@ mod tests {
+@@ -8943,6 +9188,7 @@ mod tests {
          let root = dir.join("main.rs");
          std::fs::write(&root, text).unwrap();
          let input = CrateInput {
@@ -23127,7 +23347,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
              root_path: root,
              root_text: text.to_string(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9083,6 +9299,7 @@ mod tests {
+@@ -9083,6 +9329,7 @@ mod tests {
          let known = Known::new(&interner);
          let root = dir.join("main.rs");
          let input = CrateInput {
@@ -23135,7 +23355,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
              root_path: root.clone(),
              root_text: std::fs::read_to_string(&root).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9116,6 +9333,7 @@ mod tests {
+@@ -9116,6 +9363,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = |dir: &std::path::Path| CrateInput {
@@ -23143,7 +23363,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9200,6 +9418,7 @@ mod tests {
+@@ -9200,6 +9448,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -23151,7 +23371,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9249,6 +9468,7 @@ mod tests {
+@@ -9249,6 +9498,7 @@ mod tests {
              let root = format!("mod m;\n#[path = \"x.rs\"]\nmod {name};\nfn main() {{ println!(\"{{}}\", {name}::v() + {name}::h!()); }}\n");
              std::fs::write(dir.join("main.rs"), &root).unwrap();
              let input = CrateInput {
@@ -23159,7 +23379,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
                  root_path: dir.join("main.rs"),
                  root_text: root,
                  env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9288,6 +9508,7 @@ mod tests {
+@@ -9288,6 +9538,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -23167,7 +23387,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9328,6 +9549,7 @@ mod tests {
+@@ -9328,6 +9579,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -23175,7 +23395,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..ec2da28834bbd95618fd206e1eafe2bb
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9382,6 +9604,8 @@ mod tests {
+@@ -9382,6 +9634,8 @@ mod tests {
              build_check_cfgs: Vec::new(),
              features: Vec::new(),
              deps: Vec::new(),
@@ -25248,7 +25468,7 @@ index 6b5053f1cc059ba82df93f7e97f36383b11a1484..db4c885b94b3edeca9ad36f2624ed3ea
 +    {0x0, 0x1f}, {0x7f, 0x9f},
  };
 diff --git a/src/scan.rs b/src/scan.rs
-index ec6baa3f3e7ea92824a21635d99044a90a6303db..005700e828575dcafd3785b219900b46228fb388 100644
+index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e1ec8ea9a 100644
 --- a/src/scan.rs
 +++ b/src/scan.rs
 @@ -50,12 +50,12 @@ pub fn env_hash<'a>(items: impl Iterator<Item = &'a ItemScan>) -> u64 {
@@ -25320,7 +25540,42 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..005700e828575dcafd3785b219900b46
              && let Some((f, nidents)) = nested_fn_scan(lexed, i)
          {
              item_nested.push(nested_fns.len());
-@@ -494,7 +494,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+@@ -342,6 +342,8 @@ pub struct ModDecl {
+     pub cfg_attr: Vec<Vec<crate::lexer::TokenTree>>,
+     /// True for `mod m { ... }`, false for `mod m;`.
+     pub inline: bool,
++    /// End of the matching brace, recorded on the original token walk.
++    pub inline_end: Option<u32>,
+     /// True when a `#[macro_use]` attribute is present.
+     pub macro_use: bool,
+     /// The inline module path that contains this declaration (empty at the
+@@ -447,6 +449,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+     let mut pending_vis = OutlineVis::Private;
+     // (name span, container depth) of a `mod name` whose `{` is still coming.
+     let mut mod_brace_for: Option<Sym> = None;
++    let mut inline_stack = Vec::<usize>::new();
+     let mut i = 0;
+     let at_item_level = |braces: &[Option<Sym>]| braces.iter().all(|b| b.is_some());
+     let container_of = |braces: &[Option<Sym>]| braces.iter().filter_map(|b| *b).collect::<Vec<Sym>>();
+@@ -455,11 +458,15 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+         match t {
+             Tok::Eof => break,
+             Tok::LBrace => {
+-                braces.push(if at_item_level(&braces) { mod_brace_for.take() } else { None });
++                let name = if at_item_level(&braces) { mod_brace_for.take() } else { None };
++                if name.is_some() { inline_stack.push(out.mods.len() - 1); }
++                braces.push(name);
+                 i += 1;
+             }
+             Tok::RBrace => {
+-                braces.pop();
++                if let Some(Some(_)) = braces.pop() && let Some(index) = inline_stack.pop() {
++                    out.mods[index].inline_end = Some(toks[i].span.hi);
++                }
+                 pending = PendingAttrs::default();
+                 pending_vis = OutlineVis::Private;
+                 mod_brace_for = None;
+@@ -494,7 +501,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
                  }
                  let body = &toks[body_start..j.saturating_sub(1).max(body_start)];
                  let name = body.first().and_then(|t| match t.tok {
@@ -25329,7 +25584,7 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..005700e828575dcafd3785b219900b46
                      _ => None,
                  });
                  if inner && braces.is_empty() && name.as_deref() == Some("macro_use") {
-@@ -542,7 +542,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+@@ -542,7 +549,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
                      Some("macro_export") => {
                          pending.macro_export = true;
                          pending.local_inner =
@@ -25338,7 +25593,7 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..005700e828575dcafd3785b219900b46
                      }
                      _ => {}
                  }
-@@ -555,7 +555,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+@@ -555,7 +562,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
              Tok::Mod => {
                  let span = toks[i].span;
                  let name = match toks.get(i + 1).map(|t| t.tok) {
@@ -25347,7 +25602,15 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..005700e828575dcafd3785b219900b46
                      _ => None,
                  };
                  if let Some(name) = name {
-@@ -590,8 +590,8 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+@@ -572,6 +579,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+                         cfg: std::mem::take(&mut pending.cfg),
+                         cfg_attr: std::mem::take(&mut pending.cfg_attr),
+                         inline,
++                        inline_end: None,
+                         macro_use: pending.macro_use,
+                         container: container_of(&braces),
+                         span,
+@@ -590,8 +598,8 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
                  pending_vis = OutlineVis::Private;
                  i += 1;
              }
@@ -25358,7 +25621,7 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..005700e828575dcafd3785b219900b46
                      let container = container_of(&braces);
                      out.macros.push(MacroDecl {
                          name,
-@@ -732,7 +732,7 @@ fn main() {
+@@ -732,7 +740,7 @@ fn main() {
              .map(|f| {
                  let pos = lexed.tokens.iter().position(|t| t.span.lo == f.fn_offset).unwrap();
                  match lexed.tokens[pos + 1].tok {

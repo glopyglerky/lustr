@@ -12,6 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[2] / "crates/lustr-native-core/src/publication_order.rs"
 RANKING = HERE.parents[2] / "compiler/native/src/driver/ranking.rs"
+NONZERO = RANKING.with_name("nonzero.rs")
 TOOLCHAIN = "1.100.1"
 SPEC = {
     "first": """ensures valid(sidecars, result), position(sidecars, result) == 0,""",
@@ -72,13 +73,36 @@ def ranking_proof(source):
             forall|k:int| 0 <= k < j ==> decreasing(ranks, i as int, #[trigger] outgoing[k]),
         decreases outgoing.len() - j,""",
     }
+    return annotate(source, annotations, "ranking")
+
+
+def nonzero_proof(source):
+    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', source) or source.count("fn ") != 1:
+        raise ValueError("unexpected nonzero checker inventory")
+    annotations = {
+        "-> bool\n// proof: separates": """-> (result: bool)
+        ensures result ==> separated(edges, possible, sites),""",
+        "// proof: closure": """invariant
+            possible.len() > 0, possible[0], i <= edges.len(),
+            forall|k:int| 0 <= k < i ==> closed(possible, edges[k]),
+        decreases edges.len() - i,""",
+        "// proof: sites": """invariant
+            possible.len() > 0, possible[0], j <= sites.len(),
+            forall|k:int| 0 <= k < edges.len() ==> closed(possible, edges[k]),
+            forall|k:int| 0 <= k < j ==> #[trigger] sites[k] < possible.len() && !possible[sites[k] as int],
+        decreases sites.len() - j,""",
+    }
+    return annotate(source, annotations, "nonzero")
+
+
+def annotate(source, annotations, name):
     for marker, spec in annotations.items():
         if source.count(marker) != 1:
-            raise ValueError("ranking checker proof marker changed")
+            raise ValueError(name + " checker proof marker changed")
         source = source.replace(marker, spec)
-    template = (HERE / "ranking.rs.in").read_text()
+    template = (HERE / f"{name}.rs.in").read_text()
     if template.count("/* production */") != 1:
-        raise ValueError("ranking template changed")
+        raise ValueError(name + " template changed")
     return template.replace("/* production */", source.replace("//!", "//"))
 
 
@@ -90,7 +114,11 @@ def prove(root, output):
             raise ValueError("unrecognized checker component " + name)
     source = SOURCE.read_text()
     ranking = RANKING.read_text()
-    proof = generate(source) + ranking_proof(ranking)
+    nonzero = NONZERO.read_text()
+    proof = generate(source) + ranking_proof(ranking) + nonzero_proof(nonzero)
+    if proof.count("if possible[from] && !possible[to]") != 1:
+        raise ValueError("separation control missing")
+    open_cut = proof.replace("if possible[from] && !possible[to]", "if false")
     if proof.count("ranks[i] <= ranks[to]") != 1:
         raise ValueError("ranking control missing")
     weak = proof.replace("ranks[i] <= ranks[to]", "ranks[i] < ranks[to]")
@@ -102,7 +130,8 @@ def prove(root, output):
     env.update(RUSTUP_TOOLCHAIN=TOOLCHAIN, VERUS_Z3_PATH=str(root / "z3"))
     with tempfile.TemporaryDirectory(prefix="publication-proof-") as tmp:
         for name, text, expected, phrase in [
-            ("order", proof, 0, "6 verified, 0 errors"),
+            ("order", proof, 0, "10 verified, 0 errors"),
+            ("open_cut", open_cut, 1, "invariant not satisfied"),
             ("equal_ranks", weak, 1, "invariant not satisfied"),
             ("false_success", faulty, 1, "postcondition not satisfied"),
         ]:
@@ -115,7 +144,8 @@ def prove(root, output):
                 raise RuntimeError(messages)
     record = dict(schema="lustr-publication-proof-v1", source_sha256=digest(source.encode()),
                   proof_sha256=digest(proof.encode()), checker_manifest_sha256=digest(pins.encode()),
-                  toolchain=TOOLCHAIN, verified=["first", "advance", "validates", "path_bound"], false_success_rejected=True,
+                  toolchain=TOOLCHAIN, verified=["first", "advance", "validates", "path_bound", "separates", "no_zero_path"], false_success_rejected=True,
+                  nonzero_source_sha256=digest(nonzero.encode()), open_cut_rejected=True,
                   rank_source_sha256=digest(ranking.encode()), equal_ranks_rejected=True,
                   filesystem_verified=False, full_compiler_verified=False)
     text = json.dumps(record, indent=2, sort_keys=True)

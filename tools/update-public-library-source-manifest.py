@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 FILES=[
  "Cargo.toml","Cargo.lock","build.rs","src/lib.rs","src/main.rs","src/native_queries.rs","src/library_contract.rs","src/library_request.rs",
  "compiler/native/Cargo.toml","compiler/native/Cargo.lock","compiler/native/build.rs",
- "compiler/native/src/main.rs","compiler/native/src/parser.rs","compiler/native/src/parser/attrs.rs","compiler/native/src/protocol.rs","compiler/native/src/daemon.rs","compiler/native/src/diag.rs",
+ "compiler/native/src/main.rs","compiler/native/src/parser.rs","compiler/native/src/parser/attrs.rs","compiler/native/src/scan.rs","compiler/native/src/protocol.rs","compiler/native/src/daemon.rs","compiler/native/src/diag.rs",
  "compiler/native/src/cgen.rs","compiler/native/src/cgen/ll.rs","compiler/native/src/cgen/ll_debug.rs",
  "compiler/native/src/expand/builtin.rs","compiler/native/src/expand/mod.rs",
  "compiler/native/src/def.rs","compiler/native/src/check/collect.rs",
@@ -16,7 +16,7 @@ FILES=[
  "compiler/native/src/runtime/panic.c",
  "compiler/native/src/driver/mod.rs","compiler/native/src/driver/cache.rs","compiler/native/src/driver/compile.rs","compiler/native/src/driver/session.rs",
  "compiler/native/src/driver/imports.rs","compiler/native/src/resolve/worklist.rs","compiler/native/src/resolve/imports.rs",
- "compiler/native/src/driver/purity.rs","compiler/native/src/driver/ranking.rs",
+ "compiler/native/src/driver/purity.rs","compiler/native/src/driver/ranking.rs","compiler/native/src/driver/nonzero.rs",
  "compiler/native/src/driver/graph.rs","compiler/native/src/check/generics.rs",
  "compiler/native/src/check/prog_shift.rs","compiler/native/src/check/delta_audit.rs",
  "compiler/native/src/borrowck/regions/supers.rs",

@@ -2349,7 +2349,8 @@ fn outline_mods(
     job: &CrateJob,
     interner: &Interner,
     diags: &mut Vec<Diag>,
-) -> FxMap<Vec<Sym>, ModuleId> {
+) -> (FxMap<Vec<Sym>, ModuleId>, Vec<std::ops::Range<usize>>) {
+    let mut disabled = Vec::new();
     let (file_path, file_module, dir_owner) = (discs[di].path.clone(), discs[di].module, discs[di].dir_owner);
     let mut inline_modules: FxMap<Vec<Sym>, ModuleId> = FxMap::default();
     inline_modules.insert(Vec::new(), file_module);
@@ -2371,6 +2372,9 @@ fn outline_mods(
         };
         if !enabled {
             if decl.inline {
+                if let Some(end) = decl.inline_end {
+                    disabled.push(decl.span.lo as usize..end as usize);
+                }
                 let mut key = decl.container.clone();
                 key.push(decl.name);
                 disabled_containers.push(key);
@@ -2462,7 +2466,25 @@ fn outline_mods(
             }
         }
     }
-    inline_modules
+    (inline_modules, disabled)
+}
+
+/// The original outline supplies non-overlapping, source-ordered disabled
+/// modules. Only active code can demand a shipped definition. The parser
+/// still receives the complete token stream and checks disabled syntax.
+fn active_std_asks(own: &str, disabled: &[std::ops::Range<usize>]) -> StdPlan {
+    let mut need = StdPlan::default();
+    let mut start = 0;
+    for range in disabled {
+        if range.start >= own.len() { break; }
+        if range.end > own.len() || range.start >= range.end || !own.is_char_boundary(range.end) {
+            return StdPlan::asks(own);
+        }
+        let Some(active) = own.get(start..range.start) else { return StdPlan::asks(own) };
+        need = need.or(StdPlan::asks(active));
+        start = range.end;
+    }
+    need.or(StdPlan::asks(&own[start..]))
 }
 
 /// Binds one outline's textual macro names in the macro namespace:
@@ -2534,7 +2556,6 @@ fn process_disc_orig(
         Some(lo) if file_id == FileId(0) => text.get(..lo as usize).unwrap_or(&text),
         _ => &text,
     };
-    *std_asks = std_asks.or(cache.std_asks(&file_key, text_hash, file_id, own));
     let lexed = match cache.raw(&file_key, text_hash, file_id) {
         Some(l) => l,
         None => match lex_file(&text, file_id, interner) {
@@ -2543,6 +2564,7 @@ fn process_disc_orig(
                 l
             }
             Err(d) => {
+                *std_asks = std_asks.or(cache.std_asks(&file_key, text_hash, file_id, own));
                 diags.push(d);
                 return;
             }
@@ -2556,7 +2578,15 @@ fn process_disc_orig(
             o
         }
     };
-    let inline = outline_mods(di, &outline, &lexed.strings.clone(), discs, queue, tables, shared, job, interner, diags);
+    let (inline, disabled) = outline_mods(di, &outline, &lexed.strings, discs, queue, tables, shared, job, interner, diags);
+    let asks = if disabled.is_empty() {
+        cache.std_asks(&file_key, text_hash, file_id, own)
+    } else {
+        // Which ranges are active depends on this invocation's cfg.
+        // A text-only cache cannot safely answer that question.
+        active_std_asks(own, &disabled)
+    };
+    *std_asks = std_asks.or(asks);
     bind_outline_macros(&outline, module, &inline, job, tables, interner);
     discs[di].use_sites = cache.use_sites(&file_key, text_hash, file_id, &tables.modules[module.0 as usize].path);
     discs[di].outline = outline;
@@ -3885,7 +3915,7 @@ fn resolve_one(
         for (di, outline) in outlines.into_iter().enumerate() {
             let (Some(exp), Some(outline)) = (expanded[di].as_ref(), outline) else { continue };
             let disc_module = discs[di].module;
-            let inline = outline_mods(di, &outline, &exp.strings, &mut discs, &mut new_queue, tables, shared, job, interner, &mut diags);
+            let (inline, _) = outline_mods(di, &outline, &exp.strings, &mut discs, &mut new_queue, tables, shared, job, interner, &mut diags);
             bind_outline_macros(&outline, disc_module, &inline, job, tables, interner);
         }
         while let Some(di) = new_queue.pop() {

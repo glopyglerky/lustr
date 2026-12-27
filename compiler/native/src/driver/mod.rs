@@ -9,6 +9,7 @@ pub mod cache;
 mod compile;
 pub(crate) mod purity;
 mod ranking;
+mod nonzero;
 #[cfg(feature = "exclusive-native")]
 pub(crate) use compile::prepare_library_import;
 pub mod imports;

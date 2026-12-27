@@ -342,6 +342,8 @@ pub struct ModDecl {
     pub cfg_attr: Vec<Vec<crate::lexer::TokenTree>>,
     /// True for `mod m { ... }`, false for `mod m;`.
     pub inline: bool,
+    /// End of the matching brace, recorded on the original token walk.
+    pub inline_end: Option<u32>,
     /// True when a `#[macro_use]` attribute is present.
     pub macro_use: bool,
     /// The inline module path that contains this declaration (empty at the
@@ -447,6 +449,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
     let mut pending_vis = OutlineVis::Private;
     // (name span, container depth) of a `mod name` whose `{` is still coming.
     let mut mod_brace_for: Option<Sym> = None;
+    let mut inline_stack = Vec::<usize>::new();
     let mut i = 0;
     let at_item_level = |braces: &[Option<Sym>]| braces.iter().all(|b| b.is_some());
     let container_of = |braces: &[Option<Sym>]| braces.iter().filter_map(|b| *b).collect::<Vec<Sym>>();
@@ -455,11 +458,15 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
         match t {
             Tok::Eof => break,
             Tok::LBrace => {
-                braces.push(if at_item_level(&braces) { mod_brace_for.take() } else { None });
+                let name = if at_item_level(&braces) { mod_brace_for.take() } else { None };
+                if name.is_some() { inline_stack.push(out.mods.len() - 1); }
+                braces.push(name);
                 i += 1;
             }
             Tok::RBrace => {
-                braces.pop();
+                if let Some(Some(_)) = braces.pop() && let Some(index) = inline_stack.pop() {
+                    out.mods[index].inline_end = Some(toks[i].span.hi);
+                }
                 pending = PendingAttrs::default();
                 pending_vis = OutlineVis::Private;
                 mod_brace_for = None;
@@ -572,6 +579,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
                         cfg: std::mem::take(&mut pending.cfg),
                         cfg_attr: std::mem::take(&mut pending.cfg_attr),
                         inline,
+                        inline_end: None,
                         macro_use: pending.macro_use,
                         container: container_of(&braces),
                         span,
