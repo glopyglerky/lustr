@@ -2980,13 +2980,11 @@ fn native_library_selection_survives_process_startup() {
     }
 }
 
+// The original free functions and Ready awaits now compile natively.
+// Preserve their exact inputs, then exercise the mixed ABI and retained
+// link contracts with a generic async method at the same call site.
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-#[test]
-#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, LUSTR_TEST_ORACLE and binutils"]
-fn ordinary_cargo_compiles_a_native_function_with_rust_async_code() {
-    let f = Fixture::new("cargo-async-composition");
-    f.source("Cargo.toml", "[package]\nname=\"async_program\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
-    let source = r#"
+const MASK_ASYNC: &str = r#"
 use std::{future::Future, pin::pin, task::{Context, Poll, Waker}};
 
 fn apply_mask(input: u64) -> u64 { input ^ 19 }
@@ -3011,6 +3009,132 @@ mod tests {
     }
 }
 "#;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+const INTEGER_ASYNC: &str = r#"
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn signed8(a: i8, b: i8) -> i8 { a ^ b }
+fn narrow8(a: u8, b: u8) -> u8 { a ^ b }
+fn signed16(a: i16, b: i16) -> i16 { a ^ b }
+fn narrow16(a: u16, b: u16) -> u16 { a ^ b }
+fn signed_word(a: isize, b: isize) -> isize { a ^ b }
+fn unsigned_word(a: usize, b: usize) -> usize { a ^ b }
+
+async fn calculate() {
+    let a = std::future::ready(core::hint::black_box(-128i8)).await;
+    println!("{} {} {} {} {} {}",
+        signed8(a, 15), narrow8(129, 63),
+        signed16(-32768, 15), narrow16(32769, 65535),
+        signed_word(42, 58), unsigned_word(29, 58));
+}
+
+fn main() {
+    let mut task = pin!(calculate());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(task.as_mut().poll(&mut cx), Poll::Ready(())));
+}
+"#;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+const ALIAS_ASYNC: &str = r#"
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn mask(input: Word) -> Word { input ^ 19 }
+type Word = u64;
+
+async fn calculate() -> Word {
+    mask(std::future::ready(257).await)
+}
+
+fn main() {
+    let mut task = pin!(calculate());
+    let mut cx = Context::from_waker(Waker::noop());
+    let Poll::Ready(value) = task.as_mut().poll(&mut cx) else { unreachable!() };
+    println!("{value}");
+}
+"#;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+const BRANCH_ASYNC: &str = r#"
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn select(left: i16, right: i16) -> i16 {
+    if left < right && left != right { left ^ 3 } else { !right }
+}
+
+async fn evaluate() -> (i16, i16) {
+    let value = std::future::ready(-4).await;
+    (select(value, 2), select(8, 2))
+}
+
+fn main() {
+    let mut task = pin!(evaluate());
+    let mut context = Context::from_waker(Waker::noop());
+    let Poll::Ready((first, second)) = task.as_mut().poll(&mut context) else { unreachable!() };
+    println!("{first} {second}");
+}
+"#;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn async_method(source: &str) -> String {
+    assert_eq!(source.matches("std::future::ready(").count(), 1);
+    let mut mixed = source.replace("std::future::ready(", "Reply::ready(");
+    let at = mixed.find("async fn ").unwrap();
+    mixed.insert_str(at, r#"struct Reply;
+impl Reply {
+    async fn ready<T>(value: T) -> T { std::future::ready(value).await }
+}
+
+"#);
+    mixed
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_compiles_the_original_async_callers_without_the_rust_driver() {
+    let f = Fixture::new("native-async-callers");
+    f.source("Cargo.toml", "[package]\nname='callers'\nversion='0.1.0'\nedition='2024'\n[workspace]\n");
+    let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
+    for (case, input, output, before, after, changed) in [
+        ("mask", MASK_ASYNC, "42\n", "input ^ 19", "input ^ 18", "43\n"),
+        ("integer", INTEGER_ASYNC, "-113 190 -32753 32766 16 39\n",
+         "signed8(a, 15)", "signed8(a, 14)", "-114 190 -32753 32766 16 39\n"),
+        ("alias", ALIAS_ASYNC, "274\n", "input ^ 19", "input ^ 18", "275\n"),
+        ("branch", BRANCH_ASYNC, "-1 -3\n", "left ^ 3", "left ^ 2", "-2 -3\n"),
+    ] {
+        let run = |label: &str, source: &str, expected: &str| {
+            f.source("src/main.rs", source);
+            let mut original = f.command("cargo");
+            original.env("CARGO_TARGET_DIR", f.root.join("original")).env("RUSTC", &rust);
+            let args = ["run", "--offline"];
+            let reference = f.succeeds(&format!("{case}-{label}-original"), original.args(args));
+            assert_eq!(reference.stdout, expected.as_bytes());
+            let native = f.succeeds(&format!("{case}-{label}"), f.native_cargo().args(args));
+            assert_eq!(native.stdout, reference.stdout);
+            assert_eq!(f.engine(), "lust");
+            assert_eq!(f.entry(), "daemon");
+        };
+        run("before", input, output);
+        run("after", &input.replace(before, after), changed);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, LUSTR_TEST_ORACLE and binutils"]
+fn ordinary_cargo_compiles_a_native_function_with_rust_async_code() {
+    let f = Fixture::new("cargo-async-composition");
+    f.source("Cargo.toml", "[package]\nname=\"async_program\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let mixed = async_method(MASK_ASYNC);
+    let source = mixed.as_str();
     let path = f.source("src/main.rs", source);
     let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     let cargo = |name: &str, original: bool, mixed: bool| {
@@ -3245,32 +3369,8 @@ fn native_value_in_the_rust_test_harness() {
 fn mixed_cargo_keeps_native_integer_signatures_across_rust_async_calls() {
     let f = Fixture::new("mixed-integer-abi");
     f.source("Cargo.toml", "[package]\nname='mixed_integer'\nversion='0.1.0'\nedition='2024'\n");
-    let source = r#"
-use std::future::Future;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
-
-fn signed8(a: i8, b: i8) -> i8 { a ^ b }
-fn narrow8(a: u8, b: u8) -> u8 { a ^ b }
-fn signed16(a: i16, b: i16) -> i16 { a ^ b }
-fn narrow16(a: u16, b: u16) -> u16 { a ^ b }
-fn signed_word(a: isize, b: isize) -> isize { a ^ b }
-fn unsigned_word(a: usize, b: usize) -> usize { a ^ b }
-
-async fn calculate() {
-    let a = std::future::ready(core::hint::black_box(-128i8)).await;
-    println!("{} {} {} {} {} {}",
-        signed8(a, 15), narrow8(129, 63),
-        signed16(-32768, 15), narrow16(32769, 65535),
-        signed_word(42, 58), unsigned_word(29, 58));
-}
-
-fn main() {
-    let mut task = pin!(calculate());
-    let mut cx = Context::from_waker(Waker::noop());
-    assert!(matches!(task.as_mut().poll(&mut cx), Poll::Ready(())));
-}
-"#;
+    let mixed = async_method(INTEGER_ASYNC);
+    let source = mixed.as_str();
     f.source("src/main.rs", source);
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
@@ -3312,25 +3412,8 @@ fn main() {
 fn mixed_native_function_retains_original_rust_type_alias() {
     let f = Fixture::new("mixed-native-type-alias");
     f.source("Cargo.toml", "[package]\nname='alias_program'\nversion='0.1.0'\nedition='2024'\n");
-    let source = r#"
-use std::future::Future;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
-
-fn mask(input: Word) -> Word { input ^ 19 }
-type Word = u64;
-
-async fn calculate() -> Word {
-    mask(std::future::ready(257).await)
-}
-
-fn main() {
-    let mut task = pin!(calculate());
-    let mut cx = Context::from_waker(Waker::noop());
-    let Poll::Ready(value) = task.as_mut().poll(&mut cx) else { unreachable!() };
-    println!("{value}");
-}
-"#;
+    let mixed = async_method(ALIAS_ASYNC);
+    let source = mixed.as_str();
     f.source("src/main.rs", source);
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
@@ -3394,27 +3477,8 @@ fn main() {
 fn ordinary_cargo_retains_native_conditional_bodies_in_a_mixed_program() {
     let f = Fixture::new("mixed-native-control-flow");
     f.source("Cargo.toml", "[package]\nname='branch_program'\nversion='0.1.0'\nedition='2024'\n");
-    let source = r#"
-use std::future::Future;
-use std::pin::pin;
-use std::task::{Context, Poll, Waker};
-
-fn select(left: i16, right: i16) -> i16 {
-    if left < right && left != right { left ^ 3 } else { !right }
-}
-
-async fn evaluate() -> (i16, i16) {
-    let value = std::future::ready(-4).await;
-    (select(value, 2), select(8, 2))
-}
-
-fn main() {
-    let mut task = pin!(evaluate());
-    let mut context = Context::from_waker(Waker::noop());
-    let Poll::Ready((first, second)) = task.as_mut().poll(&mut context) else { unreachable!() };
-    println!("{first} {second}");
-}
-"#;
+    let mixed = async_method(BRANCH_ASYNC);
+    let source = mixed.as_str();
     f.source("src/main.rs", source);
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     let original = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
