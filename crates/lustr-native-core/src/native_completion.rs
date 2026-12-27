@@ -470,12 +470,11 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
         return Err(Error::Failed("native root policy differs from its admitted source"));
     }
     let type_items = types.map_or(0, Types::item_count);
-    let mut impls = syntax.items.iter().filter_map(|item| match &item.kind {
+    let additional_methods: usize = syntax.items.iter().filter_map(|item| match &item.kind {
         ast::ItemKind::Impl(imp) if !imp.fns.is_empty() => Some(imp.fns.len() - 1),
         _ => None,
-    });
-    let additional_methods = impls.next().unwrap_or(0);
-    if impls.next().is_some() || syntax.items.len() + additional_methods != p.fns.len() + type_items || p.fns.len() != prepared.accepted_bodies().len() {
+    }).sum();
+    if syntax.items.len() + additional_methods != p.fns.len() + type_items || p.fns.len() != prepared.accepted_bodies().len() {
         return Err(Error::Unintegrated("the checked functions and type declarations do not cover the complete declaration set"));
     }
     let mut functions = Vec::new();

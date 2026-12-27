@@ -452,7 +452,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     }
     let mut definitions = BTreeMap::new();
     let mut names = BTreeSet::new();
-    let mut implementation = None;
+    let mut implementation: Option<(&String, &Span)> = None;
     let mut last_span_end = 0;
     for function in input.functions {
         let text = |span: Span| input.source.get(span.lo as usize..span.hi as usize);
@@ -463,13 +463,17 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             if !function.public || record.fields.len() != 1
                 || function.parameters.first().is_none_or(|p| p.name != "self" || FieldType::Scalar(p.ty) != record.fields[0].ty)
                 || span.lo > function.span.lo || span.hi < function.span.hi || text(*span).is_none()
-                || implementation.replace((owner, span)).is_some_and(|prev| prev != (owner, span))
+                || implementation.is_some_and(|prev| prev != (owner, span) && prev.1.hi > span.lo)
             {
                 return Err(failure("method receiver or enclosing impl differs from completed declaration"));
             }
+            if implementation.replace((owner, span)) != Some((owner, span)) {
+                count += 1;
+                if count > 65_535 { return Err(failure("too many inherent implementation definitions")); }
+            }
         }
         if !identifier(&function.name)
-            || !names.insert((function.receiver.is_some(), &function.name))
+            || !names.insert((function.receiver.as_ref().map(|r| &r.0), &function.name))
             || definitions.insert(function.definition, function).is_some()
             || function.span.lo < last_span_end
             || function.span.lo >= function.span.hi

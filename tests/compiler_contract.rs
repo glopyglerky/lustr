@@ -6145,3 +6145,76 @@ fn main() {
     f.source("src/lib.rs", &provider.replace("wrapping_add", "wrapping_sub"));
     assert_eq!(run("subtract"), b"38\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_multiple_inherent_impls_keep_method_identity_after_reordering() {
+    let f = Fixture::new("method-owners");
+    f.source("Cargo.toml", "[package]\nname=\"reader\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[dependencies]\nmodel={package=\"values\",path=\"values\"}\n");
+    f.source("values/Cargo.toml", "[package]\nname=\"values\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let types = "#![no_std]\npub struct Other { pub x: u32 }\npub struct Meter { pub x: u32 }\n";
+    let add = "impl Meter { pub fn add(self, n: u32) -> u32 { self.x.wrapping_add(n) } }\n";
+    let sub = "impl Other { pub fn add(self, n: u32) -> u32 { self.x.wrapping_sub(n) } }\n";
+    let low = "impl Meter { pub fn low(self) -> bool { self.x < 10 } }\n";
+    let consumer = r#"use model::{Meter, Other};
+fn main() {
+    let a = Meter { x: 39 }.add(3);
+    let b = Other { x: 39 }.add(3);
+    let c = Meter { x: 3 }.low();
+    println!("{a} {b} {c}");
+}
+"#;
+    let main = f.source("src/main.rs", consumer);
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    let native = || {
+        let mut command = f.native_cargo();
+        command.env("LUST_DAEMON_IDLE", "120");
+        command
+    };
+    let binary = f.root.join("target/debug/reader");
+    let compare = |label: &str, provider: &str, expected: &[u8]| {
+        f.source("values/src/lib.rs", provider);
+        for op in ["check", "build"] {
+            let output = f.succeeds(&format!("{label}-{op}"), native().args([op, "--offline", "--message-format=json"]));
+            let ext = if op == "check" { ".rmeta" } else { ".rlib" };
+            let artifact = output.stdout.split(|&byte| byte == b'\n').find_map(|line| {
+                let item: serde_json::Value = serde_json::from_slice(line).ok()?;
+                if item["reason"] != "compiler-artifact" || item["target"]["name"] != "values" { return None; }
+                item["filenames"].as_array()?.iter().filter_map(|p| p.as_str()).find(|p| p.ends_with(ext)).map(PathBuf::from)
+            }).expect("provider output");
+            let exe = f.root.join("sdk-reader");
+            let mut link = Command::new(&sdk);
+            link.current_dir(&f.root).env_remove("LD_LIBRARY_PATH").arg("--edition=2024")
+                .arg("--extern").arg(format!("model={}", artifact.display())).arg(&main);
+            if op == "check" {
+                link.arg("--emit=metadata").arg("-o").arg(exe.with_extension("rmeta"));
+            } else {
+                if artifact.with_extension("rmeta").exists() {
+                    link.arg("--extern").arg(format!("model={}", artifact.with_extension("rmeta").display()));
+                }
+                link.arg("-o").arg(&exe);
+            }
+            f.succeeds(&format!("{label}-sdk-{op}"), &mut link);
+            if op == "build" {
+                assert_eq!(f.succeeds(&format!("{label}-run"), &mut Command::new(&binary)).stdout, expected);
+                assert_eq!(f.succeeds(&format!("{label}-sdk-run"), &mut Command::new(&exe)).stdout, expected);
+            }
+        }
+    };
+    compare("initial", &format!("{types}{add}{sub}{low}"), b"42 36 true\n");
+    compare("reordered", &format!("{types}{low}{add}{sub}"), b"42 36 true\n");
+    let previous = std::fs::read(&binary).unwrap();
+    for (label, code) in [
+        ("duplicate", format!("{types}{low}{add}{sub}{add}")),
+        ("wrong-owner", format!("{types}{add}{sub}{}", low.replace("Meter", "Other"))),
+    ] {
+        f.source("values/src/lib.rs", &code);
+        let result = f.invoke(label, native().args(["build", "--offline"]));
+        assert_eq!(result.status.code(), Some(101));
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("panicked at"));
+        assert_eq!(std::fs::read(&binary).unwrap(), previous);
+    }
+    let changed = sub.replace("wrapping_sub", "wrapping_mul");
+    compare("repair", &format!("{types}{changed}{add}{low}"), b"42 117 true\n");
+}

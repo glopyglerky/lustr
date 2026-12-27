@@ -29,6 +29,10 @@ struct Definition<'a> {
 
 impl Definition<'_> {
     fn write(&self, cx: &mut Context) {
+        self.write_key(cx, 0);
+    }
+
+    fn write_key(&self, cx: &mut Context, ordinal: u32) {
         let index = self.index as usize;
         cx.table("def_path_hashes").set(index, &self.hash.to_le_bytes());
         cx.table("def_kind").set(index, &[self.kind]);
@@ -39,7 +43,7 @@ impl Definition<'_> {
             if let Some(name) = self.name {
                 cx.symbol(name);
             }
-            cx.opaque.emit_u32(0);
+            cx.opaque.emit_u32(ordinal);
         });
         cx.fact("def_span", index, |cx| cx.span(self.span));
         if let Some(span) = self.ident_span {
@@ -161,6 +165,7 @@ fn record_type(cx: &mut Context, id: u32, record: &Record, fields: &[u32], seed:
 pub(super) struct Inherent<'a> {
     pub id: u32,
     pub owner: u32,
+    pub ordinal: u32,
     pub record: &'a Record,
     pub span: Span,
     pub methods: Vec<u32>,
@@ -173,16 +178,15 @@ impl Inherent<'_> {
     }
 
     pub fn write(&self, cx: &mut Context, root: u64, paths: &mut HashTableOwned) -> Result<(), String> {
-        let hash = sole_impl_hash(root);
+        let hash = crate::identity::impl_path_hash(root, self.ordinal);
         if paths.insert(&hash, &self.id).is_some() {
             return Err("metadata impl definition path hash collision".into());
         }
         Definition { index: self.id, parent: 0, key: 1, kind: 25, hash,
-            name: None, span: self.span, ident_span: None }.write(cx);
+            name: None, span: self.span, ident_span: None }.write_key(cx, self.ordinal);
         let index = self.id as usize;
         cx.table("constness").set(index, &[1]); // NotConst
         cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
-        cx.array_fact("inherent_impls", self.owner as usize, &[self.id], |cx, id| cx.local_def(*id));
         cx.array_fact("associated_item_or_field_def_ids", index, &self.methods, |cx, id| cx.local_def(*id));
         cx.fact("generics_of", index, empty_generics);
         cx.fact("explicit_clauses_of", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));

@@ -181,7 +181,7 @@ impl Import {
                 hash: def::DefPathHash(method.path_hash),
                 parameters: method.parameters.iter().copied().map(native_scalar_type).collect(),
                 result: native_scalar_type(method.result),
-                symbol: leaf.method_symbol(record.name, method.name),
+                symbol: leaf.method_symbol(record.name, method),
             }).collect(),
             parameters: record.parameters.iter().map(|name| (*name).into()).collect(),
             fields: record.fields.iter().map(|&(name, ty)| (name.into(), match ty {

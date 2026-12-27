@@ -8,7 +8,7 @@ use core::hash::{Hash, Hasher};
 use md5::{Digest, Md5};
 use twox_hash::XxHash3_128;
 
-use crate::identity::{function_path_hash, sole_impl_hash, stable_crate_id, value_symbol};
+use crate::identity::{function_path_hash, impl_path_hash, stable_crate_id, value_symbol};
 use crate::table::{Table, TableBuilder};
 use crate::upstream::codec::Encoder;
 use crate::upstream::mem_encoder::MemEncoder;
@@ -158,23 +158,29 @@ pub(crate) fn encode(
     let mut mappings = Vec::with_capacity(input.emitted.len());
     let first_function = if family.is_some() { projection::FIRST_FUNCTION } else { 1 };
     let first_record = first_function + input.functions.len() as u32;
-    let mut inherent = None;
-    if let Some((name, span)) = input.functions.iter().find_map(|f| f.receiver.as_ref()) {
-        let mut id = first_record;
-        let mut owner = None;
-        for record in input.records {
-            if record.definition.name == *name { owner = Some((id, record)); }
-            id += 1 + (record.fields.len() + record.parameters.len()) as u32;
-        }
-        let (owner, record) = owner.ok_or("missing inherent impl record")?;
-        inherent = Some(projection::Inherent { id, owner, record, span: *span, methods: Vec::new() });
+    let mut next_id = first_record;
+    let mut owners = BTreeMap::new();
+    for record in input.records {
+        owners.insert(&record.definition.name, (next_id, record));
+        next_id += 1 + (record.fields.len() + record.parameters.len()) as u32;
     }
+    let mut inherent = BTreeMap::new();
+    let mut owner_impls = BTreeMap::<u32, Vec<u32>>::new();
     let mut children = Vec::new();
     for (n, function) in input.functions.iter().enumerate() {
         let index = first_function + n as u32;
-        let parent = if function.receiver.is_some() {
-            inherent.as_mut().unwrap().methods.push(index);
-            sole_impl_hash(stable_id)
+        let mut receiver = None;
+        let parent = if let Some((name, span)) = &function.receiver {
+            let &(owner, record) = owners.get(name).ok_or("missing inherent impl record")?;
+            let ordinal = inherent.len() as u32;
+            let implementation = inherent.entry(span.lo).or_insert_with(|| {
+                let id = next_id + ordinal;
+                owner_impls.entry(owner).or_default().push(id);
+                projection::Inherent { id, owner, ordinal, record, span: *span, methods: Vec::new() }
+            });
+            implementation.methods.push(index);
+            receiver = Some((name.as_str(), implementation.ordinal));
+            impl_path_hash(stable_id, implementation.ordinal)
         } else {
             children.push(index);
             stable_id
@@ -187,7 +193,7 @@ pub(crate) fn encode(
         if link {
             mappings.push(SymbolMapping { definition: function.definition, rust_def_index: index,
                 rust_def_path_hash: hash, native_symbol: emitted[&function.definition].clone(),
-                rust_symbol: value_symbol(&function.name, input.crate_name, stable_id, function.receiver.as_ref().map(|r| r.0.as_str())), public: function.public });
+                rust_symbol: value_symbol(&function.name, input.crate_name, stable_id, receiver), public: function.public });
         }
     }
 
@@ -225,13 +231,16 @@ pub(crate) fn encode(
         cx.table("def_path_hashes").set(index, &hash.to_le_bytes());
         cx.fact("def_keys", index, |cx| {
             cx.opaque.emit_u8(1);
-            cx.local_def(if function.receiver.is_some() { inherent.as_ref().unwrap().id } else { 0 });
+            cx.local_def(function.receiver.as_ref().map_or(0, |(_, span)| inherent[&span.lo].id));
             cx.opaque.emit_u8(6); // Original DefPathData::ValueNs
             cx.symbol(&function.name);
             cx.opaque.emit_u32(0);
         });
     }
-    if let Some(implementation) = &inherent {
+    for (owner, ids) in owner_impls {
+        cx.array_fact("inherent_impls", owner as usize, &ids, |cx, id| cx.local_def(*id));
+    }
+    for implementation in inherent.values() {
         implementation.write(&mut cx, stable_id, &mut path_map)?;
     }
     let (traits, impls) = if let Some(family) = family {
@@ -251,7 +260,7 @@ pub(crate) fn encode(
 
     for (function, &(def_index, _)) in input.functions.iter().zip(&definitions) {
         let index = def_index as usize;
-        let implementation = function.receiver.as_ref().map(|_| inherent.as_ref().unwrap());
+        let implementation = function.receiver.as_ref().map(|(_, span)| &inherent[&span.lo]);
         if implementation.is_some() {
             cx.fact("assoc_container", index, |cx| cx.opaque.emit_u8(1)); // InherentImpl
             cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));

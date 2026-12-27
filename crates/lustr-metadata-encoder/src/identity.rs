@@ -56,17 +56,25 @@ pub(crate) fn unit_constructor_hash(parent: u64) -> u64 {
 }
 
 pub(crate) fn sole_impl_hash(parent: u64) -> u64 {
-    child_path_hash(parent, DefPathData::Impl)
+    impl_path_hash(parent, 0)
+}
+
+pub(crate) fn impl_path_hash(parent: u64, ordinal: u32) -> u64 {
+    disambiguated_hash(parent, DefPathData::Impl, ordinal)
 }
 
 fn child_path_hash(parent: u64, data: DefPathData<'_>) -> u64 {
+    disambiguated_hash(parent, data, 0)
+}
+
+fn disambiguated_hash(parent: u64, data: DefPathData<'_>, ordinal: u32) -> u64 {
     let mut hasher = StableSipHasher128::new();
     Hash64(parent).hash(&mut hasher);
     core::mem::discriminant(&data).hash(&mut hasher);
     if let DefPathData::TypeNs(name) | DefPathData::ValueNs(name) | DefPathData::LifetimeNs(name) = data {
         name.hash(&mut hasher);
     }
-    0u32.hash(&mut hasher); // No duplicate declaration survived completion.
+    ordinal.hash(&mut hasher);
     hasher.finish::<Hash64>().0
 }
 
@@ -78,18 +86,29 @@ pub(crate) fn function_symbol(name: &str, crate_name: &str, stable_id: u64) -> S
 }
 
 /// Inherent methods include the impl's namespace and the receiver type.
-/// The crate starts at byte 3 after "_R", encoded as the v0 backref B2_.
-pub(crate) fn value_symbol(name: &str, crate_name: &str, stable_id: u64, owner: Option<&str>) -> String {
-    let mut out = String::from(if owner.is_some() { "_RNvMC" } else { "_RNvC" });
+/// Ordinary rlibs use the source-order Impl DefKey disambiguator. Its
+/// variable width also moves the crate path that the self type references.
+pub(crate) fn value_symbol(name: &str, crate_name: &str, stable_id: u64, owner: Option<(&str, u32)>) -> String {
+    let mut out = String::from("_RNv");
+    if let Some((_, ordinal)) = owner {
+        out.push('M');
+        if ordinal > 0 {
+            out.push('s');
+            push_integer_62(ordinal as u64 - 1, &mut out);
+        }
+    }
+    let crate_start = out.len() - 2;
+    out.push('C');
     // v0::push_disambiguator_fixed_len. Its fixed width is part of this pin.
     if let Some(x) = stable_id.checked_sub(1) {
         out.push('s');
-        if let Some(x) = x.checked_sub(1) { out.push_str(&base62_fixed(x)); }
+        if let Some(x) = x.checked_sub(1) { push_base62(x, &mut out, true); }
         out.push('_');
     }
     push_ident(crate_name, &mut out);
-    if let Some(owner) = owner {
-        out.push_str("NtB2_");
+    if let Some((owner, _)) = owner {
+        out.push_str("NtB");
+        push_integer_62(crate_start as u64, &mut out);
         push_ident(owner, &mut out);
     }
     // ValueNs disambiguator zero emits no bytes.
@@ -97,7 +116,14 @@ pub(crate) fn value_symbol(name: &str, crate_name: &str, stable_id: u64, owner: 
     out
 }
 
-fn base62_fixed(mut value: u64) -> String {
+fn push_integer_62(value: u64, out: &mut String) {
+    if let Some(x) = value.checked_sub(1) {
+        push_base62(x, out, false);
+    }
+    out.push('_');
+}
+
+fn push_base62(mut value: u64, out: &mut String, fixed: bool) {
     // rustc_data_structures::base_n::ToBaseN specialized to u64/base 62.
     const ALPHABET: &[u8; 62] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
     let mut output = [b'0'; 11];
@@ -108,7 +134,8 @@ fn base62_fixed(mut value: u64) -> String {
         value /= 62;
         if value == 0 { break; }
     }
-    String::from_utf8(output.to_vec()).unwrap()
+    let start = if fixed { 0 } else { index };
+    out.push_str(core::str::from_utf8(&output[start..]).unwrap());
 }
 
 fn push_ident(ident: &str, output: &mut String) {
@@ -127,6 +154,21 @@ mod tests {
     #[test]
     fn original_pinned_reference_crate_identity_is_preserved() {
         assert_eq!(stable_crate_id("consumer", "native_consumer_v1", "1.102.0-nightly (5b7b37aef 2026-11-08)"), 5585881185830709363);
+    }
+
+    #[test]
+    fn impl_number_and_crate_backreference_match_pinned_sdk_symbols() {
+        let stable_id = 1747825722895182156;
+        for (ordinal, method, expected) in [
+            (0, "get0", "_RNvMCs2573K02ghL4_3pkgNtB2_5Token4get0"),
+            (1, "get1", "_RNvMs_Cs2573K02ghL4_3pkgNtB4_5Token4get1"),
+            (2, "get2", "_RNvMs0_Cs2573K02ghL4_3pkgNtB5_5Token4get2"),
+            (63, "get63", "_RNvMsZ_Cs2573K02ghL4_3pkgNtB5_5Token5get63"),
+            (64, "get64", "_RNvMs10_Cs2573K02ghL4_3pkgNtB6_5Token5get64"),
+            (128, "get128", "_RNvMs22_Cs2573K02ghL4_3pkgNtB6_5Token6get128"),
+        ] {
+            assert_eq!(value_symbol(method, "pkg", stable_id, Some(("Token", ordinal))), expected);
+        }
     }
 
     #[test]
