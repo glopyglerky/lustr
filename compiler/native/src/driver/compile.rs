@@ -2529,7 +2529,7 @@ fn resolved_setup(
                 super::library::parse_root(lexed, interner, known, key.library.is_some())
             };
             worklist::resolve_native_library(&input, &front.interner, &front.known, &mut front.resolve_cache,
-                &parse, imports.map(|_| &mut mount as _))
+                plan.platform, &parse, imports.map(|_| &mut mount as _))
         } else if let Some(imports) = imports {
             let mut mount = |tables: &mut crate::resolve::imports::ResolvedTables| imports.mount(tables, &front.interner);
             if key.library.as_ref().is_some_and(|key| key.is_executable()) {
@@ -5008,7 +5008,12 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
                 }
                 return (None, errs);
             }
-            let mut facts = library.then(|| super::library::capture(&program, f, &checked));
+            // Slots also cover monomorphizations and closure bodies. Only
+            // source declarations have scanner lines and header hashes for
+            // the retained library metadata. All bodies still take the normal
+            // checking, lowering and borrow-checking path.
+            let mut facts = (library && i < fn_count && super::library::source_function(&program, f))
+                .then(|| super::library::capture(&program, f, &checked));
             let body = lower::lower(&program, f, checked);
             if let Some(facts) = &mut facts { super::library::lowered(&program, facts, &body); }
             errs.extend(borrowck::borrowck(&program, &body));
@@ -5240,16 +5245,16 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
         }
     } else { None };
     let library_functions = if caches.library.is_some() {
-        match super::library::complete(&program, &map, &src, front, caches, verified)
+        match super::library::complete(&program, &map, &src, front, caches, verified, fn_count)
             .and_then(|definitions| {
                 if req.cmd != Cmd::Check {
                     super::library::completion::require_library_integer_abi(&definitions.functions)?;
                 }
-                Ok(definitions)
+                Ok((definitions, super::library::completion::standard_library(&program)?))
             }) {
-            Ok(definitions) => {
+            Ok((definitions, standard)) => {
                 let functions = definitions.functions.clone();
-                super::library::remember(caches, definitions, program.ast.inner_attrs.is_empty());
+                super::library::remember(caches, definitions, standard);
                 Some(functions)
             }
             Err(error) => {

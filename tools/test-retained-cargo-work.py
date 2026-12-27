@@ -95,11 +95,31 @@ def exercise(package, report, operation, count):
                         f"{context}: stale or incorrect output")
 
 
+def verify_native_install(package):
+    receipt = json.loads((package / "lib/lustr-build.json").read_bytes())
+    require(receipt.get("schema") == "lustr-build-v1" and receipt.get("rust_driver") is False,
+            "expected an explicit driver-free build receipt")
+    require((package / "bin/rustc").samefile(package / "bin/lustr"), "Cargo entry is not Lustr")
+    require(not (package / "libexec").exists(), "unexpected host compiler or Rustdoc installation")
+    require(not any(package.rglob("librustc_driver*")), "packaged Rust driver library")
+    expected = {"bin/cargo", "bin/lust", "bin/lust-core", "bin/lustr", "lib/liblustr_native_core.so"}
+    require(set(receipt["sha256"]) == expected, "unexpected component inventory")
+    for name, digest in receipt["sha256"].items():
+        path = package / name
+        require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, f"{name}: digest mismatch")
+        dynamic = subprocess.check_output(["readelf", "-d", path])
+        require(b"rustc_driver" not in dynamic, f"{name}: depends on a Rust driver")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--package", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--require-native-only", action="store_true",
+                        help="also verify the Linux x86-64 installation and its ELF dependencies")
     args = parser.parse_args()
+    if args.require_native_only:
+        verify_native_install(args.package.resolve(strict=True))
     with args.output.open("x") as output:
         for count in (1, 512, 2048):
             for op in ("check", "build"):

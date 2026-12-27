@@ -189,6 +189,22 @@ fn native_diagnostic(stderr: &[u8]) {
     }
 }
 
+// In strict mode preserve the native diagnostic and stop here, before
+// loading even the optional host component. Keep the denial observable
+// separately from the native work. It cannot count as a successful check.
+fn deny_complement() -> bool {
+    if !std::env::var_os("LUSTR_DENY_RUST_DRIVER").is_some_and(|value| value == "1") {
+        return false;
+    }
+    if let Some(path) = std::env::var_os("LUSTR_WORK_PATH") {
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)
+            .expect("open requested compiler work trace");
+        writeln!(file, r#"{{"schema":"lustr-work-v1","event":"driver-denied","role":"cargo-unit","pid":{},"checked":0}}"#,
+            std::process::id()).expect("record compiler work");
+    }
+    true
+}
+
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os();
     let program = arguments.next();
@@ -368,6 +384,13 @@ fn main() -> ExitCode {
                 && let Some(compiler) = native_queries::host_proc_macro_compiler(&parent, lust::host_triple())
             {
                 trace_entry("lustr", "rust-complement");
+                if deny_complement() {
+                    native_diagnostic(&stderr);
+                    io::stdout().write_all(&stdout).expect("cannot write compiler stdout");
+                    io::stderr().write_all(&stderr).expect("cannot write compiler stderr");
+                    eprintln!("lustr: complementary Rust compilation is disabled during native-only verification");
+                    return ExitCode::from(2);
+                }
                 let error = Command::new(compiler).arg("--lustr-build-rust-unit").args(&args).exec();
                 eprintln!("cannot execute the complementary Rust compiler: {error}");
                 return ExitCode::from(2);

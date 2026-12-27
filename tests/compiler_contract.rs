@@ -700,21 +700,28 @@ fn native_debug_records_iterator_storage_after_cargo_edits() {
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
     let mut values = (4u32..=8).skip(1).take(2);
+    let mut split = "alpha beta".split_ascii_whitespace();
+    let chars = "πa".chars();
+    let nums = [10u32, 20];
+    let mut items = nums.iter();
+    let step = *items.next().unwrap();
+    let add = move |x: u32| x + step;
     if arguments.next().is_some() {
-        println!("{}", values.next().unwrap());
+        println!("{} {} {}", add(values.next().unwrap()), split.next().unwrap(), chars.count());
     }
 }
 "#;
     for (name, text, expected) in [
-        ("initial", source.to_string(), "5\n"),
-        ("changed", source.replace("4u32", "6u32"), "7\n"),
+        ("initial", source.to_string(), "15 alpha 2\n"),
+        ("changed", source.replace("4u32", "6u32"), "17 alpha 2\n"),
     ] {
         f.source("src/main.rs", &text);
         let ran = f.succeeds(name, f.native_cargo().args(["run", "--offline", "--quiet", "--", "value"]).env_remove("CARGO_PROFILE_DEV_DEBUG"));
         assert_eq!(ran.stdout, expected.as_bytes());
         let dwarf = f.succeeds(&format!("{name}-info"), Command::new("readelf").arg("--debug-dump=info").arg(f.root.join("target/debug/debug-iter")));
         let dwarf = String::from_utf8_lossy(&dwarf.stdout);
-        for required in ["(Rust)", "): arguments", "): values", "Skip<std::env::ArgsOs>", "RangeInclusive", "Take<", "): __0", "): __1", "): __2"] {
+        for required in ["(Rust)", "): arguments", "): values", "Skip<std::env::ArgsOs>", "RangeInclusive", "Take<", "): __0", "): __1", "): __2",
+            "): split", "SplitAsciiWhitespace", "): items", "&[u32]", "): add", "{closure}", "): chars", "Chars", "): pos"] {
             assert!(dwarf.contains(required), "missing iterator DWARF evidence {required}");
         }
     }
@@ -831,6 +838,7 @@ edition = "2024"
 unsafe_code = "deny"
 "#);
     let provider = r#"#![no_std]
+#![deny(unsafe_code)]
 fn transform(x: u32, limit: u32) -> u32 {
     let low = x < limit;
     if low && x != 0 {
@@ -888,7 +896,112 @@ pub fn choose(x: u32) -> u32 { transform(x, 10) }
         invoke(case, &invalid, "run", false);
         assert_eq!(std::fs::read(&binary).unwrap(), saved);
     }
+    let reordered = provider.replace("#![no_std]\n#![deny(unsafe_code)]", "#![deny(unsafe_code)]\n#![no_std]");
+    assert_eq!(invoke("lint-first", &reordered, "run", true), initial);
+    assert_eq!(invoke("std", &provider.replace("#![no_std]\n", ""), "run", true), initial);
     assert_eq!(invoke("repair", provider, "run", true), initial);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and an independent SDK"]
+fn native_library_instance_edits_keep_source_slots_and_body_checks_distinct() {
+    let f = Fixture::new("instance-slots");
+    f.source("Cargo.toml", "[package]\nname = \"instances\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    let valid = r#"#![no_std]
+mod nested;
+pub fn apply(value: u32) -> u32 { nested::run(value) }
+#[test]
+fn calls_generated_code() { assert_eq!(apply(5), 8); }
+"#;
+    let nested = r#"fn identity<T>(value: T) -> T { value }
+pub fn run(input: u32) -> u32 {
+    let offset = identity(3u32);
+    let add = move |x: u32| x + offset;
+    add(input)
+}
+"#;
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    f.source("src/lib.rs", valid);
+    for (label, text, ok) in [
+        ("initial", nested.to_owned(), true),
+        ("invalid", nested.replace("add(input)", "add(true)"), false),
+        ("repair", nested.to_owned(), true),
+    ] {
+        f.source("src/nested.rs", &text);
+        for native in [false, true] {
+            let mut cmd = f.native_cargo();
+            if !native {
+                cmd.env("RUSTC", &sdk).env("CARGO_TARGET_DIR", f.root.join("oracle"));
+            }
+            let result = f.invoke(&format!("{label}-{native}"), cmd.args(["test", "--offline", "--lib"]));
+            let diagnostic = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(if ok { 0 } else { 101 }), "{diagnostic}");
+            if ok {
+                assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            } else {
+                assert!(diagnostic.contains("bool") && diagnostic.contains("u32"), "{diagnostic}");
+            }
+        }
+        if !ok {
+            // Body diagnostics must precede any request to encode library
+            // metadata. Generated bodies have no corresponding source slot.
+            for op in ["check", "build"] {
+                let result = f.invoke(op, f.native_cargo().args([op, "--offline", "--lib"]));
+                let diagnostic = String::from_utf8_lossy(&result.stderr);
+                assert_eq!(result.status.code(), Some(101), "{diagnostic}");
+                assert!(diagnostic.contains("bool") && diagnostic.contains("u32"), "{diagnostic}");
+                assert!(!diagnostic.contains("panicked") && !diagnostic.contains("completion:"), "{diagnostic}");
+            }
+        }
+    }
+    f.source("src/lib.rs", "#![no_std]\npub fn apply(value: u32) -> u32 { value }\n");
+    for op in ["check", "build"] {
+        f.succeeds(&format!("scalar-{op}"), f.native_cargo().args([op, "--offline", "--lib"]));
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn native_nested_derived_debug_preserves_type_parameter_bounds() {
+    let f = Fixture::new("nested-derive");
+    f.source("Cargo.toml", "[package]\nname=\"nested_derive\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[lints.rust]\nunsafe_code=\"deny\"\n");
+    let src = r#"#![deny(unsafe_code)]
+#![no_std]
+extern crate std;
+use core::marker::PhantomData;
+#[derive(Debug, PartialEq, Eq)]
+pub struct Handle<T> { id: u32, marker: PhantomData<T> }
+#[derive(Debug, PartialEq, Eq)]
+pub struct Lease<T> { owner: Handle<T> }
+#[test]
+fn render() {
+    let item: Lease<u16> = Lease { owner: Handle { id: 42, marker: PhantomData } };
+    std::println!("{:?}", item);
+}
+"#;
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    let bad = src.replace("#[test]", "struct Missing;\n#[test]").replace("Lease<u16>", "Lease<Missing>");
+    for (phase, source, valid) in [("initial", src, true), ("missing", bad.as_str(), false), ("repair", src, true)] {
+        f.source("src/lib.rs", source);
+        for native in [false, true] {
+            let label = format!("{phase}-{}", if native { "native" } else { "sdk" });
+            let mut command = f.native_cargo();
+            if !native {
+                command.env("RUSTC", &sdk).env("CARGO_TARGET_DIR", f.root.join("original"));
+            }
+            let out = f.invoke(&label, command.args(["test", "--lib", "--offline", "--", "--nocapture"]));
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(if valid { 0 } else { 101 }), "{label}: {stderr}");
+            if valid {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(stdout.contains("Lease { owner: Handle { id: 42, marker: PhantomData<u16> } }"), "{label}: {stdout}");
+            } else {
+                assert!(stderr.contains("Debug"), "{label}: {stderr}");
+            }
+        }
+    }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]

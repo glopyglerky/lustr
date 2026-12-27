@@ -114,7 +114,7 @@ impl DebugFn {
                     _ => None,
                 };
                 if let Some((element, string)) = element {
-                    return self.slice(function, ty, prefix, element, string);
+                    return self.slice(function, Some(ty), prefix, element, string, &debug_layout(function, ty)?);
                 }
                 if matches!(function.body.tys.kind(base), TyKind::Dyn(..)) {
                     return self.trait_pointer(function, ty);
@@ -169,22 +169,62 @@ impl DebugFn {
             // in IterKind::fields. Preserve the Rust adapter name while
             // describing its native fields. Other iterators (VecIntoIter,
             // hash cursors, drains) have dedicated runtime representations.
-            TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::Tuple(_))
+            TyKind::Adt(..) if let CTy::Tuple(storage) = cty(&function.body.tys, ty)
                 && let Some((kind, args)) = crate::ty::iter::iter_parts(&function.body.tys, ty) => {
                 use crate::ty::iter::Field;
                 let name = ty_name(function.p, &function.body.tys, ty);
-                let mut fields = Vec::new();
+                let shape = debug_layout(function, ty)?;
+                if kind.fields().len() != storage.len() || shape.field_offsets.len() != storage.len() {
+                    return Err(format!("Rust iterator debug layout for {name} has a mismatched field list"));
+                }
+                let id = self.reserve_type(ty, &name);
+                let mut members = Vec::new();
+                let arg = |i: u8| args.get(i as usize).copied().ok_or("missing native iterator type argument");
                 for (index, field) in kind.fields().iter().enumerate() {
-                    // The lowered body is frozen. Use only the actual type
-                    // arguments and canonical scalar types available here.
-                    let field_ty = match *field {
-                        Field::Arg(i) => *args.get(i as usize).ok_or("missing native iterator type argument")?,
-                        Field::Usize => USIZE,
-                        Field::Bool => crate::ty::BOOL,
+                    let layout = c_layout(function.p, &storage[index]).ok_or("missing native iterator field layout")?;
+                    // The body interner is frozen. Slice storage is structural
+                    // and may have no standalone reference Ty in this body.
+                    let base = match *field {
+                        Field::SliceRef(i, mutable) => {
+                            let prefix = if mutable { "&mut " } else { "&" };
+                            self.slice(function, None, prefix, arg(i)?, false, &layout)?
+                        }
+                        Field::Arg(i) => self.ty(function, arg(i)?)?,
+                        Field::Str => self.ty(function, crate::ty::REF_STR)?,
+                        Field::Chars => self.ty(function, crate::ty::CHARS)?,
+                        Field::Usize => self.ty(function, USIZE)?,
+                        Field::Bool => self.ty(function, crate::ty::BOOL)?,
                         _ => return Err(format!("Rust iterator debug field {index} of {name} is not represented")),
                     };
-                    fields.push((format!("__{index}"), field_ty));
+                    members.push(self.field(id, &format!("__{index}"), base, layout.size, layout.align.min(shape.align), shape.field_offsets[index]));
                 }
+                self.structure(id, &name, &shape, &members);
+                return Ok(id);
+            }
+            TyKind::Adt(..) if ty == crate::ty::CHARS => {
+                // lust_Chars in runtime/core.c holds a string slice and a byte cursor.
+                let shape = debug_layout(function, ty)?;
+                let string = debug_layout(function, crate::ty::REF_STR)?;
+                let cursor = debug_layout(function, USIZE)?;
+                if shape.size != string.size + cursor.size || shape.align != cursor.align || string.align != cursor.align {
+                    return Err("Rust chars iterator debug layout disagrees with native storage".into());
+                }
+                let name = ty_name(function.p, &function.body.tys, ty);
+                let id = self.reserve_type(ty, &name);
+                let text = self.ty(function, crate::ty::REF_STR)?;
+                let word = self.ty(function, USIZE)?;
+                let s = self.field(id, "s", text, string.size, string.align, 0);
+                let pos = self.field(id, "pos", word, cursor.size, cursor.align, string.size);
+                self.structure(id, &name, &shape, &[s, pos]);
+                return Ok(id);
+            }
+            TyKind::Closure(_, args) => {
+                // cty lays out the capture environment as a tuple, or
+                // unit for a non-capturing closure. Use the same order
+                // after substitution, including any reference captures.
+                let captures = crate::check::collect::closure_fields(&function.body.tys, args);
+                let fields = captures.into_iter().enumerate().map(|(i, ty)| (format!("__{i}"), ty)).collect::<Vec<_>>();
+                let name = ty_name(function.p, &function.body.tys, ty);
                 return self.aggregate(function, ty, name, &fields, debug_layout(function, ty)?);
             }
             TyKind::Tuple(elements) => {
@@ -306,7 +346,7 @@ impl DebugFn {
         Ok(id)
     }
 
-    fn slice(&mut self, function: &FnGen<'_, '_>, ty: Ty, prefix: &str, element: Ty, string: bool) -> Result<usize, String> {
+    fn slice(&mut self, function: &FnGen<'_, '_>, ty: Option<Ty>, prefix: &str, element: Ty, string: bool, shape: &Layout) -> Result<usize, String> {
         let base = self.ty(function, element)?;
         let width = self.ty(function, USIZE)?;
         let element_name = &self.types[&element].1;
@@ -316,15 +356,14 @@ impl DebugFn {
             "!DIDerivedType(tag: DW_TAG_pointer_type, name: {}, baseType: !%{base}, size: 64)",
             quote(&format!("*const {element_name}"))
         ));
-        let shape = debug_layout(function, ty)?;
         let word = debug_layout(function, USIZE)?;
         if shape.size != 2 * word.size || shape.align != word.align {
             return Err(format!("Rust debug layout for {name} is not a two-word slice reference"));
         }
-        let id = self.reserve_type(ty, &name);
+        let id = match ty { Some(ty) => self.reserve_type(ty, &name), None => self.push(String::new()) };
         let data = self.field(id, "data_ptr", pointer, word.size, word.align, 0);
         let length = self.field(id, "length", width, word.size, word.align, word.size);
-        self.structure(id, &name, &shape, &[data, length]);
+        self.structure(id, &name, shape, &[data, length]);
         Ok(id)
     }
 

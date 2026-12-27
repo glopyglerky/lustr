@@ -14006,10 +14006,12 @@ fn prove_trait_ref(
             // The solver has no records for these heads.
             TyKind::FnPtr(_) if !is_default => Some(Vec::new()),
             TyKind::RawPtr(..) => Some(Vec::new()),
-            // `PhantomData<T>: Debug` is glue, for a `T` lust can name
-            // (`collect::phantom_debug_text`); never through a record.
+            // A nested field has the same unconditional PhantomData<T>
+            // impl as a direct field (prove_field_trait). Generic T has no
+            // printable name yet. Keep the exact rendering check for every
+            // concrete instance. The enclosing derive still bounds its args.
             _ if tr.def == lang.debug && cx.tys.local_adt(t).is_some_and(|a| p.is_phantom_adt(a)) => {
-                if crate::check::collect::phantom_debug_text(p, &cx.tys, t).is_none() {
+                if !cx.tys.flags(t).contains_param() && crate::check::collect::phantom_debug_text(p, &cx.tys, t).is_none() {
                     return false;
                 }
                 Some(Vec::new())

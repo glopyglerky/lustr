@@ -251,24 +251,17 @@ pub(crate) fn parse_root(l: &lexer::Lexed, i: &intern::Interner, k: &intern::Kno
     let complement_attr = |at: usize| {
         diag::not_yet("L0508", t[at].span, "this library's crate attribute").requiring_rust_complement()
     };
-    let ast = if standard && !inner_attr(0) {
-        crate::parser::parse_items(l, 0..t.len(), i, k)?
-    } else {
-        let Some(no_std) = crate::parser::leading_no_std(l, i) else {
-            return Err(if standard {
-                complement_attr(0)
-            } else {
-                diag::Diag::new("L0508", t.first().map_or(diag::Span::default(), |token| token.span),
-                    "native library requires its original #![no_std] root policy", "Retain the original crate policy.")
-            });
-        };
-        if standard && inner_attr(5) {
-            return Err(complement_attr(5));
-        }
-        let mut ast = crate::parser::parse_items(l, 5..t.len(), i, k)?;
-        ast.inner_attrs.insert(0, no_std);
-        ast
-    };
+    let crate::parser::LibraryPolicy { tokens: start, attrs: mut policy, no_std } = crate::parser::library_policy(l, i);
+    if standard && inner_attr(start) {
+        return Err(complement_attr(start));
+    }
+    if !standard && !no_std {
+        return Err(diag::Diag::new("L0508", t.first().map_or(diag::Span::default(), |token| token.span),
+            "native library requires its original #![no_std] root policy", "Retain the original crate policy."));
+    }
+    let mut ast = crate::parser::parse_items(l, start..t.len(), i, k)?;
+    policy.append(&mut ast.inner_attrs);
+    ast.inner_attrs = policy;
     // The native artifact writer represents closed function declarations.
     // Let Rust own generic declarations before native bodies are checked.
     if standard && let Some(item) = ast.items.iter().find(|item| matches!(&item.kind,
@@ -288,6 +281,12 @@ fn total_integer_method(builtin: check::Builtin) -> Option<usize> {
         WrappingAdd | WrappingSub | WrappingMul | WrappingShl | WrappingShr | RotateLeft | RotateRight => Some(1),
         _ => None,
     }
+}
+
+pub(super) fn source_function(p: &check::collect::Program, id: def::LocalDefId) -> bool {
+    matches!(p.fns[id.0 as usize].loc, check::collect::FnLoc::Item(_))
+        && p.gx.fn_class.get(id.0 as usize) == Some(&check::generics::FnClass::Plain)
+        && p.fn_shipped_crate(id).is_none()
 }
 
 pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked: &check::Checked<'_>) -> AcceptedBody {
@@ -393,9 +392,16 @@ pub(super) fn rebuild<'p>(p:&'p check::collect::Program, id:def::LocalDefId, fro
     (super::ir_cache::ir_fingerprint(p,&body,map,line)==cached.ir_fp).then_some(body)
 }
 
-pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, source: &str, front: &Front, caches: &Caches, verified: u64)
+pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, source: &str, front: &Front, caches: &Caches, verified: u64, fn_count: usize)
     -> Result<Completed, completion::Error> {
     let state=caches.library.as_ref().ok_or(completion::Error::Failed("missing library session"))?;
+    // Check the declaration inventory before looking up retained facts.
+    // Trait stubs and synthetic instances have no independently collected
+    // source declaration. A missing record *for* a supported declaration
+    // remains an internal error.
+    if p.fns.len() != fn_count || (0..fn_count).any(|i| !source_function(p, def::LocalDefId(i as u32))) {
+        return Err(completion::Error::Unintegrated("library declarations require non-scalar or generated metadata"));
+    }
     let mut bodies=Vec::with_capacity(p.fns.len());
     for (n,f) in p.fns.iter().enumerate() {
         let id=def::LocalDefId(n as u32); let disk=p.disk_id(id); let slot=front.fn_slot[n] as usize;

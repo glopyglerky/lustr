@@ -43,6 +43,23 @@ fn has_bare_carriage_return(source: &str) -> bool {
     bytes.iter().enumerate().any(|(at, &byte)| byte == b'\r' && bytes.get(at + 1) != Some(&b'\n'))
 }
 
+/// Validate the retained attributes before publishing metadata. In
+/// particular an extra lint attribute must never switch std to core.
+pub(crate) fn standard_library(p: &check::collect::Program) -> Result<bool, Error> {
+    use crate::lexer::{Delim, Tok, TokenTree};
+    let mut standard = true;
+    for attr in &p.ast.inner_attrs {
+        let [segment] = attr.path.as_slice() else { return Err(Error::Unintegrated("qualified crate attribute")); };
+        match (p.interner.get(segment.name), &attr.input) {
+            ("no_std", ast::AttrInput::None) if standard => standard = false,
+            ("deny", ast::AttrInput::List(Delim::Paren, trees))
+                if matches!(trees.as_slice(), [TokenTree::Token(t)] if matches!(t.tok, Tok::Ident(s, _) if p.interner.get(s) == "unsafe_code")) => {}
+            _ => return Err(Error::Unintegrated("crate lint or prelude policy")),
+        }
+    }
+    Ok(standard)
+}
+
 pub(crate) fn complete_family(p: &check::collect::Program, map: &diag::SourceMap, source: &str) -> Result<Family, Error> {
     let unsupported = Error::Unintegrated("projection provider does not have the represented checked declaration inventory");
     let fail = Error::Failed("native projection provider identities do not join checked declarations");
@@ -51,8 +68,7 @@ pub(crate) fn complete_family(p: &check::collect::Program, map: &diag::SourceMap
         || map.file_count() != 1 || !source.strip_prefix('\u{feff}').unwrap_or(source).is_ascii()
         || has_bare_carriage_return(source)
         || items.len() < 2 || items.len() > 3 || items.iter().any(|item| !item.attrs.is_empty())
-        || !matches!(p.ast.inner_attrs.as_slice(), [attr]
-            if attr.path.as_slice().first().is_some_and(|segment| p.interner.get(segment.name) == "no_std"))
+        || standard_library(p)?
     {
         return Err(unsupported);
     }
@@ -307,10 +323,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, family: Option<&Fami
     {
         return Err(Error::Unintegrated("non-function definitions, nested syntax or additional lint obligations"));
     }
-    if !(!generated && syntax.inner_attrs.is_empty()
-        || syntax.inner_attrs.len() == 1
-            && syntax.inner_attrs[0].path.as_slice().first().is_some_and(|segment| p.interner.get(segment.name) == "no_std"))
-    {
+    if generated && standard_library(p)? {
         return Err(Error::Failed("native root policy differs from its admitted source"));
     }
     let type_items = family.map_or(0, |family| 2 + usize::from(family.implementation.is_some()));

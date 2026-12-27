@@ -3148,7 +3148,7 @@ index 019e079ad31611c7eba4ad0fe3a7a4d60b71cc17..155b2a5ce50e86f428703c7ae797c73b
              match fit {
                  Fit::Yes => {
 diff --git a/src/cc.rs b/src/cc.rs
-index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..d256c4c002cfb5a9eebeb1524441594ec93bc579 100644
+index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..3865f5612801200551b4209a67406a32a9a87f68 100644
 --- a/src/cc.rs
 +++ b/src/cc.rs
 @@ -19,6 +19,7 @@
@@ -3637,7 +3637,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..d256c4c002cfb5a9eebeb1524441594e
                          .and_then(|()| pgo_of(i).map_or(Ok(()), |m| m.after_compile(obj)))
                      {
                          Ok(()) => {
-@@ -1094,9 +1331,18 @@ pub fn build_with(
+@@ -1094,9 +1331,24 @@ pub fn build_with(
                      }
                      Err(e) => fail(format!("cannot run {}: {e}\n", words.join(" "))),
                  }
@@ -3646,6 +3646,12 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..d256c4c002cfb5a9eebeb1524441594e
 -    });
 +            }
 +    };
++    let link = if units.iter().any(|u| is_cxx(&u.name)) { &spec.cxx } else { &spec.cmd };
++    let link_flags = ldflags(spec, debug);
++    let pending = if dev_edit && imported_objects.is_empty() && spec.triple == "x86_64-unknown-linux-gnu" {
++        PendingLink::start(link, &link_flags, &objs, out)
++            .map_err(|e| CcError::Failed(format!("cannot run {}: {e}", link.join(" "))))?
++    } else { None };
 +    if dev_edit {
 +        // Reuse the same threads that just computed the object keys.
 +        crate::pool::par_map(&idx[..limit.min(idx.len())], |_| worker());
@@ -3659,21 +3665,160 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..d256c4c002cfb5a9eebeb1524441594e
      // One size-cap eviction after the stores (it keeps this build's objects). It stats every
      // file in the cache dir (~6000 in a warm tsgo chain, more on a long-lived CI disk), so it
      // runs beside the link: the link reads only the work dir's links, and the eviction removes
-@@ -1125,7 +1371,12 @@ pub fn build_with(
-         // A build with a C++ unit links with the C++ driver (its runtime and personality).
-         let link = if units.iter().any(|u| is_cxx(&u.name)) { &spec.cxx } else { &spec.cmd };
-         let mut cmd = cc_command(&link[0]);
+@@ -1122,11 +1374,18 @@ pub fn build_with(
+         let compile_s = t_compile.elapsed().as_secs_f64();
+         let prefetch_s = prefetch.map(|h| h.join().unwrap_or(0.0));
+         let t_link = std::time::Instant::now();
+-        // A build with a C++ unit links with the C++ driver (its runtime and personality).
+-        let link = if units.iter().any(|u| is_cxx(&u.name)) { &spec.cxx } else { &spec.cmd };
+-        let mut cmd = cc_command(&link[0]);
 -        cmd.args(&link[1..]).args(ldflags(spec, debug)).args(pgo.as_ref().map(pgo::Mode::link_flags).unwrap_or_default()).args(&objs).arg("-o").arg(out);
-+        cmd.args(&link[1..]).args(ldflags(spec, debug)).args(pgo.as_ref().map(pgo::Mode::link_flags).unwrap_or_default()).args(&objs);
-+        cmd.args(imported_objects);
-+        if let Some(runtime) = &spec.test_runtime {
-+            cmd.arg(runtime).args(["-ldl", "-lm", "-pthread"]);
-+        }
-+        cmd.arg("-o").arg(out);
-         match cmd.output() {
+-        match cmd.output() {
++        let linked = if let Some(pending) = pending {
++            pending.finish()
++        } else {
++            let mut cmd = cc_command(&link[0]);
++            cmd.args(&link[1..]).args(link_flags).args(pgo.as_ref().map(pgo::Mode::link_flags).unwrap_or_default()).args(&objs);
++            cmd.args(imported_objects);
++            if let Some(runtime) = &spec.test_runtime {
++                cmd.arg(runtime).args(["-ldl", "-lm", "-pthread"]);
++            }
++            cmd.arg("-o").arg(out).output()
++        };
++        match linked {
              Ok(o) if o.status.success() => Ok(format!(
                  "{} units ({} from cache, clang {:.2}s, {}link {:.2}s{}), linked {}",
-@@ -1153,6 +1404,46 @@ mod tests {
+                 units.len(),
+@@ -1143,8 +1402,128 @@ pub fn build_with(
+     })
+ }
+ 
++/// Start only the Clang driver while LLVM compiles the changed units.
++/// Clang expands response files before it opens any object. Don't give
++/// it the object list (or EOF) until all producers have succeeded.
++struct PendingLink {
++    child: Option<std::process::Child>,
++    response: Vec<u8>,
++}
++
++impl PendingLink {
++    fn start(link: &[String], flags: &[String], objects: &[PathBuf], out: &Path) -> std::io::Result<Option<Self>> {
++        use std::process::Stdio;
++        if !cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))
++            || !(link == ["clang"] || link == ["clang++"]) || objects.is_empty()
++            || std::env::var_os("LUST_LINK_OVERLAP").is_some_and(|s| s == "0")
++            || ["LUST_CC", "LUST_RELEASE_LDFLAGS"].iter().any(|name| std::env::var_os(name).is_some())
++            || std::env::vars_os().any(|(name, _)| name.as_encoded_bytes().starts_with(b"CCC_"))
++            || std::fs::read_link("/dev/stdin").as_deref().ok() != Some(Path::new("/proc/self/fd/0"))
++        {
++            return Ok(None);
++        }
++        let mut response = Vec::new();
++        for path in objects {
++            // Restrict response syntax to absolute filenames without
++            // metacharacters. All other paths use the original argv.
++            let bytes = path.as_os_str().as_encoded_bytes();
++            if !path.is_absolute() || !bytes.iter().all(|b| b.is_ascii_alphanumeric() || b"/._-+ ".contains(b)) {
++                return Ok(None);
++            }
++            response.push(b'"');
++            response.extend_from_slice(bytes);
++            response.extend_from_slice(b"\"\n");
++        }
++        let child = cc_command(&link[0]).args(flags).arg("@/dev/stdin").arg("-o").arg(out)
++            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
++        Ok(Some(Self { child: Some(child), response }))
++    }
++
++    fn finish(mut self) -> std::io::Result<std::process::Output> {
++        let mut child = self.child.take().unwrap();
++        let mut input = child.stdin.take().unwrap();
++        let response = &self.response;
++        let send = move || {
++            let result = input.write_all(response);
++            drop(input);
++            result
++        };
++        // Linux guarantees room for PIPE_BUF in a fresh pipe. For larger
++        // manifests drain diagnostics concurrently, even on driver errors.
++        let (sent, output) = if self.response.len() <= 4096 {
++            (send(), child.wait_with_output()?)
++        } else {
++            let (sent, output) = std::thread::scope(|scope| {
++                let writer = scope.spawn(send);
++                let output = child.wait_with_output();
++                (writer.join().unwrap(), output)
++            });
++            (sent, output?)
++        };
++        // A driver's diagnostics take precedence over a broken input pipe.
++        if output.status.success() { sent?; }
++        Ok(output)
++    }
++}
++
++impl Drop for PendingLink {
++    fn drop(&mut self) {
++        if let Some(child) = &mut self.child {
++            // Compilation, validation or memo publication failed. Kill
++            // the waiting driver before closing its input.
++            let _ = child.kill();
++            let _ = child.wait();
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
++    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
++    #[test]
++    fn pending_clang_link_preserves_arguments_and_reaps_on_failure() {
++        use super::{PendingLink, cc_command};
++        let Ok(spec) = super::spec_for_native_cargo(crate::protocol::host_triple(), true, false, None) else { return };
++        let root = std::env::temp_dir().join(format!("lust pending link {}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&root);
++        std::fs::create_dir_all(&root).unwrap();
++        let flags = super::ldflags(&spec, false);
++        let out = root.join("output file");
++        let object = root.join("a file.o");
++        let link = |paths: &[std::path::PathBuf]| PendingLink::start(&spec.cxx, &flags, paths, &out).unwrap();
++        assert!(link(&[root.join("quote\".o")]).is_none());
++        assert!(link(&["relative.o".into()]).is_none());
++        assert!(link(&[]).is_none());
++        let Some(first) = link(std::slice::from_ref(&object)) else {
++            // A caller-selected linker or disabled overlap uses argv.
++            std::fs::remove_dir_all(root).unwrap();
++            return;
++        };
++        // No object exists when the driver is started. Dropping it here
++        // simulates a failed worker or a lost memo entry.
++        let pid = first.child.as_ref().unwrap().id();
++        drop(first);
++        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
++        assert!(!out.exists());
++        let pending = link(std::slice::from_ref(&object)).unwrap();
++        let src = root.join("main.c");
++        std::fs::write(&src, "int main(void) { return 37; }\n").unwrap();
++        assert!(cc_command("clang").args(["-g", "-c"]).arg(&src).arg("-o").arg(&object).status().unwrap().success());
++        let result = pending.finish().unwrap();
++        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
++        assert_eq!(std::process::Command::new(&out).status().unwrap().code(), Some(37));
++        let bytes = std::fs::read(&out).unwrap();
++        std::fs::remove_file(&out).unwrap();
++        assert!(cc_command("clang++").args(&flags).arg(&object).arg("-o").arg(&out).status().unwrap().success());
++        assert_eq!(std::fs::read(&out).unwrap(), bytes);
++        let missing = (0..512).map(|i| root.join(format!("missing {i}.o"))).collect::<Vec<_>>();
++        let failed = link(&missing).unwrap().finish().unwrap();
++        assert!(!failed.status.success());
++        assert!(String::from_utf8_lossy(&failed.stderr).contains("missing 0.o"));
++        assert_eq!(std::fs::read(&out).unwrap(), bytes);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn an_llvm_unit_owns_the_records_of_its_ir_fns_and_copies() {
+         let c = "void f_aa(void) {\n}\n";
+@@ -1153,6 +1532,46 @@ mod tests {
          assert_eq!(super::pgo::defined_externs(&text), vec!["f_aa", "fl_aa", "fl_bb"]);
      }
  
@@ -3720,7 +3865,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..d256c4c002cfb5a9eebeb1524441594e
      /// A unit passed without text links the object its fingerprint's text made in the last
      /// build in the work dir; an unknown fingerprint, or an object the cache lost since,
      /// asks for the text.
-@@ -1199,6 +1490,8 @@ mod tests {
+@@ -1199,6 +1618,8 @@ mod tests {
          let units = || vec![UnitIn::text("u0", main.into()), UnitIn::text("u1", f.into()), UnitIn::text("u2", g.into())];
          let plain = crate::driver::cache::Cache::at(&root.join("c1"));
          super::build(&units(), &spec, &root.join("a"), false, Some(&plain), &root.join("w1")).unwrap();
@@ -3729,7 +3874,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..d256c4c002cfb5a9eebeb1524441594e
          // The stream's cache already holds g's object (a build of another main and g): u2 is a
          // hit, u1 a miss the stream compiles, u0 a miss build compiles.
          let streamed = crate::driver::cache::Cache::at(&root.join("c2"));
-@@ -1207,10 +1500,13 @@ mod tests {
+@@ -1207,10 +1628,13 @@ mod tests {
          let Some(stream) = super::Stream::start(&spec.triple, false, Some(crate::driver::cache::Cache::at(&root.join("c2"))), root.join("w2")) else { return };
          stream.add("u1", f);
          stream.add("u2", g);
@@ -3746,7 +3891,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..d256c4c002cfb5a9eebeb1524441594e
          let _ = std::fs::remove_dir_all(&root);
      }
  
-@@ -1305,7 +1601,7 @@ mod tests {
+@@ -1305,7 +1729,7 @@ mod tests {
  
      fn zig_spec(target: &str) -> super::CcSpec {
          let cmd: Vec<String> = ["zig", "cc", "-target", target].into_iter().map(str::to_string).collect();
@@ -3755,7 +3900,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..d256c4c002cfb5a9eebeb1524441594e
      }
  
      #[test]
-@@ -1449,7 +1745,7 @@ mod tests {
+@@ -1449,7 +1873,7 @@ mod tests {
          let ll = "declare i32 @h()\ndefine i32 @fl_aa() {\nentry:\n  %r = call i32 @h()\n  ret i32 %r\n}\n";
          let flags: Vec<String> = super::cflags(false).split_whitespace().map(str::to_string).collect();
          let calls = |hc: &str, callee: &str| {
@@ -3764,7 +3909,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..d256c4c002cfb5a9eebeb1524441594e
              std::fs::read(&obj).unwrap().windows(callee.len()).any(|w| w == callee.as_bytes())
          };
          assert!(calls("int old_fn(void);\nint h(void) { return old_fn(); }\n", "old_fn"));
-@@ -1461,7 +1757,7 @@ mod tests {
+@@ -1461,7 +1885,7 @@ mod tests {
      /// begins (the parts are hashed with their lengths).
      #[test]
      fn an_llvm_unit_key_moves_with_each_text() {
@@ -3773,7 +3918,7 @@ index 0bf5ac8cc5817fbcf014e6eb16c98bbc5eb32e85..d256c4c002cfb5a9eebeb1524441594e
          let key = |c: &str, ll: &str, hc: &str, extra: &str| super::ll_unit_key(c, ll, hc, extra, &spec, false, None);
          let base = key("c", "ll", "hc", "x");
          for other in [key("c2", "ll", "hc", "x"), key("c", "ll2", "hc", "x"), key("c", "ll", "hc2", "x"), key("c", "ll", "hc", "y"), key("cl", "l", "hc", "x")] {
-@@ -1474,7 +1770,7 @@ mod tests {
+@@ -1474,7 +1898,7 @@ mod tests {
      fn unit_key_moves_with_every_input() {
          let spec = |triple: &str, cmd: &str| {
              let cmd: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
@@ -5588,10 +5733,10 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f7c70d61cf5bd7e3df22d9fbedf9b153
      #[test]
 diff --git a/src/cgen/ll_debug.rs b/src/cgen/ll_debug.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3c0c05d1d5f65d8bdac7b042fcac63157cc6805b
+index 0000000000000000000000000000000000000000..a045b5beb82a94148d7b6437cedcc2c516243d8e
 --- /dev/null
 +++ b/src/cgen/ll_debug.rs
-@@ -0,0 +1,803 @@
+@@ -0,0 +1,842 @@
 +// Rust source debug records for the LLVM emitter. The native checker and
 +// lowerer supply bindings and types; LLVM resolves instruction and frame
 +// locations to the addresses in the emitted object.
@@ -5708,7 +5853,7 @@ index 0000000000000000000000000000000000000000..3c0c05d1d5f65d8bdac7b042fcac6315
 +                    _ => None,
 +                };
 +                if let Some((element, string)) = element {
-+                    return self.slice(function, ty, prefix, element, string);
++                    return self.slice(function, Some(ty), prefix, element, string, &debug_layout(function, ty)?);
 +                }
 +                if matches!(function.body.tys.kind(base), TyKind::Dyn(..)) {
 +                    return self.trait_pointer(function, ty);
@@ -5763,22 +5908,62 @@ index 0000000000000000000000000000000000000000..3c0c05d1d5f65d8bdac7b042fcac6315
 +            // in IterKind::fields. Preserve the Rust adapter name while
 +            // describing its native fields. Other iterators (VecIntoIter,
 +            // hash cursors, drains) have dedicated runtime representations.
-+            TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::Tuple(_))
++            TyKind::Adt(..) if let CTy::Tuple(storage) = cty(&function.body.tys, ty)
 +                && let Some((kind, args)) = crate::ty::iter::iter_parts(&function.body.tys, ty) => {
 +                use crate::ty::iter::Field;
 +                let name = ty_name(function.p, &function.body.tys, ty);
-+                let mut fields = Vec::new();
++                let shape = debug_layout(function, ty)?;
++                if kind.fields().len() != storage.len() || shape.field_offsets.len() != storage.len() {
++                    return Err(format!("Rust iterator debug layout for {name} has a mismatched field list"));
++                }
++                let id = self.reserve_type(ty, &name);
++                let mut members = Vec::new();
++                let arg = |i: u8| args.get(i as usize).copied().ok_or("missing native iterator type argument");
 +                for (index, field) in kind.fields().iter().enumerate() {
-+                    // The lowered body is frozen. Use only the actual type
-+                    // arguments and canonical scalar types available here.
-+                    let field_ty = match *field {
-+                        Field::Arg(i) => *args.get(i as usize).ok_or("missing native iterator type argument")?,
-+                        Field::Usize => USIZE,
-+                        Field::Bool => crate::ty::BOOL,
++                    let layout = c_layout(function.p, &storage[index]).ok_or("missing native iterator field layout")?;
++                    // The body interner is frozen. Slice storage is structural
++                    // and may have no standalone reference Ty in this body.
++                    let base = match *field {
++                        Field::SliceRef(i, mutable) => {
++                            let prefix = if mutable { "&mut " } else { "&" };
++                            self.slice(function, None, prefix, arg(i)?, false, &layout)?
++                        }
++                        Field::Arg(i) => self.ty(function, arg(i)?)?,
++                        Field::Str => self.ty(function, crate::ty::REF_STR)?,
++                        Field::Chars => self.ty(function, crate::ty::CHARS)?,
++                        Field::Usize => self.ty(function, USIZE)?,
++                        Field::Bool => self.ty(function, crate::ty::BOOL)?,
 +                        _ => return Err(format!("Rust iterator debug field {index} of {name} is not represented")),
 +                    };
-+                    fields.push((format!("__{index}"), field_ty));
++                    members.push(self.field(id, &format!("__{index}"), base, layout.size, layout.align.min(shape.align), shape.field_offsets[index]));
 +                }
++                self.structure(id, &name, &shape, &members);
++                return Ok(id);
++            }
++            TyKind::Adt(..) if ty == crate::ty::CHARS => {
++                // lust_Chars in runtime/core.c holds a string slice and a byte cursor.
++                let shape = debug_layout(function, ty)?;
++                let string = debug_layout(function, crate::ty::REF_STR)?;
++                let cursor = debug_layout(function, USIZE)?;
++                if shape.size != string.size + cursor.size || shape.align != cursor.align || string.align != cursor.align {
++                    return Err("Rust chars iterator debug layout disagrees with native storage".into());
++                }
++                let name = ty_name(function.p, &function.body.tys, ty);
++                let id = self.reserve_type(ty, &name);
++                let text = self.ty(function, crate::ty::REF_STR)?;
++                let word = self.ty(function, USIZE)?;
++                let s = self.field(id, "s", text, string.size, string.align, 0);
++                let pos = self.field(id, "pos", word, cursor.size, cursor.align, string.size);
++                self.structure(id, &name, &shape, &[s, pos]);
++                return Ok(id);
++            }
++            TyKind::Closure(_, args) => {
++                // cty lays out the capture environment as a tuple, or
++                // unit for a non-capturing closure. Use the same order
++                // after substitution, including any reference captures.
++                let captures = crate::check::collect::closure_fields(&function.body.tys, args);
++                let fields = captures.into_iter().enumerate().map(|(i, ty)| (format!("__{i}"), ty)).collect::<Vec<_>>();
++                let name = ty_name(function.p, &function.body.tys, ty);
 +                return self.aggregate(function, ty, name, &fields, debug_layout(function, ty)?);
 +            }
 +            TyKind::Tuple(elements) => {
@@ -5900,7 +6085,7 @@ index 0000000000000000000000000000000000000000..3c0c05d1d5f65d8bdac7b042fcac6315
 +        Ok(id)
 +    }
 +
-+    fn slice(&mut self, function: &FnGen<'_, '_>, ty: Ty, prefix: &str, element: Ty, string: bool) -> Result<usize, String> {
++    fn slice(&mut self, function: &FnGen<'_, '_>, ty: Option<Ty>, prefix: &str, element: Ty, string: bool, shape: &Layout) -> Result<usize, String> {
 +        let base = self.ty(function, element)?;
 +        let width = self.ty(function, USIZE)?;
 +        let element_name = &self.types[&element].1;
@@ -5910,15 +6095,14 @@ index 0000000000000000000000000000000000000000..3c0c05d1d5f65d8bdac7b042fcac6315
 +            "!DIDerivedType(tag: DW_TAG_pointer_type, name: {}, baseType: !%{base}, size: 64)",
 +            quote(&format!("*const {element_name}"))
 +        ));
-+        let shape = debug_layout(function, ty)?;
 +        let word = debug_layout(function, USIZE)?;
 +        if shape.size != 2 * word.size || shape.align != word.align {
 +            return Err(format!("Rust debug layout for {name} is not a two-word slice reference"));
 +        }
-+        let id = self.reserve_type(ty, &name);
++        let id = match ty { Some(ty) => self.reserve_type(ty, &name), None => self.push(String::new()) };
 +        let data = self.field(id, "data_ptr", pointer, word.size, word.align, 0);
 +        let length = self.field(id, "length", width, word.size, word.align, word.size);
-+        self.structure(id, &name, &shape, &[data, length]);
++        self.structure(id, &name, shape, &[data, length]);
 +        Ok(id)
 +    }
 +
@@ -7435,7 +7619,7 @@ index f31b8af0e01c3261fd76f2a4e82954e9de656aca..629b1471654155f02430dd628fc2ae12
          })
      }
 diff --git a/src/check/generics.rs b/src/check/generics.rs
-index 084f420a96af81551cafc7aa39f3f8c23edf4d25..05651e2e40e94644d3fddbf5a1ec19c6f5ae051f 100644
+index 084f420a96af81551cafc7aa39f3f8c23edf4d25..3e5efd01dfd8460f9bfac0e45e9e7e303fe8a758 100644
 --- a/src/check/generics.rs
 +++ b/src/check/generics.rs
 @@ -1365,6 +1365,9 @@ pub struct Scope {
@@ -8381,7 +8565,23 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..05651e2e40e94644d3fddbf5a1ec19c6
  fn ensure_global_adt_instances(p: &mut Program, t: Ty, depth: u32) {
      if depth > 32 {
          return;
-@@ -13697,15 +14288,153 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13415,10 +14006,12 @@ fn prove_trait_ref(
+             // The solver has no records for these heads.
+             TyKind::FnPtr(_) if !is_default => Some(Vec::new()),
+             TyKind::RawPtr(..) => Some(Vec::new()),
+-            // `PhantomData<T>: Debug` is glue, for a `T` lust can name
+-            // (`collect::phantom_debug_text`); never through a record.
++            // A nested field has the same unconditional PhantomData<T>
++            // impl as a direct field (prove_field_trait). Generic T has no
++            // printable name yet. Keep the exact rendering check for every
++            // concrete instance. The enclosing derive still bounds its args.
+             _ if tr.def == lang.debug && cx.tys.local_adt(t).is_some_and(|a| p.is_phantom_adt(a)) => {
+-                if crate::check::collect::phantom_debug_text(p, &cx.tys, t).is_none() {
++                if !cx.tys.flags(t).contains_param() && crate::check::collect::phantom_debug_text(p, &cx.tys, t).is_none() {
+                     return false;
+                 }
+                 Some(Vec::new())
+@@ -13697,15 +14290,153 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
          .collect();
      for rec in records {
          let Some(trec) = p.gx.index.trait_record(rec.trait_def).cloned() else { continue };
@@ -8539,7 +8739,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..05651e2e40e94644d3fddbf5a1ec19c6
              // `trait Tr: 'static`: the impl's Self type must be `'static`;
              // `type Req: 'static`: the impl's binding of `Req` must be.
              if let Predicate::TypeOutlives(t, Region::Static) = pred {
-@@ -13739,15 +14468,15 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13739,15 +14470,15 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
              goals.push(TraitRef { def: b.value.def, args, bindings });
          }
          if goals.is_empty() && statics.is_empty() {
@@ -8558,7 +8758,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..05651e2e40e94644d3fddbf5a1ec19c6
                  format!("this impl of `{tname}` does not satisfy the `'static` bound the trait requires"),
                  "Implement the trait for a type without references, or add `'static` bounds to the impl's type parameters.",
              ));
-@@ -13758,13 +14487,13 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13758,13 +14489,13 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
                  let tname = p.display_path(trec.name);
                  errs.push(Diag::new(
                      "L0612",
@@ -8575,7 +8775,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..05651e2e40e94644d3fddbf5a1ec19c6
  }
  
  /// Supertrait cycles among user traits (rustc E0391): an edge
-@@ -14472,6 +15201,15 @@ fn wf_goals(p: &mut Program, adt_idx: &FxMap<DefId, usize>, t: Ty, seen: &mut Ve
+@@ -14472,6 +15203,15 @@ fn wf_goals(p: &mut Program, adt_idx: &FxMap<DefId, usize>, t: Ty, seen: &mut Ve
              if let Some(def) = p.gx.index.trait_of_assoc(assoc.0) {
                  out.push(TraitRef { def, args: a, bindings: EMPTY_BINDINGS });
              }
@@ -8591,7 +8791,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..05651e2e40e94644d3fddbf5a1ec19c6
              in_args(p, seen, out, sized, a);
          }
          TyKind::FnDef(_, a) | TyKind::Closure(_, a) | TyKind::Opaque(_, a) => in_args(p, seen, out, sized, a),
-@@ -14703,9 +15441,16 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
+@@ -14703,9 +15443,16 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
          if rec.synthetic != Synthetic::None || !rec.local {
              continue;
          }
@@ -8610,7 +8810,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..05651e2e40e94644d3fddbf5a1ec19c6
      }
      for (ty, generics, span) in &p.gx.wf_headers {
          items.push((vec![(*ty, *span)], Vec::new(), generics.clone(), *span));
-@@ -14728,6 +15473,25 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
+@@ -14728,6 +15475,25 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
              .collect();
          let args = p.tys.intern_args(&own);
          generics.predicates.push(Predicate::Trait(Binder::plain(TraitRef { def: rec.def, args, bindings: EMPTY_BINDINGS })));
@@ -11722,7 +11922,7 @@ index da28835400f894866adb85f436e2cbdf109797d7..c2a8d6a10a776fba1df984670ff8b994
          assert_eq!((back.stdout.as_str(), back.stderr.as_str(), back.code), (r.stdout.as_str(), r.stderr.as_str(), 1));
          assert!(decode_response(b"short").is_none());
 diff --git a/src/driver/compile.rs b/src/driver/compile.rs
-index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585fa187d570 100644
+index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..d0d7c5282b27fc2238ac8d68a18e6d01aaa51f09 100644
 --- a/src/driver/compile.rs
 +++ b/src/driver/compile.rs
 @@ -30,7 +30,7 @@ use crate::check::collect::{self, LocalDefId};
@@ -12237,7 +12437,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
 +                super::library::parse_root(lexed, interner, known, key.library.is_some())
 +            };
 +            worklist::resolve_native_library(&input, &front.interner, &front.known, &mut front.resolve_cache,
-+                &parse, imports.map(|_| &mut mount as _))
++                plan.platform, &parse, imports.map(|_| &mut mount as _))
 +        } else if let Some(imports) = imports {
 +            let mut mount = |tables: &mut crate::resolve::imports::ResolvedTables| imports.mount(tables, &front.interner);
 +            if key.library.as_ref().is_some_and(|key| key.is_executable()) {
@@ -13007,7 +13207,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      }
      // The instance Adt ids this build generates C under, and whether one
      // names another instance than in the C made since the last full
-@@ -4285,28 +4960,64 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4285,28 +4960,69 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // A one-shot check needs no IR after borrowck: dropping each body on
      // its worker lets the allocator reuse the memory for the next body,
      // instead of touching fresh pages for every function.
@@ -13060,7 +13260,12 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
 +                }
                  return (None, errs);
              }
-+            let mut facts = library.then(|| super::library::capture(&program, f, &checked));
++            // Slots also cover monomorphizations and closure bodies. Only
++            // source declarations have scanner lines and header hashes for
++            // the retained library metadata. All bodies still take the normal
++            // checking, lowering and borrow-checking path.
++            let mut facts = (library && i < fn_count && super::library::source_function(&program, f))
++                .then(|| super::library::capture(&program, f, &checked));
              let body = lower::lower(&program, f, checked);
 +            if let Some(facts) = &mut facts { super::library::lowered(&program, facts, &body); }
              errs.extend(borrowck::borrowck(&program, &body));
@@ -13073,7 +13278,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
              (Some(body), errs)
          });
          let body = body.filter(|_| keep_bodies).map(|mut b| {
-@@ -4315,6 +5026,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4315,6 +5031,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          });
          (body, errs)
      });
@@ -13084,7 +13289,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      let mut diags: Vec<Diag> = Vec::new();
      for (k, &i) in work.iter().enumerate() {
          caches.ok[slot(i)] = results[k].1.is_empty();
-@@ -4350,6 +5065,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4350,6 +5070,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              stored.verified[mode_at] = verified;
              caches.slot_reads[slot(i)] = Some(stored);
          }
@@ -13098,7 +13303,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
          diags.extend(results[k].1.iter().cloned());
      }
      // rustc stops before monomorphization once a pre-mono check fails, so an
-@@ -4366,10 +5088,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4366,10 +5093,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // A lust file is a bin crate, so check needs `main` too, as `rustc --emit=metadata`
      // does. `lust test` sets `harness`: it adds a generated `main` after this check.
      // A Cargo lib target (`--lib`) is a lib crate: rustc needs no `main` there.
@@ -13111,7 +13316,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      // A one-shot process (`leak_at_exit`) exits right after this call. Freeing the IR and
      // program arenas, mostly built on worker threads, costs about 10 ms on a 31k-line crate,
      // so leak them on every return below and let the OS reclaim the memory at exit. A
-@@ -4396,10 +5119,171 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4396,10 +5124,171 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
              }
          }
@@ -13237,16 +13442,16 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
 +        }
 +    } else { None };
 +    let library_functions = if caches.library.is_some() {
-+        match super::library::complete(&program, &map, &src, front, caches, verified)
++        match super::library::complete(&program, &map, &src, front, caches, verified, fn_count)
 +            .and_then(|definitions| {
 +                if req.cmd != Cmd::Check {
 +                    super::library::completion::require_library_integer_abi(&definitions.functions)?;
 +                }
-+                Ok(definitions)
++                Ok((definitions, super::library::completion::standard_library(&program)?))
 +            }) {
-+            Ok(definitions) => {
++            Ok((definitions, standard)) => {
 +                let functions = definitions.functions.clone();
-+                super::library::remember(caches, definitions, program.ast.inner_attrs.is_empty());
++                super::library::remember(caches, definitions, standard);
 +                Some(functions)
 +            }
 +            Err(error) => {
@@ -13284,7 +13489,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
          // The answer, before the timing and stats lines, for a no-op
          // check of the same request to reuse.
          if let Some(fp) = check_fp {
-@@ -4446,10 +5330,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4446,10 +5335,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          return resp;
      }
  
@@ -13319,7 +13524,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      // Each fn's base line: cgen stores its line numbers relative to it
      // and the main unit adds each slot's base back, so a reused body's
      // C stays right when its source text moves. An instance's base is
-@@ -4471,7 +5379,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4471,7 +5384,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      let line_base_of = |_: &Front, i: usize| -> u32 { line_bases.get(i).copied().unwrap_or(0) };
      // Release C (driver/release_c.rs): content-addressed names, set as cgen's naming
      // context around every step that prints C.
@@ -13328,7 +13533,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      let rn = rnames.as_ref();
      // A release C build to the release driver streams its cc step (`cc::Stream`): each unit the
      // assembly makes compiles from the time its text exists. Not with --emit-c nor LLVM units.
-@@ -4495,10 +5403,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4495,10 +5408,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // FnOuts share their extern declarations.
      let layout_tag = cgen::layout_phase();
      cgen::clear_extern_pool();
@@ -13355,7 +13560,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
              })
          })
      })
-@@ -4519,7 +5442,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4519,7 +5447,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Cached IR serves only the slot-moved re-emit, which runs only in a
      // program with no generics: a generic program caches none (on tsgo it
      // was 1.5 GB of a daemon session, made serially per generated body).
@@ -13364,7 +13569,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      // The stable id of each fn whose slot the new C prints (`FnOut::used`),
      // by slot: the pairs below are the next renumber's re-emit trigger.
      let mut wanted = vec![false; if keep_ir { front.slot_of.len() } else { 0 }];
-@@ -4552,10 +5475,22 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4552,10 +5480,22 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          caches.out[s] = out;
          caches.has_out[s] = true;
          dirty_slots.push(s);
@@ -13388,7 +13593,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      // LUST_CHECK_GENREUSE=1 (genreuse_oracle.rs): every concrete body a release C build keeps
      // is checked, lowered and generated again without reuse (nothing stored), and its C must
      // equal the kept C. Release C names are content-addressed; dev C names a vtable by a
-@@ -4602,7 +5537,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4602,7 +5542,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // a daemon keeps units smaller, about four per core, so a warm
      // edit recompiles little code.
      let covered = caches.groups.last().map_or(0, |g| g.end);
@@ -13400,7 +13605,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
          let sizes: Vec<usize> = caches.out.iter().map(FnOut::code_len).collect();
          if caches.unit_bytes == 0 {
              let cores = crate::pool::threads().max(1);
-@@ -4681,6 +5619,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4681,6 +5624,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      }
      let glue_changed = shared_changed || regenerated || statics_changed;
      t.lap("codegen (par)");
@@ -13415,7 +13620,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      // Nothing reads the IR after codegen. A one-shot build leaks it at exit
      // (`leak_at_exit`), but on a large program it is the largest block
      // alive at the peak (ts-rust's bins: about 2.4 GB of 9.4 GB, through
-@@ -4718,7 +5664,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4718,7 +5669,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      const SHARD_RECORD: &str = "glue shard ";
      let fn_units: Vec<usize> = (0..groups.len()).map(|g| g + FIRST_FN_UNIT).collect();
      let dirty_fn_units: Vec<usize> = (0..groups.len()).filter(|&g| dirty_groups[g]).map(|g| g + FIRST_FN_UNIT).collect();
@@ -13429,7 +13634,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      // Instance slots take their template's line: cgen stores an
      // instance's panic lines relative to it (see `line_base_of`).
      let mut slot_lines = vec![0u32; n_slots];
-@@ -4751,7 +5702,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4751,7 +5707,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // rebuilds and the base
      // relinks over the existing unit objects. Unrelated units keep
      // their objects, in the session and in the disk unit cache.
@@ -13445,7 +13650,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      let cap_grown = n_slots > caches.table_cap;
      if fresh_base || cap_grown {
          caches.table_cap = n_slots * 2 + 64;
-@@ -4760,7 +5718,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4760,7 +5723,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          caches.base_units = groups.len();
      }
      let table_dirty = cap_grown || groups.len() != caches.base_units;
@@ -13456,7 +13661,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      let dir = caches.obj_dir.clone();
      let base_obj = |u: usize| dir.join(format!("u{u}.o"));
      let overlay_obj = |u: usize| dir.join(format!("o{u}.o"));
-@@ -4829,6 +5789,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4829,6 +5794,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Release C's fn units, cut beside the statics unit, the glue shard cut and B1's
      // fingerprints (below); `rgroups` after the assembly.
      let rg_cell: std::sync::OnceLock<Vec<(String, Vec<usize>)>> = std::sync::OnceLock::new();
@@ -13465,7 +13670,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      let cut_fn_units = |names: &cgen::names::Names| {
          let mut file = vec![String::new(); caches.out.len()];
          let mut line = vec![0u32; caches.out.len()];
-@@ -4839,12 +5801,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4839,12 +5806,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  *l = line_base_of(front, i);
              }
          }
@@ -13481,7 +13686,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
          3 => cgen::table_unit(caches.table_cap, &fn_units),
          LOC_UNIT => cgen::loc_unit(&files, &slot_lines),
          g => {
-@@ -4853,7 +5815,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4853,7 +5820,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      };
      // Release C: whether fn bodies are LLVM IR (cgen/ll.rs), and B1's switches.
@@ -13496,7 +13701,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      // B1 (`cgen::record`): each C fn unit records the pieces it is made of and what it
      // read, and the next build sets the record against its program
      // (`Caches::unit_records`). A session that keeps its caches (a daemon, a front
-@@ -5007,7 +5975,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5007,7 +5980,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              let assemble = |u: usize, inl: &[Vec<usize>], c_refs: Option<&cgen::ll::CRefs>, copy_hot: Option<&cgen::CopyHot>| {
                  let t = Instant::now();
                  let (c, helpers) = cgen::in_layout_phase(asm_tag, || cgen::names::with(rn, || match u {
@@ -13505,7 +13710,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
                      1 => match super::release_c::statics_bytes() {
                          0 => (adapt(cgen::names::statics_unit(&program, &caches.glue), &Default::default()), String::new()),
                          target => {
-@@ -5023,7 +5991,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5023,7 +5996,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                              (adapt(index, &Default::default()), String::new())
                          }
                      },
@@ -13514,7 +13719,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
                      3 => {
                          let rg = rg_cell.get().expect("the fn units are cut before unit 3");
                          (super::release_c::table_unit(&rg.iter().filter(|(_, s)| s.contains(&(main_slot as usize))).map(|(r, _)| r.clone()).collect::<Vec<_>>()), String::new())
-@@ -5037,7 +6005,20 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5037,7 +6010,20 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                          if b1_record {
                              cgen::record::open();
                          }
@@ -13536,7 +13741,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
                          if b1_record {
                              let rec = cgen::record::close(&c);
                              b1_records.lock().unwrap_or_else(|e| e.into_inner()).push((g - FIRST_FN_UNIT, rec));
-@@ -5291,7 +6272,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5291,7 +6277,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                          if k < n_early {
                              Ok(assemble(first[k], &[], None, None))
                          } else {
@@ -13547,7 +13752,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
                          }
                      })
                      .into_iter()
-@@ -5329,7 +6312,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5329,7 +6317,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  b1_skipped.extend(shard_made.iter().map(|&(_, skipped)| skipped));
                  b1_ms[3] = t_clean.elapsed().as_secs_f64() * 1e3 - b1_ms[2];
                  asm_ms[2] = t_asm.elapsed().as_secs_f64() * 1e3;
@@ -13556,7 +13761,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
                      // The C units, glue shards and statics parts are made this build; each fn's C was read when
                      // its FnOut was made (`FnOut::ll_c_refs`; a C body's `text` is read here).
                      let statics_now = statics_out.lock().unwrap_or_else(|e| e.into_inner());
-@@ -5617,7 +6600,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5617,7 +6605,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      };
      let rgroups = rg_cell.into_inner();
      // The LLVM backend (cgen/ll.rs) wrote `.ll` companions: only cc.rs builds them.
@@ -13565,7 +13770,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      // The units the link takes after 1..4: release C has its own fn units, glue shards and
      // statics parts.
      let link_fn_units: Vec<usize> = match &rgroups {
-@@ -5656,7 +6639,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5656,7 +6644,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              return Response { code: 0, ..Default::default() };
          }
      }
@@ -13574,7 +13779,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
          return Response {
              stderr: "error: LUST_RELEASE_BACKEND=llvm builds through the release driver (`lust build --release --target <triple>`) or with --emit-c\n".into(),
              code: 2,
-@@ -5671,7 +6654,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5671,7 +6659,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // frozen, so a clean unit's C is the same as last time and its object
      // comes from the cache. Overlays do not exist here: every build emits
      // the base form of each unit.
@@ -13583,7 +13788,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
          // The release driver returns before the visits line at the end: its log line is here
          // (front-check's path coverage).
          front.last_visits.clear();
-@@ -5688,7 +6671,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5688,7 +6676,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
              }
          }
@@ -13595,7 +13800,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
              // Release C (`LUST_RELEASE_C=1`) already holds the content-addressed units.
              let mut all: Vec<(String, String)> = if rgroups.is_some() {
                  // An LLVM companion keeps its `.ll` name (cc.rs pairs it with its C unit). The
-@@ -5749,8 +6735,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5749,8 +6740,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          {
              let _ = writeln!(resp.stderr, "b1: {l}");
          }
@@ -13609,7 +13814,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
              // A build that leaks at exit leaks the unit texts too (they moved out of `units`).
              if leak_at_exit {
                  std::mem::forget(all);
-@@ -5807,6 +6797,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5807,6 +6802,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // this check keeps that a pin, not a hope.
      if let Some(run_args) = &req.run_args
          && !caches.persistent
@@ -13617,7 +13822,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
          && fresh_base
          && groups.len() == 1
          && !req.debug
-@@ -5837,7 +6828,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5837,7 +6833,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      }
      // Disk unit objects key on each unit's full C text (see cache.rs):
@@ -13626,7 +13831,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      // compiler, so a hit can never serve an object whose C differs. The
      // C is already built here for every unit in `todo`, so the key costs
      // one hash per unit.
-@@ -5847,7 +6838,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5847,7 +6843,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
      let keys: Vec<Option<String>> = match &disk_cache {
@@ -13635,7 +13840,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
          None => vec![None; units.len()],
      };
      // The units move into the miss list, and their C is freed before the
-@@ -5866,7 +6857,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5866,7 +6862,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              miss_keys.push(key);
          }
      }
@@ -13644,7 +13849,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
          caches.objects = None;
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
-@@ -5883,10 +6874,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5883,10 +6879,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      caches.objects = Some(req.debug);
      t.lap("tcc compile");
      let all_base: Vec<PathBuf> = [1, 2, 3, LOC_UNIT].into_iter().chain(link_fn_units.iter().copied()).map(base_obj).collect();
@@ -13665,7 +13870,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      } else {
          // The base library lives in a persistent dir under a content name
          // (see `resolve_base_dir`): the executable loads it by absolute
-@@ -5901,18 +6900,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5901,18 +6905,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
          let base = if rebuild_base {
              caches.base_gen += 1;
@@ -13706,7 +13911,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
                      install_base(&tmp, &base_dir.join(&soname))?;
                      if !caches.base_files.contains(&soname) {
                          caches.base_files.push_back(soname);
-@@ -5922,24 +6934,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5922,24 +6939,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              if built.is_err() {
                  let _ = std::fs::remove_file(&tmp);
              }
@@ -13738,7 +13943,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
              built
          } else {
              Ok(())
-@@ -5958,8 +6971,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5958,8 +6976,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // a small grace count while no known output file still references them. A binary the user
      // kept keeps its base; one that was overwritten or deleted does not. A running program
      // keeps its mapped copy after unlink.
@@ -13749,7 +13954,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
          if let Some(base_dir) = caches.base_dir.clone() {
              record_base_user(&base_dir, &soname, &req.out);
          }
-@@ -6034,7 +7047,7 @@ mod tests {
+@@ -6034,7 +7052,7 @@ mod tests {
      /// is installed, and a workspace file relative to the workspace root.
      #[test]
      fn location_paths_do_not_hold_the_install_path() {
@@ -13758,7 +13963,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
          let at = |lust: &str, p: &str| location_path(&format!("{lust}{p}"), &Path::new(lust).join("library"), Some(Path::new("/ws")), &client);
          for lust in ["/opt/lust", "/home/u/tools/lust-0.2"] {
              assert_eq!(at(lust, "/library/deps/bumpalo/src/lib.rs"), "library/deps/bumpalo/src/lib.rs");
-@@ -6058,6 +7071,66 @@ mod tests {
+@@ -6058,6 +7076,66 @@ mod tests {
          panic!("{}: still busy", bin.display())
      }
  
@@ -13825,7 +14030,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1e25f4f9c914e7ff6cfc1b665539585f
      /// The base sweep never deletes a live owner's base (it may be a live
      /// session's current base, found by fuzz seed 7 multi when a guard
      /// session's first-build sweep deleted the warm session's base), but
-@@ -6417,10 +7490,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
+@@ -6417,10 +7495,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
              max_errors: 20,
              run_args: None,
              harness: false, cc: false,
@@ -18509,7 +18714,7 @@ index 20f43a0f0b85fac8b27e4569d433f3cf101f05eb..8ddcb8d417d43921a731c2fe3a7ba346
 +    protocol::finish(result, false, &req.out, &run_args)
 +}
 diff --git a/src/parser.rs b/src/parser.rs
-index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb096fcb7d5 100644
+index 804532cf1694c50fff28771d72bde34d998afb59..e91bb5e64b3d3ce62320ea711c0fa2d37e120bde 100644
 --- a/src/parser.rs
 +++ b/src/parser.rs
 @@ -5,7 +5,7 @@
@@ -18521,7 +18726,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
  use crate::intern::{Interner, Known, Sym};
  use crate::lexer::{Delim, Lexed, Tok, Token, TokenTree, decode_byte_char, decode_byte_str};
  
-@@ -24,16 +24,36 @@ const C_METHOD: &str = "L0721"; // method and receiver forms
+@@ -24,16 +24,62 @@ const C_METHOD: &str = "L0721"; // method and receiver forms
  const C_EXTERN: &str = "L0810"; // extern blocks and foreign items
  const C_CORE: &str = "L0820"; // core expression, pattern, and statement forms
  
@@ -18541,24 +18746,50 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
  
  type PResult<T> = Result<T, Diag>;
  
-+/// The crate attribute consumed by the native artifact root parser.
-+pub(crate) fn leading_no_std(lexed: &Lexed, interner: &Interner) -> Option<Attr> {
-+    let [pound, bang, open, name, close, ..] = lexed.tokens.as_slice() else { return None; };
-+    let Tok::Ident(symbol, _) = name.tok else { return None; };
-+    if pound.tok != Tok::Pound || bang.tok != Tok::Bang || open.tok != Tok::LBracket
-+        || interner.get(symbol) != "no_std"
-+        || close.tok != Tok::RBracket
-+    {
-+        return None;
++pub(crate) struct LibraryPolicy {
++    pub tokens: usize,
++    pub attrs: Vec<Attr>,
++    pub no_std: bool,
++}
++
++/// The closed crate policy understood by the native artifact writer. The
++/// discovery prelude and the root parser must agree even if the lint precedes
++/// no_std. Stop at any other attribute and leave it to the ordinary owner.
++pub(crate) fn library_policy(lexed: &Lexed, interner: &Interner) -> LibraryPolicy {
++    let mut attrs = Vec::new();
++    let mut pos = 0;
++    let mut no_std = false;
++    while let [pound, bang, open, name, rest @ ..] = &lexed.tokens[pos..] {
++        if pound.tok != Tok::Pound || bang.tok != Tok::Bang || open.tok != Tok::LBracket {
++            break;
++        }
++        let Tok::Ident(symbol, _) = name.tok else { break };
++        let (input, close, len) = match (interner.get(symbol), rest) {
++            ("no_std", [close, ..]) if close.tok == Tok::RBracket && !no_std => {
++                no_std = true;
++                (AttrInput::None, close, 5)
++            }
++            // Lust's unsafe rejection enforces this exact deny policy. Do
++            // not extend this to forbid, which also constrains nested allows.
++            ("deny", [left, lint, right, close, ..])
++                if left.tok == Tok::LParen && right.tok == Tok::RParen && close.tok == Tok::RBracket
++                    && matches!(lint.tok, Tok::Ident(s, _) if interner.get(s) == "unsafe_code") =>
++            {
++                (AttrInput::List(Delim::Paren, vec![TokenTree::Token(*lint)]), close, 8)
++            }
++            _ => break,
++        };
++        attrs.push(Attr { style: AttrStyle::Inner, path: vec![PathSeg::plain(symbol)],
++            input, span: pound.span.to(close.span) });
++        pos += len;
 +    }
-+    Some(Attr { style: AttrStyle::Inner, path: vec![PathSeg::plain(symbol)],
-+        input: AttrInput::None, span: pound.span.to(close.span) })
++    LibraryPolicy { tokens: pos, attrs, no_std }
 +}
 +
  mod attrs;
  mod hrtb;
  
-@@ -746,7 +766,7 @@ fn parse_fmt_spec(fmt: &str) -> Result<(FmtSpec, Option<FmtCount>, Option<FmtCou
+@@ -746,7 +792,7 @@ fn parse_fmt_spec(fmt: &str) -> Result<(FmtSpec, Option<FmtCount>, Option<FmtCou
      // A count from an argument: `name$` or `N$`, with its end.
      let count_arg = |cs: &[char], j: usize| -> Option<(FmtCount, usize)> {
          let mut k = j;
@@ -18567,7 +18798,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              k += 1;
          }
          if k == j || cs.get(k) != Some(&'$') {
-@@ -887,7 +907,7 @@ fn is_allow(attr: &Attr, known: &Known) -> bool {
+@@ -887,7 +933,7 @@ fn is_allow(attr: &Attr, known: &Known) -> bool {
  fn tok_name(t: Tok) -> &'static str {
      use Tok::*;
      match t {
@@ -18576,7 +18807,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
          Reserved(_) => "reserved keyword",
          Int(..) => "integer literal",
          Float(_) => "float literal",
-@@ -896,7 +916,7 @@ fn tok_name(t: Tok) -> &'static str {
+@@ -896,7 +942,7 @@ fn tok_name(t: Tok) -> &'static str {
          ByteStr(_) => "byte string literal",
          ByteChar(_) => "byte char literal",
          Char(..) => "char literal",
@@ -18585,7 +18816,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
          As => "`as`",
          Break => "`break`",
          Const => "`const`",
-@@ -1100,13 +1120,13 @@ impl<'a> Parser<'a> {
+@@ -1100,13 +1146,13 @@ impl<'a> Parser<'a> {
      }
      fn ident(&mut self) -> PResult<(Sym, Span)> {
          match self.peek() {
@@ -18602,7 +18833,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              t => Err(syntax(self.span(), format!("expected identifier, found {}", tok_name(t)))),
          }
      }
-@@ -1155,7 +1175,7 @@ impl<'a> Parser<'a> {
+@@ -1155,7 +1201,7 @@ impl<'a> Parser<'a> {
      /// True when the current token is the identifier `name` (for weak keywords
      /// such as `union`, `macro_rules`, and `raw`).
      fn at_ident(&self, name: &str) -> bool {
@@ -18611,7 +18842,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
      }
  
      /// True at a macro call head: a path of one or more segments ending in `!`
-@@ -1164,7 +1184,7 @@ impl<'a> Parser<'a> {
+@@ -1164,7 +1210,7 @@ impl<'a> Parser<'a> {
          let mut j = self.pos;
          loop {
              match self.toks.get(j).map(|t| t.tok) {
@@ -18620,7 +18851,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  _ => return false,
              }
              match self.toks.get(j).map(|t| t.tok) {
-@@ -1188,7 +1208,7 @@ impl<'a> Parser<'a> {
+@@ -1188,7 +1234,7 @@ impl<'a> Parser<'a> {
          }
          match self.toks.get(j + 1).map(|t| t.tok) {
              Some(Tok::LBrace) => true,
@@ -18629,7 +18860,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              _ => false,
          }
      }
-@@ -1227,7 +1247,7 @@ impl<'a> Parser<'a> {
+@@ -1227,7 +1273,7 @@ impl<'a> Parser<'a> {
          let mut path = Vec::new();
          loop {
              match self.bump().tok {
@@ -18638,7 +18869,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  Tok::Crate => path.push(PathSeg::plain(self.interner.intern("crate"))),
                  Tok::Super => path.push(PathSeg::plain(self.interner.intern("super"))),
                  Tok::SelfLower => path.push(PathSeg::plain(self.known.self_value)),
-@@ -1695,7 +1715,7 @@ impl<'a> Parser<'a> {
+@@ -1695,7 +1741,7 @@ impl<'a> Parser<'a> {
              let mut bi = 0usize;
              while let Some(t) = body.get(bi) {
                  match t.tok {
@@ -18647,7 +18878,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                          path.push(PathSeg::plain(s));
                          bi += 1;
                          if body.get(bi).map(|t| t.tok) == Some(Tok::PathSep) {
-@@ -1722,7 +1742,7 @@ impl<'a> Parser<'a> {
+@@ -1722,7 +1768,7 @@ impl<'a> Parser<'a> {
              // no unsafe code, so none of them is supported yet.
              if path.is_empty() && body.first().map(|t| t.tok) == Some(Tok::Unsafe) && body.get(1).map(|t| t.tok) == Some(Tok::LParen) {
                  let inner = match body.get(2).map(|t| t.tok) {
@@ -18656,7 +18887,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      _ => "..".to_string(),
                  };
                  return Err(not_yet(C_ATTR, start, &format!("the `#[unsafe({inner})]` attribute")));
-@@ -1808,7 +1828,7 @@ impl<'a> Parser<'a> {
+@@ -1808,7 +1854,7 @@ impl<'a> Parser<'a> {
                      }
                      for t in &body[bi + 1..] {
                          match t.tok {
@@ -18665,7 +18896,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                              Tok::Comma | Tok::PathSep => {}
                              Tok::RParen => break,
                              _ => return Err(syntax(t.span, "expected a trait name in `derive`")),
-@@ -1915,7 +1935,7 @@ impl<'a> Parser<'a> {
+@@ -1915,7 +1961,7 @@ impl<'a> Parser<'a> {
              i += 1;
          }
          loop {
@@ -18674,7 +18905,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  return Err(syntax(if i < hi { self.toks[i].span } else { start }, "expected an attribute name"));
              }
              i += 1;
-@@ -2048,7 +2068,7 @@ impl<'a> Parser<'a> {
+@@ -2048,7 +2094,7 @@ impl<'a> Parser<'a> {
          let vis_span = if vis == Vis::Private { vis_start } else { vis_start.to(self.prev_span()) };
          // A `const` item (`const NAME: Ty = ...;`), told apart from a
          // `const fn` qualifier by the name and colon after it.
@@ -18683,7 +18914,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              let kind = ItemKind::Const(self.const_def()?);
              self.check_derive_test(&parsed, false, false)?;
              attrs::check_target(&parsed.attrs, "constants", 0, self.interner)?;
-@@ -2144,7 +2164,7 @@ impl<'a> Parser<'a> {
+@@ -2144,7 +2190,7 @@ impl<'a> Parser<'a> {
              _ if qual.is_const => return Err(not_yet(C_CONST, start, "const and static items")),
              _ if qual.is_async => return Err(async_error(start)),
              _ if qual.is_unsafe => return Err(unsafe_error(start)),
@@ -18692,7 +18923,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  self.bump(); // `union`
                  let (name, name_span) = self.ident()?;
                  let generics = self.generics(true)?;
-@@ -2159,16 +2179,16 @@ impl<'a> Parser<'a> {
+@@ -2159,16 +2205,16 @@ impl<'a> Parser<'a> {
                      derives: derives.clone(),
                  })
              }
@@ -18712,7 +18943,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  return Err(macro_error(start));
              }
              Tok::Reserved(_) => return Err(self.reserved_error(start)),
-@@ -2221,7 +2241,7 @@ impl<'a> Parser<'a> {
+@@ -2221,7 +2267,7 @@ impl<'a> Parser<'a> {
          let mut prefix = Vec::new();
          loop {
              let name = match self.peek() {
@@ -18721,7 +18952,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  Tok::SelfLower => {
                      self.bump();
                      self.known.self_value
-@@ -2291,7 +2311,7 @@ impl<'a> Parser<'a> {
+@@ -2291,7 +2337,7 @@ impl<'a> Parser<'a> {
                      let _generics = self.generics(true)?;
                      self.expect(Tok::Semi, "`;`")?;
                  }
@@ -18730,7 +18961,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      self.skip_macro_invocation()?;
                      self.eat(Tok::Semi);
                  }
-@@ -2488,9 +2508,9 @@ impl<'a> Parser<'a> {
+@@ -2488,9 +2534,9 @@ impl<'a> Parser<'a> {
      /// One written lifetime ('a, 'static, '_) at the current token.
      fn lifetime_here(&mut self) -> PResult<Lifetime> {
          match self.peek() {
@@ -18742,7 +18973,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  Ok(Lifetime { name, span })
              }
              t => Err(syntax(self.span(), format!("expected a lifetime, found {}", tok_name(t)))),
-@@ -2502,9 +2522,9 @@ impl<'a> Parser<'a> {
+@@ -2502,9 +2548,9 @@ impl<'a> Parser<'a> {
      /// on, as in rustc, so the error is deferred: fragment probes, which
      /// ignore deferred errors, read such names the way rustc's parser does.
      /// Added for fx-lex-small (W-CORELANG owns the parser).
@@ -18754,7 +18985,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              self.defer(d);
          }
      }
-@@ -2527,7 +2547,7 @@ impl<'a> Parser<'a> {
+@@ -2527,7 +2573,7 @@ impl<'a> Parser<'a> {
              }
              let pattrs = self.part_attributes("type parameters", 0)?;
              match self.peek() {
@@ -18763,7 +18994,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      if !allow_lifetimes {
                          return Err(lifetime_error(self.span()));
                      }
-@@ -2539,7 +2559,7 @@ impl<'a> Parser<'a> {
+@@ -2539,7 +2585,7 @@ impl<'a> Parser<'a> {
                              if !self.eat(Tok::Plus) {
                                  break;
                              }
@@ -18772,7 +19003,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                                  break;
                              }
                          }
-@@ -2554,7 +2574,7 @@ impl<'a> Parser<'a> {
+@@ -2554,7 +2600,7 @@ impl<'a> Parser<'a> {
                      let default = if self.eat(Tok::Eq) { Some(self.const_arg_expr()?) } else { None };
                      params.push(GenericParam::Const { name, span, ty, default, attrs: pattrs.attrs });
                  }
@@ -18781,7 +19012,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      let (name, span) = self.ident()?;
                      let bounds = if self.eat(Tok::Colon) { self.bounds()? } else { Vec::new() };
                      let default = if self.eat(Tok::Eq) { Some(self.ty()?) } else { None };
-@@ -2619,7 +2639,7 @@ impl<'a> Parser<'a> {
+@@ -2619,7 +2665,7 @@ impl<'a> Parser<'a> {
      fn trait_bound(&mut self) -> PResult<TraitBound> {
          let binder = self.opt_binder()?;
          let maybe = self.eat(Tok::Question);
@@ -18790,7 +19021,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              return Ok(TraitBound::Lifetime(self.lifetime_here()?));
          }
          // The legacy `~const` and `async` bound modifiers are not
-@@ -2686,7 +2706,7 @@ impl<'a> Parser<'a> {
+@@ -2686,7 +2732,7 @@ impl<'a> Parser<'a> {
          let mut args = Vec::new();
          while self.peek() != Tok::Gt {
              match self.peek() {
@@ -18799,7 +19030,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      let lt = self.lifetime_here()?;
                      if self.interner.get(lt.name) == "static" {
                          return Err(syntax(lt.span, "expected lifetime parameter in `use<...>` precise captures list, found `'static`"));
-@@ -2717,7 +2737,7 @@ impl<'a> Parser<'a> {
+@@ -2717,7 +2763,7 @@ impl<'a> Parser<'a> {
              if matches!(self.peek(), Tok::LBrace | Tok::Semi) {
                  break;
              }
@@ -18808,7 +19039,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  let lt = self.lifetime_here()?;
                  self.expect(Tok::Colon, "`:`")?;
                  let mut bounds = Vec::new();
-@@ -2726,7 +2746,7 @@ impl<'a> Parser<'a> {
+@@ -2726,7 +2772,7 @@ impl<'a> Parser<'a> {
                      if !self.eat(Tok::Plus) {
                          break;
                      }
@@ -18817,7 +19048,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                          break;
                      }
                  }
-@@ -2788,10 +2808,10 @@ impl<'a> Parser<'a> {
+@@ -2788,10 +2834,10 @@ impl<'a> Parser<'a> {
                  (Tok::Mut, Tok::SelfLower, _, _) => Some((SelfKind::Value, true, 2, None)),
                  (Tok::Amp, Tok::SelfLower, _, _) => Some((SelfKind::Ref, false, 2, None)),
                  (Tok::Amp, Tok::Mut, Tok::SelfLower, _) => Some((SelfKind::RefMut, false, 3, None)),
@@ -18830,7 +19061,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      Some((SelfKind::RefMut, false, 4, Some(Lifetime { name: lt, span: self.toks[self.pos + 1].span })))
                  }
                  _ => None,
-@@ -2799,7 +2819,7 @@ impl<'a> Parser<'a> {
+@@ -2799,7 +2845,7 @@ impl<'a> Parser<'a> {
          };
          if let Some((kind, mutable, n, lifetime)) = self_form {
              if let Some(lt) = lifetime {
@@ -18839,7 +19070,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              }
              for _ in 0..n {
                  self.bump();
-@@ -2829,12 +2849,12 @@ impl<'a> Parser<'a> {
+@@ -2829,12 +2875,12 @@ impl<'a> Parser<'a> {
              // The plain `name: Ty` and `mut name: Ty` forms keep
              // the exact name span: hygiene reads the name token's
              // context as the binding's context (ARCH 6.3).
@@ -18855,7 +19086,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      Tok::Reserved(_) => return Err(self.reserved_error(self.span())),
                      _ => unreachable!(),
                  };
-@@ -3024,8 +3044,19 @@ impl<'a> Parser<'a> {
+@@ -3024,8 +3070,19 @@ impl<'a> Parser<'a> {
          let (name, name_span) = self.ident()?;
          let generics = self.generics(true)?;
          let bounds = if self.eat(Tok::Colon) { self.bounds()? } else { Vec::new() };
@@ -18876,7 +19107,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
          self.expect(Tok::Semi, "`;`")?;
          Ok(AssocTypeDef {
              name,
-@@ -3096,7 +3127,7 @@ impl<'a> Parser<'a> {
+@@ -3096,7 +3153,7 @@ impl<'a> Parser<'a> {
                      fns.push(def);
                  }
                  Tok::Type => types.push(self.assoc_type()?),
@@ -18885,7 +19116,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  Tok::Const | Tok::Unsafe | Tok::Async | Tok::Extern if self.cfg_syntax => {
                      while matches!(self.peek(), Tok::Const | Tok::Unsafe | Tok::Async) {
                          self.bump();
-@@ -3121,11 +3152,11 @@ impl<'a> Parser<'a> {
+@@ -3121,11 +3178,11 @@ impl<'a> Parser<'a> {
                  Tok::Const => return Err(self.reject(C_CONST, "const functions")),
                  Tok::Unsafe => return Err(unsafe_error(self.span())),
                  Tok::Async => return Err(async_error(self.span())),
@@ -18899,7 +19130,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  t => return Err(syntax(self.span(), format!("expected a trait item, found {}", tok_name(t)))),
              }
              self.scope_allows.truncate(item_mark);
-@@ -3159,7 +3190,7 @@ impl<'a> Parser<'a> {
+@@ -3159,7 +3216,7 @@ impl<'a> Parser<'a> {
          // `::` (`impl crate::a::Trait for T`): `path` reads the anchor as
          // a first segment and the resolver rewrites it, as in a bound.
          // An inherent impl's Self type may start the same way.
@@ -18908,7 +19139,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
          let (trait_ref, self_ty) = if path_start {
              let header_start = self.span();
              let path = self.trait_path()?;
-@@ -3211,7 +3242,7 @@ impl<'a> Parser<'a> {
+@@ -3211,7 +3268,7 @@ impl<'a> Parser<'a> {
                  }
                  Tok::Type if trait_ref.is_some() || self.cfg_syntax => types.push(self.assoc_type()?),
                  Tok::Type => return Err(self.reject(C_ASSOC, "associated types in inherent impls")),
@@ -18917,7 +19148,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      let mut def = self.assoc_const()?;
                      def.vis = vis;
                      consts.push(def);
-@@ -3247,11 +3278,11 @@ impl<'a> Parser<'a> {
+@@ -3247,11 +3304,11 @@ impl<'a> Parser<'a> {
                  Tok::Const => return Err(self.reject(C_CONST, "const functions")),
                  Tok::Unsafe => return Err(unsafe_error(self.span())),
                  Tok::Async => return Err(async_error(self.span())),
@@ -18931,7 +19162,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  t => return Err(syntax(self.span(), format!("expected an impl item, found {}", tok_name(t)))),
              }
          }
-@@ -3299,7 +3330,7 @@ impl<'a> Parser<'a> {
+@@ -3299,7 +3356,7 @@ impl<'a> Parser<'a> {
                  // Written lifetimes are recorded; regions are erased
                  // in this milestone, and collect decides which
                  // written forms the subset accepts.
@@ -18940,7 +19171,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      let lt = self.lifetime_here()?;
                      Some(lt)
                  } else {
-@@ -3408,8 +3439,8 @@ impl<'a> Parser<'a> {
+@@ -3408,8 +3465,8 @@ impl<'a> Parser<'a> {
                          break;
                      }
                      let pstart = self.span();
@@ -18951,7 +19182,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                          self.bump();
                          Some(n)
                      } else {
-@@ -3502,11 +3533,11 @@ impl<'a> Parser<'a> {
+@@ -3502,11 +3559,11 @@ impl<'a> Parser<'a> {
                  Ok(t)
              }
              Tok::For => Err(not_yet(C_TRAIT, start, "higher-ranked (`for<..>`) types and bounds")),
@@ -18965,7 +19196,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              _ => {
                  let path = self.path(true)?;
                  Ok(self.push_ty(TyExpr::Path(path), start.to(self.prev_span())))
-@@ -3540,7 +3571,7 @@ impl<'a> Parser<'a> {
+@@ -3540,7 +3597,7 @@ impl<'a> Parser<'a> {
          match self.peek() {
              Tok::Minus => self.prefix(false),
              Tok::LBrace => self.block_like_expr(false),
@@ -18974,7 +19205,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  self.primary(false, false)
              }
              // A token that starts no expression is a grammar error, also
-@@ -3560,8 +3591,8 @@ impl<'a> Parser<'a> {
+@@ -3560,8 +3617,8 @@ impl<'a> Parser<'a> {
          let mut args = Vec::new();
          while self.peek() != Tok::Gt {
              match self.peek() {
@@ -18985,7 +19216,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      let span = self.span();
                      self.bump();
                      self.bump();
-@@ -3573,7 +3604,7 @@ impl<'a> Parser<'a> {
+@@ -3573,7 +3630,7 @@ impl<'a> Parser<'a> {
                      };
                      args.push(GenericArg::Binding { name, span, kind });
                  }
@@ -18994,7 +19225,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      let span = self.span();
                      self.bump();
                      self.bump();
-@@ -3631,7 +3662,7 @@ impl<'a> Parser<'a> {
+@@ -3631,7 +3688,7 @@ impl<'a> Parser<'a> {
              };
              segs.push(PathSeg { name, args });
              if self.peek() == Tok::PathSep
@@ -19003,7 +19234,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              {
                  self.bump();
              } else {
-@@ -3707,7 +3738,7 @@ impl<'a> Parser<'a> {
+@@ -3707,7 +3764,7 @@ impl<'a> Parser<'a> {
              Some(Tok::Fn | Tok::Struct | Tok::Enum | Tok::Impl | Tok::Mod | Tok::Trait | Tok::Static | Tok::Type | Tok::Extern) => true,
              Some(Tok::Const) => self.toks.get(j + 1).map(|t| t.tok) != Some(Tok::LBrace),
              // `union` is a contextual keyword: an item only when a name follows.
@@ -19012,7 +19243,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              _ => false,
          }
      }
-@@ -3865,7 +3896,7 @@ impl<'a> Parser<'a> {
+@@ -3865,7 +3922,7 @@ impl<'a> Parser<'a> {
                  stmts.push(Stmt::Let { pat, ty, init, els, attrs: stmt_attrs.attrs, span: s.to(self.prev_span()) });
                  continue;
              }
@@ -19021,7 +19252,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              // An inline `const { .. }` block is block-like too: as a
              // statement it needs no `;` and ends at its `}` (rustc).
              let const_block = self.peek() == Tok::Const && self.peek_at(1) == Tok::LBrace;
-@@ -4014,7 +4045,7 @@ impl<'a> Parser<'a> {
+@@ -4014,7 +4071,7 @@ impl<'a> Parser<'a> {
      /// `at_bound_start` at lookahead `n`.
      fn at_bound_start_at(&self, n: usize) -> bool {
          self.at_literal_start_at(n)
@@ -19030,7 +19261,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
      }
  
      /// Parses one range pattern bound: a literal (possibly negated) or
-@@ -4025,7 +4056,7 @@ impl<'a> Parser<'a> {
+@@ -4025,7 +4082,7 @@ impl<'a> Parser<'a> {
              let (self_ty, trait_path, segs) = self.qpath_parts()?;
              let span = start.to(self.prev_span());
              Ok(self.push_expr(Expr::QPath { self_ty, trait_path, segs }, span))
@@ -19039,7 +19270,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              let path = self.path(false)?;
              let span = start.to(self.prev_span());
              Ok(self.push_expr(Expr::Path(path), span))
-@@ -4113,15 +4144,15 @@ impl<'a> Parser<'a> {
+@@ -4113,15 +4170,15 @@ impl<'a> Parser<'a> {
                      Pat::QPath { self_ty, trait_path, segs }
                  }
              }
@@ -19058,7 +19289,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  let anchored = matches!(self.peek(), Tok::Crate | Tok::Super | Tok::SelfLower | Tok::PathSep);
                  let path = self.path(false)?;
                  if self.peek() == Tok::DotDotEq || self.peek() == Tok::DotDot {
-@@ -4982,7 +5013,7 @@ impl<'a> Parser<'a> {
+@@ -4982,7 +5039,7 @@ impl<'a> Parser<'a> {
                      // `match`, a loop, `const { .. }`) ends the arm at its
                      // `}` and needs no `,`, as in rustc; a `.` or `?`
                      // after it continues one expression that does.
@@ -19067,7 +19298,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      let const_block = self.peek() == Tok::Const && self.peek_at(1) == Tok::LBrace;
                      let mut block_body =
                          labeled || const_block || matches!(self.peek(), Tok::LBrace | Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For);
-@@ -5233,10 +5264,10 @@ impl<'a> Parser<'a> {
+@@ -5233,10 +5290,10 @@ impl<'a> Parser<'a> {
                  let val = if self.can_start_expr() { Some(self.expr()?) } else { None };
                  Expr::Return(val)
              }
@@ -19080,7 +19311,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  self.expect(Tok::Colon, "`:` after a label")?;
                  let label = Label { name, span };
                  return self.block_like_labeled(Some(label), inner_ok);
-@@ -5309,7 +5340,7 @@ impl<'a> Parser<'a> {
+@@ -5309,7 +5366,7 @@ impl<'a> Parser<'a> {
                  self.bump();
                  Expr::Underscore
              }
@@ -19089,7 +19320,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  if self.peek_at(1) == Tok::Bang {
                      return self.macro_call();
                  }
-@@ -5353,10 +5384,10 @@ impl<'a> Parser<'a> {
+@@ -5353,10 +5410,10 @@ impl<'a> Parser<'a> {
      /// An optional label after `break` or `continue` (no colon follows it there).
      fn break_label(&mut self) -> Option<Label> {
          match self.peek() {
@@ -19102,7 +19333,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                  Some(Label { name, span })
              }
              _ => None,
-@@ -5460,7 +5491,7 @@ impl<'a> Parser<'a> {
+@@ -5460,7 +5517,7 @@ impl<'a> Parser<'a> {
      /// True at a `std::mem::offset_of!` or `core::mem::offset_of!` path call.
      fn at_offset_of_path(&self) -> bool {
          let name_at = |j: usize| match self.toks.get(j).map(|t| t.tok) {
@@ -19111,7 +19342,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              _ => None,
          };
          matches!(name_at(self.pos), Some("std" | "core"))
-@@ -5482,7 +5513,7 @@ impl<'a> Parser<'a> {
+@@ -5482,7 +5539,7 @@ impl<'a> Parser<'a> {
          let mut last_text = String::new();
          loop {
              match self.peek() {
@@ -19120,7 +19351,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                      last_text = self.interner.get(s).to_string();
                      self.bump();
                  }
-@@ -5497,7 +5528,7 @@ impl<'a> Parser<'a> {
+@@ -5497,7 +5554,7 @@ impl<'a> Parser<'a> {
          }
          self.expect(Tok::Bang, "`!` after a macro name")?;
          // A definition names the macro before its group.
@@ -19129,7 +19360,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
              self.bump();
          }
          let close_of = |t: Tok| match t {
-@@ -5642,7 +5673,7 @@ impl<'a> Parser<'a> {
+@@ -5642,7 +5699,7 @@ impl<'a> Parser<'a> {
                      if self.peek() == close {
                          break;
                      }
@@ -19138,7 +19369,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..e5f2a7794e3c9d52b52ba18af58becb0
                          && self.peek_at(1) == Tok::Eq
                      {
                          let name_span = self.bump().span;
-@@ -5894,16 +5925,21 @@ mod tests {
+@@ -5894,16 +5951,21 @@ mod tests {
      /// the error is L9001, not a parser stack overflow (fx-parsehang).
      #[test]
      fn right_recursion_depth_cap() {
@@ -21589,7 +21820,7 @@ index fc01334135114510c734e64d61334ecbfc3ce108..247c3b8dcf032bdc1f57382d0112f4a6
  pub mod stdpaths;
  pub mod worklist;
 diff --git a/src/resolve/worklist.rs b/src/resolve/worklist.rs
-index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..af429fcdbc8d23332e90bbabc38647a9f34d9ea3 100644
+index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..c9e4d1b1a522a3b2e6a107654af5dbdb4b5de088 100644
 --- a/src/resolve/worklist.rs
 +++ b/src/resolve/worklist.rs
 @@ -32,7 +32,7 @@ use crate::driver::graph::Namespace;
@@ -21990,10 +22221,10 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..af429fcdbc8d23332e90bbabc38647a9
 +/// entry exists. All subsequent updates retain this same source policy.
 +pub(crate) fn resolve_native_library(
 +    input: &CrateInput, interner: &Interner, known: &Known, cache: &mut ResolveCache,
-+    parse: &RootParser<'_>,
++    with_platform: bool, parse: &RootParser<'_>,
 +    imports: Option<&mut dyn FnMut(&mut ResolvedTables) -> Result<(), Diag>>,
 +) -> Result<ResolvedCrate, ResolveError> {
-+    resolve_crate_seeded(input, interner, known, cache, false, imports, Some(parse), false)
++    resolve_crate_seeded(input, interner, known, cache, with_platform, imports, Some(parse), false)
 +}
 +
 +pub(crate) fn resolve_native_executable(
@@ -22178,7 +22409,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..af429fcdbc8d23332e90bbabc38647a9
      }
 +    let prelude = if (cargo_test || root_parser.is_some())
 +        && let Some(lexed) = discs[0].lexed.as_ref()
-+        && parser::leading_no_std(lexed, interner).is_some()
++        && parser::library_policy(lexed, interner).no_std
 +    {
 +        tables.core_prelude_roots.push(job.root_module);
 +        core_prelude_externs(lexed, &input.env, interner, known)

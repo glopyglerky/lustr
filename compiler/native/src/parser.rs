@@ -40,18 +40,44 @@ fn async_error(span: Span) -> Diag {
 
 type PResult<T> = Result<T, Diag>;
 
-/// The crate attribute consumed by the native artifact root parser.
-pub(crate) fn leading_no_std(lexed: &Lexed, interner: &Interner) -> Option<Attr> {
-    let [pound, bang, open, name, close, ..] = lexed.tokens.as_slice() else { return None; };
-    let Tok::Ident(symbol, _) = name.tok else { return None; };
-    if pound.tok != Tok::Pound || bang.tok != Tok::Bang || open.tok != Tok::LBracket
-        || interner.get(symbol) != "no_std"
-        || close.tok != Tok::RBracket
-    {
-        return None;
+pub(crate) struct LibraryPolicy {
+    pub tokens: usize,
+    pub attrs: Vec<Attr>,
+    pub no_std: bool,
+}
+
+/// The closed crate policy understood by the native artifact writer. The
+/// discovery prelude and the root parser must agree even if the lint precedes
+/// no_std. Stop at any other attribute and leave it to the ordinary owner.
+pub(crate) fn library_policy(lexed: &Lexed, interner: &Interner) -> LibraryPolicy {
+    let mut attrs = Vec::new();
+    let mut pos = 0;
+    let mut no_std = false;
+    while let [pound, bang, open, name, rest @ ..] = &lexed.tokens[pos..] {
+        if pound.tok != Tok::Pound || bang.tok != Tok::Bang || open.tok != Tok::LBracket {
+            break;
+        }
+        let Tok::Ident(symbol, _) = name.tok else { break };
+        let (input, close, len) = match (interner.get(symbol), rest) {
+            ("no_std", [close, ..]) if close.tok == Tok::RBracket && !no_std => {
+                no_std = true;
+                (AttrInput::None, close, 5)
+            }
+            // Lust's unsafe rejection enforces this exact deny policy. Do
+            // not extend this to forbid, which also constrains nested allows.
+            ("deny", [left, lint, right, close, ..])
+                if left.tok == Tok::LParen && right.tok == Tok::RParen && close.tok == Tok::RBracket
+                    && matches!(lint.tok, Tok::Ident(s, _) if interner.get(s) == "unsafe_code") =>
+            {
+                (AttrInput::List(Delim::Paren, vec![TokenTree::Token(*lint)]), close, 8)
+            }
+            _ => break,
+        };
+        attrs.push(Attr { style: AttrStyle::Inner, path: vec![PathSeg::plain(symbol)],
+            input, span: pound.span.to(close.span) });
+        pos += len;
     }
-    Some(Attr { style: AttrStyle::Inner, path: vec![PathSeg::plain(symbol)],
-        input: AttrInput::None, span: pound.span.to(close.span) })
+    LibraryPolicy { tokens: pos, attrs, no_std }
 }
 
 mod attrs;

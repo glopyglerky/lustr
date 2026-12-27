@@ -85,16 +85,46 @@ Each qualification record applies to its recorded source, package and workload.
 
 On Linux x86-64, use the Rust SDK identified by `upstream/bluefe-core.pin` and
 the pinned TinyCC build. Set `sdk`, `tinycc`, `bluefe` and `work` to their
-paths and run these commands from the Lustr checkout.
+paths. Run the constructor from a clean Lustr checkout with a work directory
+outside the repository.
+
+#### Build without the Rust driver
+
+This mode omits the full Rust driver from both the build targets and the
+installation. The SDK bootstraps Lustr and supplies Cargo, runtime libraries
+and metadata. Rustdoc and the host procedural macro compiler are unavailable.
+Unsupported code stops compilation.
 
 ```sh
 "$sdk/bin/rustc" --edition=2024 tools/build-native-toolchain.rs -o "$work/constructor"
+"$work/constructor" "$PWD" "$sdk" "$tinycc" "$work/native" --release --native-only
+bin="$work/native/toolchain/bin"
+python3 tools/test-retained-cargo-work.py --require-native-only \
+  --package "$work/native/toolchain" --output "$work/native-work.jsonl"
+```
+
+In a Cargo project use a separate target directory so Cargo cannot reuse
+artifacts from a previous compiler. The installed `bin/rustc` points to Lustr.
+
+```sh
+export PATH="$bin:$PATH" RUSTC="$bin/rustc" RUSTDOC="$bin/rustdoc"
+export CARGO_TARGET_DIR="$PWD/target/lustr-native" LUSTR_DENY_RUST_DRIVER=1
+"$bin/cargo" check
+"$bin/cargo" build
+"$bin/cargo" test --lib
+```
+
+#### Build with the compatibility components
+
+For the broader development configuration, start in a fresh shell and use
+the same constructor. This configuration can enter the pinned Rust driver.
+
+```sh
 "$work/constructor" "$PWD" "$sdk" "$tinycc" "$work/lustr" --release \
   --proc-macro-source "$bluefe" --rustdoc-source "$bluefe"
 ```
 
-Use the installed compiler and Rustdoc for regular Cargo commands in your
-project. The constructor records the source and runtime dependencies in its
+Use the installed compiler and Rustdoc for Cargo commands in your project. The constructor records the source and runtime dependencies in its
 output directory.
 
 ```sh

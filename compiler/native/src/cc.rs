@@ -1333,6 +1333,12 @@ pub fn build_with(
                 }
             }
     };
+    let link = if units.iter().any(|u| is_cxx(&u.name)) { &spec.cxx } else { &spec.cmd };
+    let link_flags = ldflags(spec, debug);
+    let pending = if dev_edit && imported_objects.is_empty() && spec.triple == "x86_64-unknown-linux-gnu" {
+        PendingLink::start(link, &link_flags, &objs, out)
+            .map_err(|e| CcError::Failed(format!("cannot run {}: {e}", link.join(" "))))?
+    } else { None };
     if dev_edit {
         // Reuse the same threads that just computed the object keys.
         crate::pool::par_map(&idx[..limit.min(idx.len())], |_| worker());
@@ -1368,16 +1374,18 @@ pub fn build_with(
         let compile_s = t_compile.elapsed().as_secs_f64();
         let prefetch_s = prefetch.map(|h| h.join().unwrap_or(0.0));
         let t_link = std::time::Instant::now();
-        // A build with a C++ unit links with the C++ driver (its runtime and personality).
-        let link = if units.iter().any(|u| is_cxx(&u.name)) { &spec.cxx } else { &spec.cmd };
-        let mut cmd = cc_command(&link[0]);
-        cmd.args(&link[1..]).args(ldflags(spec, debug)).args(pgo.as_ref().map(pgo::Mode::link_flags).unwrap_or_default()).args(&objs);
-        cmd.args(imported_objects);
-        if let Some(runtime) = &spec.test_runtime {
-            cmd.arg(runtime).args(["-ldl", "-lm", "-pthread"]);
-        }
-        cmd.arg("-o").arg(out);
-        match cmd.output() {
+        let linked = if let Some(pending) = pending {
+            pending.finish()
+        } else {
+            let mut cmd = cc_command(&link[0]);
+            cmd.args(&link[1..]).args(link_flags).args(pgo.as_ref().map(pgo::Mode::link_flags).unwrap_or_default()).args(&objs);
+            cmd.args(imported_objects);
+            if let Some(runtime) = &spec.test_runtime {
+                cmd.arg(runtime).args(["-ldl", "-lm", "-pthread"]);
+            }
+            cmd.arg("-o").arg(out).output()
+        };
+        match linked {
             Ok(o) if o.status.success() => Ok(format!(
                 "{} units ({} from cache, clang {:.2}s, {}link {:.2}s{}), linked {}",
                 units.len(),
@@ -1394,8 +1402,128 @@ pub fn build_with(
     })
 }
 
+/// Start only the Clang driver while LLVM compiles the changed units.
+/// Clang expands response files before it opens any object. Don't give
+/// it the object list (or EOF) until all producers have succeeded.
+struct PendingLink {
+    child: Option<std::process::Child>,
+    response: Vec<u8>,
+}
+
+impl PendingLink {
+    fn start(link: &[String], flags: &[String], objects: &[PathBuf], out: &Path) -> std::io::Result<Option<Self>> {
+        use std::process::Stdio;
+        if !cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))
+            || !(link == ["clang"] || link == ["clang++"]) || objects.is_empty()
+            || std::env::var_os("LUST_LINK_OVERLAP").is_some_and(|s| s == "0")
+            || ["LUST_CC", "LUST_RELEASE_LDFLAGS"].iter().any(|name| std::env::var_os(name).is_some())
+            || std::env::vars_os().any(|(name, _)| name.as_encoded_bytes().starts_with(b"CCC_"))
+            || std::fs::read_link("/dev/stdin").as_deref().ok() != Some(Path::new("/proc/self/fd/0"))
+        {
+            return Ok(None);
+        }
+        let mut response = Vec::new();
+        for path in objects {
+            // Restrict response syntax to absolute filenames without
+            // metacharacters. All other paths use the original argv.
+            let bytes = path.as_os_str().as_encoded_bytes();
+            if !path.is_absolute() || !bytes.iter().all(|b| b.is_ascii_alphanumeric() || b"/._-+ ".contains(b)) {
+                return Ok(None);
+            }
+            response.push(b'"');
+            response.extend_from_slice(bytes);
+            response.extend_from_slice(b"\"\n");
+        }
+        let child = cc_command(&link[0]).args(flags).arg("@/dev/stdin").arg("-o").arg(out)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        Ok(Some(Self { child: Some(child), response }))
+    }
+
+    fn finish(mut self) -> std::io::Result<std::process::Output> {
+        let mut child = self.child.take().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let response = &self.response;
+        let send = move || {
+            let result = input.write_all(response);
+            drop(input);
+            result
+        };
+        // Linux guarantees room for PIPE_BUF in a fresh pipe. For larger
+        // manifests drain diagnostics concurrently, even on driver errors.
+        let (sent, output) = if self.response.len() <= 4096 {
+            (send(), child.wait_with_output()?)
+        } else {
+            let (sent, output) = std::thread::scope(|scope| {
+                let writer = scope.spawn(send);
+                let output = child.wait_with_output();
+                (writer.join().unwrap(), output)
+            });
+            (sent, output?)
+        };
+        // A driver's diagnostics take precedence over a broken input pipe.
+        if output.status.success() { sent?; }
+        Ok(output)
+    }
+}
+
+impl Drop for PendingLink {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            // Compilation, validation or memo publication failed. Kill
+            // the waiting driver before closing its input.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    #[test]
+    fn pending_clang_link_preserves_arguments_and_reaps_on_failure() {
+        use super::{PendingLink, cc_command};
+        let Ok(spec) = super::spec_for_native_cargo(crate::protocol::host_triple(), true, false, None) else { return };
+        let root = std::env::temp_dir().join(format!("lust pending link {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let flags = super::ldflags(&spec, false);
+        let out = root.join("output file");
+        let object = root.join("a file.o");
+        let link = |paths: &[std::path::PathBuf]| PendingLink::start(&spec.cxx, &flags, paths, &out).unwrap();
+        assert!(link(&[root.join("quote\".o")]).is_none());
+        assert!(link(&["relative.o".into()]).is_none());
+        assert!(link(&[]).is_none());
+        let Some(first) = link(std::slice::from_ref(&object)) else {
+            // A caller-selected linker or disabled overlap uses argv.
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        };
+        // No object exists when the driver is started. Dropping it here
+        // simulates a failed worker or a lost memo entry.
+        let pid = first.child.as_ref().unwrap().id();
+        drop(first);
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+        assert!(!out.exists());
+        let pending = link(std::slice::from_ref(&object)).unwrap();
+        let src = root.join("main.c");
+        std::fs::write(&src, "int main(void) { return 37; }\n").unwrap();
+        assert!(cc_command("clang").args(["-g", "-c"]).arg(&src).arg("-o").arg(&object).status().unwrap().success());
+        let result = pending.finish().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(std::process::Command::new(&out).status().unwrap().code(), Some(37));
+        let bytes = std::fs::read(&out).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        assert!(cc_command("clang++").args(&flags).arg(&object).arg("-o").arg(&out).status().unwrap().success());
+        assert_eq!(std::fs::read(&out).unwrap(), bytes);
+        let missing = (0..512).map(|i| root.join(format!("missing {i}.o"))).collect::<Vec<_>>();
+        let failed = link(&missing).unwrap().finish().unwrap();
+        assert!(!failed.status.success());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("missing 0.o"));
+        assert_eq!(std::fs::read(&out).unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn an_llvm_unit_owns_the_records_of_its_ir_fns_and_copies() {
         let c = "void f_aa(void) {\n}\n";

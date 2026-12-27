@@ -1913,10 +1913,10 @@ pub fn resolve_crate_with_root_parser(
 /// entry exists. All subsequent updates retain this same source policy.
 pub(crate) fn resolve_native_library(
     input: &CrateInput, interner: &Interner, known: &Known, cache: &mut ResolveCache,
-    parse: &RootParser<'_>,
+    with_platform: bool, parse: &RootParser<'_>,
     imports: Option<&mut dyn FnMut(&mut ResolvedTables) -> Result<(), Diag>>,
 ) -> Result<ResolvedCrate, ResolveError> {
-    resolve_crate_seeded(input, interner, known, cache, false, imports, Some(parse), false)
+    resolve_crate_seeded(input, interner, known, cache, with_platform, imports, Some(parse), false)
 }
 
 pub(crate) fn resolve_native_executable(
@@ -3690,7 +3690,7 @@ fn resolve_one(
     }
     let prelude = if (cargo_test || root_parser.is_some())
         && let Some(lexed) = discs[0].lexed.as_ref()
-        && parser::leading_no_std(lexed, interner).is_some()
+        && parser::library_policy(lexed, interner).no_std
     {
         tables.core_prelude_roots.push(job.root_module);
         core_prelude_externs(lexed, &input.env, interner, known)

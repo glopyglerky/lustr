@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 FILES=[
  "Cargo.toml","Cargo.lock","build.rs","src/lib.rs","src/main.rs","src/native_queries.rs","src/library_contract.rs","src/library_request.rs",
  "compiler/native/Cargo.toml","compiler/native/Cargo.lock","compiler/native/build.rs",
- "compiler/native/src/main.rs","compiler/native/src/protocol.rs","compiler/native/src/daemon.rs","compiler/native/src/diag.rs",
+ "compiler/native/src/main.rs","compiler/native/src/parser.rs","compiler/native/src/protocol.rs","compiler/native/src/daemon.rs","compiler/native/src/diag.rs",
  "compiler/native/src/cgen.rs","compiler/native/src/cgen/ll.rs","compiler/native/src/cgen/ll_debug.rs",
  "compiler/native/src/expand/builtin.rs","compiler/native/src/expand/mod.rs",
  "compiler/native/src/def.rs","compiler/native/src/check/collect.rs",
