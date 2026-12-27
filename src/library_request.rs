@@ -167,11 +167,17 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         None | Some("unwind") => "panic=unwind",
         _ => return None,
     };
-    // Rust defaults to embedded LLVM bitcode for an rlib; this native scalar
-    // artifact contract requires the caller's explicit no-bitcode selection.
-    match codegen.remove("embed-bitcode").as_deref() {
-        Some("no"|"off"|"false"|"n") => {}
-        None if standalone => {}
+    // Cargo omits embed-bitcode=no when the final executable requests
+    // ThinLTO. Preserve that distinction and reject incompatible flags.
+    let thin_lto = match codegen.remove("lto").as_deref() {
+        None => false,
+        Some("thin") => true,
+        _ => return None,
+    };
+    match (thin_lto, codegen.remove("embed-bitcode").as_deref()) {
+        (true, None | Some("yes"|"on"|"true"|"y")) => {}
+        (false, Some("no"|"off"|"false"|"n")) => {}
+        (false, None) if standalone => {}
         _ => return None,
     }
     let optimization = match codegen.remove("opt-level") {
@@ -216,7 +222,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     };
     let context = LibraryKey { crate_name:name, metadata, extra_filename, source_path,
         working_directory: std::env::current_dir().ok()?, cfg: cfg.into_iter().collect(), check_cfg, search_paths, external, executable_dependencies,
-        standalone, optimization, single_codegen_unit, custom_test, sdk_receipt:SDK_RECEIPT.into() };
+        standalone, optimization, single_codegen_unit, thin_lto, custom_test, sdk_receipt:SDK_RECEIPT.into() };
     if test && panic != "panic=unwind" { return None; }
     if !context.valid() { return None; }
     if !standalone && std::env::var("CARGO_CRATE_NAME").is_ok_and(|v|v != context.crate_name) { return None; }
@@ -295,6 +301,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     if optimization != OptLevel::None {
         native.extend(["--lustr-opt-level".into(), optimization.value().into()]);
     }
+    if thin_lto { native.push("--lustr-thin-lto".into()); }
     if single_codegen_unit { native.push("--lustr-single-codegen-unit".into()); }
     for (flag,value) in [("--lustr-library-name",context.crate_name.as_str()),
         ("--lustr-library-metadata",context.metadata.as_str()),("--lustr-library-extra-filename",context.extra_filename.as_str()),
@@ -447,6 +454,30 @@ mod tests {
         for invalid in ["-Cincremental=", "-Cincremental=relative"] {
             assert!(request(link, &[options[0], invalid]).is_none());
         }
+    }
+
+    #[test]
+    fn thin_lto_preserves_embed_contract_and_rejects_unrepresented_inputs() {
+        let parse_thin = |kind: &str, emit: &str, extra: &[&str]| {
+            let mut args = vec![
+                "--crate-name", "peer", "--crate-type", kind, "--edition", "2024",
+                "--out-dir", "/tmp/lustr-thin", "-Cmetadata=peer", "-Clto=thin", "--emit", emit, "main.rs",
+            ];
+            args.extend(extra);
+            parse(&args.into_iter().map(OsString::from).collect::<Vec<_>>(), &mut false)
+        };
+        let link = "dep-info,link";
+        let flags = ["-Copt-level=3", "-Cstrip=symbols"];
+        let native = parse_thin("bin", link, &flags).unwrap();
+        assert!(native.args.iter().any(|v| v == "--lustr-thin-lto"));
+        assert_eq!(sent_options(native), *b"002");
+        assert!(parse_thin("bin", link, &["-Copt-level=s", "-Cembed-bitcode=yes"]).is_some());
+        assert!(parse_thin("bin", link, &["-Copt-level=3", "-Cembed-bitcode=no"]).is_none());
+        assert!(parse_thin("bin", link, &["-Copt-level=3", "--extern", "dep=/tmp/libdep-a.rlib"]).is_none());
+        assert!(parse_thin("lib", "dep-info,metadata,link", &flags).is_none());
+        assert!(parse_thin("bin", link, &["-Copt-level=0"]).is_none());
+        assert!(request(link, &["-Copt-level=3", "-Clto=fat"]).is_none());
+        assert!(!request(link, &flags).unwrap().args.iter().any(|v| v == "--lustr-thin-lto"));
     }
 
     #[test]

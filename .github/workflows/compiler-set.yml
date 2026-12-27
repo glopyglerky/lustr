@@ -343,9 +343,9 @@ jobs:
         run: rustup toolchain install nightly-2026-11-09 --profile minimal --component rustc-dev --component llvm-tools
       - name: Install process and native frame observers
         run: |
-          if ! command -v strace >/dev/null || ! command -v gdb >/dev/null; then
+          if ! command -v strace >/dev/null || ! command -v gdb >/dev/null || ! command -v ld.lld >/dev/null; then
             sudo apt-get update
-            sudo apt-get install -y strace gdb
+            sudo apt-get install -y strace gdb lld
           fi
       - name: Reject product and research feature unification before compiler work
         run: python3 tools/test-native-build-policy.py --rustc "$(rustup which rustc)" --output "$RUNNER_TEMP/native-build-policy.json"

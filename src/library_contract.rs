@@ -291,6 +291,7 @@ pub struct LibraryKey {
     pub standalone: bool,
     pub optimization: OptLevel,
     pub single_codegen_unit: bool,
+    pub thin_lto: bool,
     /// Cargo supplies cfg(test), and the crate supplies its own main.
     pub custom_test: bool,
     pub sdk_receipt: String,
@@ -321,6 +322,11 @@ impl LibraryKey {
             && (!self.standalone || (!self.custom_test
                 && self.executable_dependencies.as_ref().is_some_and(|inputs| !inputs.is_empty())))
             && (!self.single_codegen_unit || (self.standalone && self.optimization == OptLevel::None))
+            // The linker sees every generated unit of this package. An
+            // imported rlib would also need cross-crate bitcode and a
+            // compatible upstream summary, which we do not supply yet.
+            && (!self.thin_lto || (!self.standalone && self.optimization != OptLevel::None
+                && self.executable_dependencies.as_ref().is_some_and(Vec::is_empty)))
             && self.sdk_receipt == SDK_RECEIPT
     }
     pub fn archive_name(&self) -> String { format!("lib{}{}.rlib", self.crate_name, self.extra_filename) }
@@ -367,7 +373,11 @@ impl LibraryKey {
         if self.single_codegen_unit && options.debug != DebugOptions::default() {
             return false;
         }
-        if !(options.debug.supported(check) || native_debug) {
+        let strip_executable = self.is_executable() && self.optimization != OptLevel::None
+            && options.debug == (DebugOptions {
+                info: DebugInfo::None, split: SplitDebug::Off, strip: Strip::Symbols,
+            });
+        if !(options.debug.supported(check) || native_debug || strip_executable) {
             return false;
         }
         if let Some(dependencies) = &self.executable_dependencies {

@@ -395,7 +395,7 @@ fn read_public_transport_request(
             if read_public_transport_field(reader)?.as_slice() != library.optimization.value().as_bytes() {
                 return Err("public library request changed its optimization level".into());
             }
-            if read_public_transport_field(reader)?.as_slice() != if library.single_codegen_unit { b"1" } else { b"0" } {
+            if read_public_transport_field(reader)?.as_slice() != if library.thin_lto { b"2" } else if library.single_codegen_unit { b"1" } else { b"0" } {
                 return Err("public library request changed its codegen unit choice".into());
             }
         }
@@ -484,6 +484,7 @@ fn transport_peer_validates_library_values_and_counted_vectors() {
         standalone: false,
         optimization: transport_protocol::OptLevel::None,
         single_codegen_unit: false,
+        thin_lto: false,
         custom_test: false,
     };
     req.session.krate.target_kind = "lib".into();
@@ -5248,6 +5249,56 @@ fn main() {
     f.source("model/src/lib.rs", &format!("#![no_std]\n{records}"));
     f.source("src/main.rs", &application.replace("model::double(value(&point, label))", "value(&point, label)"));
     assert_eq!(f.succeeds("records-only", native().args(run)).stdout, b"21\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_release_thin_lto_and_strip_follow_the_profile() {
+    let f = Fixture::new("thin-release");
+    f.source("Cargo.toml", r#"[package]
+name = "thin"
+version = "0.1.0"
+edition = "2024"
+[workspace]
+[profile.release]
+lto = "thin"
+strip = "symbols"
+"#);
+    let source = r#"fn answer(v: u32) -> u32 { v.wrapping_add(2) }
+fn main() { println!("{}", answer(40)); }
+#[test]
+fn test_answer() { assert_eq!(answer(40), 42); }
+"#;
+    f.source("src/main.rs", source);
+    let run = ["run", "--release", "--offline", "--quiet"];
+    let exe = f.root.join("target/release/thin");
+    let has_symbols = |name: &str| {
+        let info = f.succeeds(name, Command::new("readelf").arg("-SW").arg(&exe));
+        String::from_utf8(info.stdout).unwrap().contains(".symtab")
+    };
+    for (label, lto, strip, symbols) in [
+        ("ordinary", "false", "none", true),
+        ("thin", "thin", "symbols", false),
+        ("thin-debug-strip", "thin", "debuginfo", true),
+        ("ordinary-strip", "false", "symbols", false),
+    ] {
+        let result = f.succeeds(label, f.native_cargo().args(run)
+            .env("CARGO_PROFILE_RELEASE_LTO", lto)
+            .env("CARGO_PROFILE_RELEASE_STRIP", strip));
+        assert_eq!(result.stdout, b"42\n");
+        assert_eq!(has_symbols(&format!("{label}-sections")), symbols);
+    }
+    let tested = f.succeeds("thin-test", f.native_cargo().args(["test", "--release", "--offline", "--bin", "thin"]));
+    assert!(String::from_utf8_lossy(&tested.stdout).contains("1 passed"));
+    f.source("src/main.rs", &source.replace("answer(40)", "answer(false)"));
+    let before = std::fs::read(&exe).unwrap();
+    let rejected = f.invoke("thin-invalid", f.native_cargo().args(["build", "--release", "--offline"]));
+    assert_eq!(rejected.status.code(), Some(101));
+    assert_eq!(std::fs::read(&exe).unwrap(), before);
+    f.source("src/main.rs", &source.replace("answer(40)", "answer(41)"));
+    assert_eq!(f.succeeds("thin-repair", f.native_cargo().args(run)).stdout, b"43\n");
+    assert!(!has_symbols("repaired-sections"));
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]

@@ -3152,10 +3152,12 @@ pub(crate) fn prepare_library_import<'a>(req: &'a Request, session: &'a mut Sess
     prepare_with_definitions(req, session, None, Some(definitions), stdin)
 }
 
-fn cargo_codegen(req: &Request) -> Option<(crate::protocol::OptLevel, crate::protocol::library_contract::Strip)> {
+fn cargo_codegen(req: &Request) -> Option<crate::cc::CargoCodegen> {
     let key = req.session.library.as_ref()?;
     (req.cmd == Cmd::Build && key.is_executable() && key.optimization != crate::protocol::OptLevel::None)
-        .then_some((key.optimization, req.library_options.debug.strip))
+        .then_some(crate::cc::CargoCodegen {
+            level: key.optimization, strip: req.library_options.debug.strip, thin_lto: key.thin_lto,
+        })
 }
 
 fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, observer: Option<&dyn super::PhaseObserver>,

@@ -47,13 +47,24 @@ pub struct CcSpec {
     pub exe_suffix: &'static str,
     rust_debug: bool,
     test_runtime: Option<PathBuf>,
-    cargo_codegen: Option<(crate::protocol::OptLevel, crate::protocol::library_contract::Strip)>,
+    cargo_codegen: Option<CargoCodegen>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CargoCodegen {
+    pub level: crate::protocol::OptLevel,
+    pub strip: crate::protocol::library_contract::Strip,
+    pub thin_lto: bool,
 }
 
 impl CcSpec {
     fn with_cargo_optimization(&self, flags: String) -> String {
-        let Some((level, _)) = self.cargo_codegen else { return flags; };
-        flags.replacen("-O2", &format!("-O{}", level.value()), 1)
+        let Some(mode) = self.cargo_codegen else { return flags; };
+        let mut flags = flags.replacen("-O2", &format!("-O{}", mode.level.value()), 1);
+        // These strings feed both compilation and the object and memo
+        // keys. A stale native object must never satisfy a bitcode lookup.
+        if mode.thin_lto { flags.push_str(" -flto=thin"); }
+        flags
     }
 }
 
@@ -199,7 +210,7 @@ pub fn spec_for(triple: &str) -> Result<CcSpec, String> {
 
 pub(crate) fn spec_for_native_cargo(
     triple: &str, rust_debug: bool, test: bool,
-    cargo_codegen: Option<(crate::protocol::OptLevel, crate::protocol::library_contract::Strip)>,
+    cargo_codegen: Option<CargoCodegen>,
 ) -> Result<CcSpec, String> {
     if triple != "x86_64-unknown-linux-gnu" || !on_path("clang") || !on_path("clang++") {
         return Err("native Cargo emission requires clang and clang++ for x86_64 Linux GNU".into());
@@ -388,8 +399,14 @@ fn ldflags(spec: &CcSpec, debug: bool) -> Vec<String> {
     if spec.statik {
         v.push("-static".into());
     }
-    if let Some((_, strip)) = spec.cargo_codegen {
-        if strip == crate::protocol::library_contract::Strip::DebugInfo {
+    if let Some(mode) = spec.cargo_codegen {
+        use crate::protocol::library_contract::Strip;
+        if mode.thin_lto {
+            v.extend(["-flto=thin".into(), "-fuse-ld=lld".into(), format!("-O{}", mode.level.value())]);
+        }
+        if mode.strip == Strip::Symbols {
+            v.push("-Wl,--strip-all".into());
+        } else if mode.strip == Strip::DebugInfo {
             v.push("-Wl,--strip-debug".into());
         } else if debug || spec.rust_debug {
             v.push("-g".into());
@@ -644,8 +661,8 @@ pub fn llflags(debug: bool) -> String {
 }
 
 fn unit_llflags(spec: &CcSpec, debug: bool) -> String {
-    if let Some((level, _)) = spec.cargo_codegen {
-        format!("-O{} -w -fexceptions", level.value())
+    if spec.cargo_codegen.is_some() {
+        spec.with_cargo_optimization("-O2 -w -fexceptions".into())
     } else if spec.rust_debug { "-O0 -w -fexceptions".into() } else { llflags(debug) }
 }
 
@@ -1479,6 +1496,32 @@ impl Drop for PendingLink {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    #[test]
+    fn thin_lto_separates_cached_objects_and_marks_every_unit() {
+        use crate::protocol::{OptLevel, library_contract::Strip};
+        let mode = super::CargoCodegen { level: OptLevel::Aggressive, strip: Strip::Symbols, thin_lto: true };
+        let Ok(mut spec) = super::spec_for_native_cargo(crate::protocol::host_triple(), false, false, Some(mode)) else { return };
+        let key = |spec| super::unit_key("int answer(void) { return 42; }", None, spec, false, None, false);
+        let bitcode = key(&spec);
+        for flags in [
+            spec.with_cargo_optimization(super::cflags(false)),
+            spec.with_cargo_optimization(super::cxxflags(false)),
+            super::unit_llflags(&spec, false),
+        ] {
+            assert!(flags.split_whitespace().any(|s| s == "-O3"));
+            assert!(flags.split_whitespace().any(|s| s == "-flto=thin"));
+        }
+        let link = super::ldflags(&spec, false);
+        for flag in ["-flto=thin", "-fuse-ld=lld", "-Wl,--strip-all"] {
+            assert!(link.iter().any(|s| s == flag));
+        }
+        spec.cargo_codegen = Some(super::CargoCodegen { strip: Strip::None, ..mode });
+        assert_eq!(bitcode, key(&spec));
+        spec.cargo_codegen = Some(super::CargoCodegen { thin_lto: false, ..mode });
+        assert_ne!(bitcode, key(&spec));
+    }
+
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
     #[test]
     fn pending_clang_link_preserves_arguments_and_reaps_on_failure() {
