@@ -671,10 +671,18 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     let mut records = Vec::new();
     let mut type_names = BTreeSet::new();
     let mut ordinals = BTreeSet::new();
+    let mut inventory = Vec::with_capacity(child_count);
+    let mut slots = BTreeMap::new();
     for _ in 0..child_count {
         let index = children.leb()?;
         (index != 0 && indices.insert(index)).then_some(())?;
-        match krate.value::<1>("def_kind", index)? {
+        let kind = krate.value::<1>("def_kind", index)?;
+        if kind == [2] { slots.insert(index, slots.len() as u32); }
+        inventory.push((index, kind));
+    }
+    let mut fields = FieldReader { krate: &krate, slots, remaining: crate::MAX_FIELD_NODES };
+    for (index, kind) in inventory {
+        match kind {
             [12] => {
                 if let Some(function) = read_scalar_function(&krate, index)? {
                     names.insert(function.name).then_some(())?;
@@ -682,7 +690,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                 }
             }
             [2] => {
-                let record = read_record(&krate, index, &mut indices, &mut ordinals, sdk)?;
+                let record = read_record(&krate, index, &mut indices, &mut ordinals, sdk, &mut fields)?;
                 type_names.insert(record.name).then_some(())?;
                 records.push(record);
             }
@@ -692,13 +700,16 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     // Private code alone cannot be inferred to have an empty link inventory.
     (records.is_empty() || !functions.is_empty() || records.len() == child_count).then_some(())?;
     if ordinals.iter().copied().ne(0..ordinals.len() as u32) { return None; }
+    crate::valid_fields(&records.iter().map(|record| (
+        record.parameters.len(), record.fields.iter().map(|(_, ty)| ty).collect(),
+    )).collect::<Vec<_>>()).then_some(())?;
     krate.identity.records = records;
     krate.identity.functions = functions;
     Some(krate.identity)
 }
 
 /// Validate the declaration, parameter map, size bounds and representation
-/// as a single inventory. Only direct, covariant type fields are admitted.
+/// as a single inventory. The completed graph must justify covariance.
 fn record_parameters<'a>(
     krate: &IndexedCrate<'a>, index: usize, hash: u64, indices: &mut BTreeSet<usize>, sdk: &Sdk,
 ) -> Option<Vec<&'a str>> {
@@ -743,11 +754,79 @@ fn record_parameters<'a>(
     Some(params)
 }
 
+// A field may name a later record. Validate its inline ADT against
+// that definition's tables, then decode arguments in the *outer* scope.
+// Count expanded nodes so abbreviations cannot cause unbounded expansion.
+struct FieldReader<'k, 'a> {
+    krate: &'k IndexedCrate<'a>,
+    slots: BTreeMap<usize, u32>,
+    remaining: usize,
+}
+
+impl<'a> FieldReader<'_, 'a> {
+    fn read(&mut self, value: &mut Read<'a>, parameters: &[&str], depth: usize) -> Option<crate::FieldType> {
+        use crate::FieldType;
+        if depth > crate::MAX_FIELD_DEPTH { return None; }
+        self.remaining = self.remaining.checked_sub(1)?;
+        let start = value.at;
+        value.decode_abbreviated(|ty| {
+            let direct = ty.at;
+            let result = match *ty.bytes.get(ty.at)? {
+                24 => {
+                    ty.byte()?;
+                    let slot = ty.leb()?;
+                    (ty.symbol()? == *parameters.get(slot)?).then_some(())?;
+                    FieldType::Parameter(slot as u32)
+                }
+                5 => {
+                    ty.byte()?;
+                    let target = ty.local_def()?;
+                    let &slot = self.slots.get(&target)?;
+                    let krate = self.krate;
+                    let (pos, count) = krate.array("associated_item_or_field_def_ids", target)?;
+                    (count <= 65_535 && ty.leb()? == 1 && ty.local_def()? == target && ty.byte()? == 0
+                        && ty.symbol()? == krate.type_name(target, 0)?
+                        && ty.take(2)? == [1, 0] && ty.leb()? == count).then_some(())?;
+                    let mut ids = Read::new(krate.data, pos);
+                    for _ in 0..count {
+                        let field = ids.leb()?;
+                        let mut key = krate.record("def_keys", field)?;
+                        (key.byte()? == 1 && key.leb()? == target && key.byte()? == 6
+                            && ty.local_def()? == field && ty.symbol()? == key.symbol()?
+                            && ty.take(4)? == [0, 0, 1, 0]).then_some(())?;
+                    }
+                    (ty.take(4)? == [0, 0, 4, 0]
+                        && ty.take(13)? == krate.record("repr_options", target)?.take(13)?).then_some(())?;
+                    let arity = ty.leb()?;
+                    (arity <= 16).then_some(())?;
+                    let mut args = Vec::with_capacity(arity);
+                    for _ in 0..arity {
+                        (ty.byte()? == 1).then_some(())?;
+                        args.push(self.read(ty, parameters, depth + 1)?);
+                    }
+                    FieldType::Record(slot, args)
+                }
+                22 => {
+                    ty.byte()?;
+                    let count = ty.leb()?;
+                    (count <= self.remaining).then_some(())?;
+                    let mut items = Vec::new();
+                    for _ in 0..count { items.push(self.read(ty, parameters, depth + 1)?); }
+                    FieldType::Tuple(items)
+                }
+                _ => FieldType::Scalar(ty.scalar_type()?),
+            };
+            (direct == start || ty.at <= start).then_some(result)
+        })
+    }
+}
+
 /// Require both the inline AdtDef and the field queries to describe the
 /// same safe, public, default-repr record. A different Rust type with a
 /// similar size or a different owner must never satisfy a field lookup.
 fn read_record<'a>(
     krate: &IndexedCrate<'a>, index: usize, indices: &mut BTreeSet<usize>, ordinals: &mut BTreeSet<u32>, sdk: &Sdk,
+    reader: &mut FieldReader<'_, 'a>,
 ) -> Option<RecordDefinition<'a>> {
     let name = krate.type_name(index, 0)?;
     let root = krate.identity.stable_id;
@@ -792,20 +871,12 @@ fn read_record<'a>(
                 && ty.local_def()? == field && ty.symbol()? == field_name
                 && ty.take(4)? == [0, 0, 1, 0]).then_some(())?;
             let mut value = krate.record("type_of", field)?;
-            let kind = value.decode_abbreviated(|ty| {
-                if *ty.bytes.get(ty.at)? == 24 {
-                    ty.byte()?;
-                    let slot = ty.leb()?;
-                    (ty.symbol()? == *parameters.get(slot)?).then_some(crate::FieldType::Parameter(slot as u32))
-                } else {
-                    ty.scalar_type().map(crate::FieldType::Scalar)
-                }
-            })?;
+            let kind = reader.read(&mut value, &parameters, 0)?;
             fields.push((field_name, kind));
         }
         (ty.take(4)? == [0, 0, 4, 0] && ty.take(13)? == repr && ty.leb()? == parameters.len()).then_some(())?;
         for (slot, &name) in parameters.iter().enumerate() {
-            (ty.byte()? == 1 && fields.iter().any(|&(_, kind)| kind == crate::FieldType::Parameter(slot as u32))).then_some(())?;
+            (ty.byte()? == 1).then_some(())?;
             ty.parameter(slot, name)?;
         }
         Some(())

@@ -78,10 +78,64 @@ pub struct RecordField {
     pub ty: FieldType,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FieldType {
     Scalar(ScalarType),
+    Tuple(Vec<FieldType>),
     Parameter(u32),
+    /// Index in the same crate's ordered record inventory and its type arguments.
+    Record(u32, Vec<FieldType>),
+}
+
+const MAX_FIELD_NODES: usize = 65_535;
+const MAX_FIELD_DEPTH: usize = 64;
+
+/// Every admitted field is stored by value. Prove that the record graph
+/// is finite before using its parameter variance or interning its types.
+/// Apply the same checks to the encoder input and the decoded inventory.
+fn valid_fields(records: &[(usize, Vec<&FieldType>)]) -> bool {
+    let mut budget = MAX_FIELD_NODES;
+    let mut parents = vec![Vec::new(); records.len()];
+    let mut remaining = vec![0usize; records.len()];
+    let mut pending = Vec::new();
+    for (id, (arity, fields)) in records.iter().enumerate() {
+        if *arity > 16 { return false; }
+        let mut used = 0u32;
+        let mut stack: Vec<_> = fields.iter().map(|&field| (field, 0)).collect();
+        while let Some((field, depth)) = stack.pop() {
+            if depth > MAX_FIELD_DEPTH || budget == 0 { return false; }
+            budget -= 1;
+            match field {
+                FieldType::Scalar(_) => {}
+                FieldType::Parameter(slot) => {
+                    if *slot as usize >= *arity { return false; }
+                    used |= 1 << slot;
+                }
+                FieldType::Tuple(items) => {
+                    if items.len() > budget { return false; }
+                    stack.extend(items.iter().map(|t| (t, depth + 1)));
+                }
+                FieldType::Record(owner, args) => {
+                    let child = *owner as usize;
+                    if records.get(child).is_none_or(|(n, _)| *n != args.len()) { return false; }
+                    parents[child].push(id);
+                    remaining[id] += 1;
+                    stack.extend(args.iter().map(|t| (t, depth + 1)));
+                }
+            }
+        }
+        if used != (1 << arity) - 1 { return false; }
+        if remaining[id] == 0 { pending.push(id); }
+    }
+    let mut visited = 0;
+    while let Some(child) = pending.pop() {
+        visited += 1;
+        for &id in &parents[child] {
+            remaining[id] -= 1;
+            if remaining[id] == 0 { pending.push(id); }
+        }
+    }
+    visited == records.len()
 }
 
 /// Declarations from one native-checked projection provider.
@@ -409,6 +463,11 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             return Err(failure("unrepresented projection declaration inventory"));
         }
     }
+    if !valid_fields(&input.records.iter().map(|record| (
+        record.parameters.len(), record.fields.iter().map(|field| &field.ty).collect(),
+    )).collect::<Vec<_>>()) {
+        return Err(failure("unresolved, recursive or ill-formed record field types"));
+    }
     let mut record_names = BTreeSet::new();
     let mut end = 0;
     let mut count = input.functions.len();
@@ -425,18 +484,14 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         if !record.parameters.is_empty() && (sdk.core_ordinal().is_none() || sdk.core_size_traits.is_none() || record.parameters.len() > 16) {
             return Err(failure("unrepresented generic record context"));
         }
-        for (slot, param) in record.parameters.iter().enumerate() {
+        for param in &record.parameters {
             if !named(param) || !param_names.insert(&param.name) || param.span.lo < previous || param.span.hi > item.span.hi
-                || !record.fields.iter().any(|field| field.ty == FieldType::Parameter(slot as u32))
             {
                 return Err(failure("unused or invalid record type parameter"));
             }
             previous = param.span.hi;
         }
         for field in &record.fields {
-            if matches!(field.ty, FieldType::Parameter(slot) if slot as usize >= record.parameters.len()) {
-                return Err(failure("field parameter outside record scope"));
-            }
             let field = &field.definition;
             if !named(field) || !field_names.insert(&field.name)
                 || field.span.lo < previous || field.span.hi > item.span.hi
@@ -583,4 +638,35 @@ fn validate_emission(input: &Input<'_>, definitions: &BTreeMap<NativeId, &Functi
         }
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod field_graph_tests {
+    use super::{FieldType::*, ScalarType, MAX_FIELD_NODES, valid_fields};
+
+    #[test]
+    fn forward_uses_and_substitution_are_checked_per_owner() {
+        let field = Record(2, vec![Record(1, vec![Parameter(0)]), Parameter(0)]);
+        let t = Parameter(0);
+        let u = Parameter(1);
+        assert!(valid_fields(&[(1, vec![&field]), (1, vec![&t]), (2, vec![&t, &u])]));
+        assert!(!valid_fields(&[(1, vec![&field]), (1, vec![&t])]));
+        assert!(!valid_fields(&[(1, vec![&field]), (1, vec![&t]), (1, vec![&t])]));
+        assert!(!valid_fields(&[(1, vec![&field]), (1, vec![&u]), (2, vec![&t, &u])]));
+        assert!(!valid_fields(&[(1, vec![&field]), (1, vec![&t]), (2, vec![&t, &t])]));
+    }
+
+    #[test]
+    fn by_value_cycles_include_type_arguments() {
+        let a = Record(0, vec![]);
+        let b = Record(1, vec![]);
+        let wrapped = Record(2, vec![a.clone()]);
+        assert!(!valid_fields(&[(0, vec![&a])]));
+        assert!(!valid_fields(&[(0, vec![&b]), (0, vec![&a])]));
+        assert!(!valid_fields(&[(0, vec![&b]), (0, vec![&wrapped]), (1, vec![&Parameter(0)])]));
+        assert!(!valid_fields(&[(0, vec![&Tuple(vec![a])])]));
+        let leaf = Scalar(ScalarType::Bool);
+        assert!(!valid_fields(&[(0, vec![&leaf; MAX_FIELD_NODES]), (0, vec![&leaf])]));
+    }
 }

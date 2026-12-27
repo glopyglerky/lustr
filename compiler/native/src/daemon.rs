@@ -342,8 +342,11 @@ fn sweep_stale_temp_dirs() {
     let uid = unsafe { getuid() };
     let Ok(rd) = std::fs::read_dir(&tmp) else { return };
     for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let Some(pid) = stale_temp_pid(&name) else { continue };
+        // All owned names are ASCII. Most entries in a shared temp directory
+        // are unrelated, so avoid copying and decoding every name at startup.
+        let name = e.file_name();
+        if !name.as_bytes().starts_with(b"lust-") { continue }
+        let Some(pid) = name.to_str().and_then(stale_temp_pid) else { continue };
         if pid == me || pid_alive(pid) {
             continue;
         }
@@ -1067,7 +1070,8 @@ fn entry_for<'m>(
     env: Option<&[(String, String)]>,
     made: &mut usize,
 ) -> &'m mut Entry {
-    if !sessions.contains_key(key) {
+    let fresh = !sessions.contains_key(key);
+    if fresh {
         let dir = base.join(made.to_string());
         *made += 1;
         eprintln!("lust daemon: new session for crate {} in {}", key.describe(), dir.display());
@@ -1075,6 +1079,17 @@ fn entry_for<'m>(
         evict_lru(sessions, key, max_sessions());
     }
     let entry = sessions.get_mut(key).expect("the entry was just made");
+    // A new product session has no resolved inputs yet. Entry::new already
+    // read its graph key. Check again on every reuse, before any body work.
+    // Keep the donor's separate build-script refresh on first use.
+    if !fresh || !cfg!(feature = "exclusive-native") {
+        let rk = refresh_key(key, env);
+        if entry.refresh_key != rk {
+            eprintln!("lust daemon: graph or build script changed for crate {}; starting a fresh session", key.describe());
+            replace_session(entry, key);
+            entry.refresh_key = rk;
+        }
+    }
     entry.last_used = std::time::Instant::now();
     entry
 }
@@ -1288,15 +1303,6 @@ pub fn serve(sock: &Path) -> ! {
                 jobs.drain(&mut sessions);
                 jobs.cancel_stale();
                 let entry = entry_for(&mut sessions, &base, &req.session, req.client.env.as_deref(), &mut made);
-                // Graph and build-script routing (sections 1.1, 1.8): if
-                // a covered file changed since this session was made,
-                // replace it before serving, never after.
-                let rk = refresh_key(&req.session, req.client.env.as_deref());
-                if entry.refresh_key != rk {
-                    eprintln!("lust daemon: graph or build script changed for crate {}; starting a fresh session", req.session.describe());
-                    replace_session(entry, &req.session);
-                    entry.refresh_key = rk;
-                }
                 compile_guarded(entry, &req, &mut jobs)
             }
             Err(_) => Response { stderr: "error: bad request\n".into(), code: 2, ..Default::default() },

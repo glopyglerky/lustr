@@ -41,19 +41,13 @@ pub struct RecordDefinition {
     pub methods: Vec<ScalarFunction>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum FieldType {
     Scalar(ScalarType),
+    Tuple(Vec<FieldType>),
     Parameter(u32),
-}
-
-impl FieldType {
-    pub fn kind(self) -> ty::TyKind {
-        match self {
-            Self::Scalar(scalar) => scalar.kind(),
-            Self::Parameter(slot) => ty::TyKind::Param(ty::ParamId(slot)),
-        }
-    }
+    /// Position in this provider's record inventory, never a local AdtId.
+    Record(u32, Vec<FieldType>),
 }
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a

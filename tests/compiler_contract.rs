@@ -6189,6 +6189,45 @@ fn main() {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+impl Fixture {
+    fn compare_library_readers(&self, label: &str, provider: &str, alias: &str,
+                               main: &Path, binary: &Path, expected: &[u8]) {
+        let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+        let native = || {
+            let mut command = self.native_cargo();
+            command.env("LUST_DAEMON_IDLE", "120");
+            command
+        };
+        for op in ["check", "build"] {
+            let output = self.succeeds(&format!("{label}-{op}"), native().args([op, "--offline", "--message-format=json"]));
+            let ext = if op == "check" { ".rmeta" } else { ".rlib" };
+            let artifact = output.stdout.split(|&byte| byte == b'\n').find_map(|line| {
+                let item: serde_json::Value = serde_json::from_slice(line).ok()?;
+                if item["reason"] != "compiler-artifact" || item["target"]["name"] != provider { return None; }
+                item["filenames"].as_array()?.iter().filter_map(|p| p.as_str()).find(|p| p.ends_with(ext)).map(PathBuf::from)
+            }).expect("provider output");
+            let exe = self.root.join("sdk-reader");
+            let mut link = Command::new(&sdk);
+            link.current_dir(&self.root).env_remove("LD_LIBRARY_PATH").arg("--edition=2024")
+                .arg("--extern").arg(format!("{alias}={}", artifact.display())).arg(main);
+            if op == "check" {
+                link.arg("--emit=metadata").arg("-o").arg(exe.with_extension("rmeta"));
+            } else {
+                if artifact.with_extension("rmeta").exists() {
+                    link.arg("--extern").arg(format!("{alias}={}", artifact.with_extension("rmeta").display()));
+                }
+                link.arg("-o").arg(&exe);
+            }
+            self.succeeds(&format!("{label}-sdk-{op}"), &mut link);
+            if op == "build" {
+                assert_eq!(self.succeeds(&format!("{label}-run"), &mut Command::new(binary)).stdout, expected);
+                assert_eq!(self.succeeds(&format!("{label}-sdk-run"), &mut Command::new(&exe)).stdout, expected);
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
 fn cargo_native_multiple_inherent_impls_keep_method_identity_after_reordering() {
@@ -6208,7 +6247,6 @@ fn main() {
 }
 "#;
     let main = f.source("src/main.rs", consumer);
-    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
     let native = || {
         let mut command = f.native_cargo();
         command.env("LUST_DAEMON_IDLE", "120");
@@ -6217,32 +6255,7 @@ fn main() {
     let binary = f.root.join("target/debug/reader");
     let compare = |label: &str, provider: &str, expected: &[u8]| {
         f.source("values/src/lib.rs", provider);
-        for op in ["check", "build"] {
-            let output = f.succeeds(&format!("{label}-{op}"), native().args([op, "--offline", "--message-format=json"]));
-            let ext = if op == "check" { ".rmeta" } else { ".rlib" };
-            let artifact = output.stdout.split(|&byte| byte == b'\n').find_map(|line| {
-                let item: serde_json::Value = serde_json::from_slice(line).ok()?;
-                if item["reason"] != "compiler-artifact" || item["target"]["name"] != "values" { return None; }
-                item["filenames"].as_array()?.iter().filter_map(|p| p.as_str()).find(|p| p.ends_with(ext)).map(PathBuf::from)
-            }).expect("provider output");
-            let exe = f.root.join("sdk-reader");
-            let mut link = Command::new(&sdk);
-            link.current_dir(&f.root).env_remove("LD_LIBRARY_PATH").arg("--edition=2024")
-                .arg("--extern").arg(format!("model={}", artifact.display())).arg(&main);
-            if op == "check" {
-                link.arg("--emit=metadata").arg("-o").arg(exe.with_extension("rmeta"));
-            } else {
-                if artifact.with_extension("rmeta").exists() {
-                    link.arg("--extern").arg(format!("model={}", artifact.with_extension("rmeta").display()));
-                }
-                link.arg("-o").arg(&exe);
-            }
-            f.succeeds(&format!("{label}-sdk-{op}"), &mut link);
-            if op == "build" {
-                assert_eq!(f.succeeds(&format!("{label}-run"), &mut Command::new(&binary)).stdout, expected);
-                assert_eq!(f.succeeds(&format!("{label}-sdk-run"), &mut Command::new(&exe)).stdout, expected);
-            }
-        }
+        f.compare_library_readers(label, "values", "model", &main, &binary, expected);
     };
     compare("initial", &format!("{types}{add}{sub}{low}"), b"42 36 true\n");
     compare("reordered", &format!("{types}{low}{add}{sub}"), b"42 36 true\n");
@@ -6259,4 +6272,381 @@ fn main() {
     }
     let changed = sub.replace("wrapping_sub", "wrapping_mul");
     compare("repair", &format!("{types}{changed}{add}{low}"), b"42 117 true\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_nested_records_preserve_applied_types_and_forward_references() {
+    let f = Fixture::new("nested-records");
+    f.source("Cargo.toml", r#"[package]
+name="app"
+version="0.1.0"
+edition="2024"
+[dependencies]
+bank={path="provider",package="provider"}
+"#);
+    f.source("provider/Cargo.toml", r#"[package]
+name="provider"
+version="0.1.0"
+edition="2024"
+"#);
+    let types = r#"#![no_std]
+pub struct Batch<T> { pub quota: Entry<Tag, Bucket<T>>, pub fee: Count }
+pub struct Count { pub n: u32 }
+pub struct Bucket<X> { pub quantity: (X, Tag, ()) }
+pub struct Tag { pub ok: bool }
+pub struct Entry<K, V> { pub key: K, pub value: V }
+pub struct Twin { pub n: u32 }
+"#;
+    let main = f.source("src/main.rs", r#"use bank::{Batch, Entry, Bucket, Count, Tag};
+fn main() {
+    let b: Batch<u32> = Batch {
+        quota: Entry { key: Tag { ok: true }, value: Bucket { quantity: (39, Tag { ok: true }, ()) } },
+        fee: Count { n: 3 },
+    };
+    if b.quota.key.ok { println!("{}", b.quota.value.quantity.0 + b.fee.n); }
+}
+"#);
+    let binary = f.root.join("target/debug/app");
+    let publish = |label: &str, provider: &str| {
+        f.source("provider/src/lib.rs", provider);
+        f.compare_library_readers(label, "provider", "bank", &main, &binary, b"42\n");
+    };
+    publish("initial", types);
+    let previous = std::fs::read(&binary).unwrap();
+    for (label, code) in [
+        ("same-shape", types.replace("fee: Count", "fee: Twin")),
+        ("wrong-argument", types.replace("Entry<Tag, Bucket<T>>", "Entry<Count, Bucket<T>>")),
+        ("tuple-order", types.replace("(X, Tag, ())", "(Tag, X, ())")),
+        ("cycle", types.replace("fee: Count", "fee: Batch<T>")),
+        ("absent-argument", types.replace("Entry<Tag, Bucket<T>>", "Entry<Bucket<T>>")),
+    ] {
+        f.source("provider/src/lib.rs", &code);
+        let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+        let rejected = f.invoke(&format!("{label}-oracle"), Command::new(f.package.join("bin/cargo"))
+            .current_dir(&f.root).env("RUSTC", sdk).env_remove("LD_LIBRARY_PATH")
+            .env("CARGO_TARGET_DIR", f.root.join("sdk-target"))
+            .args(["check", "--offline"]));
+        let diagnostic = match label {
+            "cycle" => "E0072",
+            "absent-argument" => "E0107",
+            _ => "E0308",
+        };
+        assert_eq!(rejected.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains(diagnostic), "{label}: {rejected:?}");
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"),
+                f.native_cargo().env("LUST_DAEMON_IDLE", "120").args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{label}-{op}: {err}");
+            let expected = if label == "cycle" { "L0117" } else { "L0110" };
+            assert!(err.contains(expected), "{label}-{op}: {err}");
+            assert!(!err.contains("panicked at") && !err.contains("stack overflow"), "{err}");
+            assert_eq!(std::fs::read(&binary).unwrap(), previous);
+        }
+    }
+    let mut lines: Vec<_> = types.lines().collect();
+    lines[1..].reverse();
+    publish("reordered", &(lines.join("\n") + "\n"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_pure_increasing_loops_require_space_for_every_step() {
+    let f = Fixture::new("pure-increasing");
+    f.source("Cargo.toml", "[package]\nname=\"ascending\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    let record = f.root.join("proofs.jsonl");
+    let binary = f.root.join("target/debug/ascending");
+    let run = |label: &str, source: &str, valid: bool| {
+        f.source("src/main.rs", source);
+        let prior = std::fs::read(&binary).ok();
+        let proofs = std::fs::read(&record).ok();
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo()
+                .env("LUST_DAEMON_IDLE", "120")
+                .env("LUSTR_PROOF_PATH", &record)
+                .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+                .args([op, "--offline"]));
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(if valid { 0 } else { 101 }), "{label}-{op}: {errors}");
+            if !valid {
+                assert!(errors.contains("verification failed") && errors.contains("termination proof"),
+                        "{label}-{op}: {errors}");
+                assert_eq!(std::fs::read(&binary).ok(), prior);
+                assert_eq!(std::fs::read(&record).ok(), proofs);
+            }
+        }
+        if valid {
+            f.succeeds(&format!("{label}-run"), &mut Command::new(&binary));
+        }
+    };
+    let valid = r#"fn grow(mut i: u8, step: u8) -> u8 {
+    while i < 250 {
+        let _other = i.wrapping_add(step);
+        i += 6;
+    }
+    i
+}
+fn branch(mut j: u8, fast: bool) -> u8 {
+    while 249 >= j {
+        if j == 246 { j += 1; continue; }
+        if fast { j += 6; } else { j = j.wrapping_add(5); }
+    }
+    j
+}
+fn edges(mut n: u8, mut wide: u16) {
+    while n == 0 { n += 255; }
+    while n != 255 { n += 1; }
+    while wide < 65535 { wide = wide + 1; }
+    while wide > 0 { wide -= 1; }
+}
+fn main() {
+    let _below = grow(249, 6);
+    let _equal = grow(250, 6);
+    let _above = grow(255, 6);
+    let _fast = branch(249, true);
+    let _slow = branch(246, false);
+    edges(0, 65534);
+    edges(254, 65535);
+}
+"#;
+    run("valid", valid, true);
+    // The same-width edits change the proof even with unchanged call sites.
+    for (label, invalid) in [
+        ("strictness", valid.replace("i < 250", "i <= 250")),
+        ("width", valid.replace("i < 250", "i < 251")),
+        ("overshoot", valid.replace("i += 6", "i += 7")),
+        ("stall", valid.replace("i += 6", "i += 0")),
+        ("dynamic", valid.replace("i += 6", "i += step")),
+        ("reverse", valid.replace("249 >= j", "249 <= j")),
+        ("wrapping", valid.replace("j.wrapping_add(5)", "j.wrapping_add(7)")),
+        ("wrong-direction", valid.replace("j.wrapping_add(5)", "j.wrapping_sub(5)")),
+        ("mixed", valid.replace("j += 6", "j -= 6")),
+        ("skip", valid.replace("j += 1; continue;", "continue;")),
+        ("twice", valid.replace("j += 6", "j += 6; j += 1")),
+        ("stale", valid.replace("i < 250", "{ let go = i < 250; i = 255; go }")),
+        ("reset", valid.replace("i += 6", "i += 6; i = 0")),
+        ("unrelated", valid.replace("i += 6", "let _extra = i + 7; i += 6")),
+        ("outside", valid.replace("    i\n}", "    i + 1\n}")),
+        ("not-maximum", valid.replace("n != 255", "n != 254")),
+        ("wide", valid.replace("wide + 1", "wide + 2")),
+        ("oscillation", String::from("fn bounce(mut i: u8) { loop { if i < 8 { i = i.wrapping_add(1); } else { i = i.wrapping_sub(1); } } } fn main() { bounce(7); }")),
+    ] {
+        assert_ne!(invalid, valid, "{label}");
+        run(label, &invalid, false);
+    }
+    run("repair", &valid.replace("i < 250", "i < 249").replace("i += 6", "i += 7"), true);
+    let rows = std::fs::read_to_string(record).unwrap().lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["root_source_sha256"], rows[1]["root_source_sha256"]);
+    assert_eq!(rows[2]["root_source_sha256"], rows[3]["root_source_sha256"]);
+    assert_ne!(rows[0]["root_source_sha256"], rows[2]["root_source_sha256"]);
+    let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
+    assert!(!trace.is_empty() && !trace.contains("rust-complement") && !trace.contains("pinned-rust"));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT on a Unix socket host"]
+fn native_startup_preserves_cleanup_and_retained_graph_checks() {
+    use std::ffi::OsStr;
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+
+    for cargo in [false, true] {
+        let f = Fixture::new(if cargo { "startup-cargo" } else { "startup-direct" });
+        f.source("Cargo.toml", "[package]\nname=\"startup\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+        let tmp = f.root.join("tmp");
+        let dead = f.source("tmp/lust-daemon-4000000001/unit.o", "stale");
+        let live = f.source(&format!("tmp/lust-daemon-{}/unit.o", std::process::id()), "live");
+        let other = tmp.join(OsStr::from_bytes(b"lust-4000000002\xff"));
+        std::fs::write(&other, b"unrelated").unwrap();
+        let link = tmp.join("lust-4000000003");
+        symlink(&live, &link).unwrap();
+
+        let check = |label: &str, value: &str| {
+            f.source("src/main.rs", &format!("fn main() {{ let x: i32 = {value}; println!(\"{{}}\", x); }}\n"));
+            let mut c = if cargo { f.native_cargo() } else { f.command("lustr") };
+            c.env("TMPDIR", &tmp).env("LUST_DAEMON_IDLE", "10").env("LUSTR_DENY_RUST_DRIVER", "1").arg("check");
+            c.arg(if cargo { "--offline" } else { "src/main.rs" });
+            let result = f.invoke(label, &mut c);
+            assert_eq!(f.entry(), "daemon");
+            if value == "true" {
+                assert_eq!(result.status.code(), Some(if cargo { 101 } else { 1 }));
+                assert!(String::from_utf8_lossy(&result.stderr).contains("bool"));
+                assert_eq!(f.engine(), "lust-failed");
+            } else {
+                assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+                assert_eq!(f.engine(), "lust");
+            }
+        };
+        check("first", "1");
+        assert!(!dead.parent().unwrap().exists());
+        assert!(live.is_file() && link.is_symlink() && other.is_file());
+        let pid = std::fs::read(f.root.join("daemon.sock.lock")).unwrap();
+        check("edit", "22");
+        f.source(".lust.toml", "# new graph input\n");
+        check("added", "333");
+        check("invalid", "true");
+        std::fs::remove_file(f.root.join(".lust.toml")).unwrap();
+        check("repaired", "44444");
+        assert_eq!(std::fs::read(f.root.join("daemon.sock.lock")).unwrap(), pid);
+        let log = std::fs::read_to_string(f.root.join("native-cache/daemon.log")).unwrap();
+        assert_eq!(log.matches("new session for crate").count(), 1, "{log}");
+        assert_eq!(log.matches("graph or build script changed").count(), if cargo { 2 } else { 0 }, "{log}");
+        assert_eq!(std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap().lines().count(), 5);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_async_resumes_only_the_selected_child() {
+    let f = Fixture::new("async-choice");
+    f.source("Cargo.toml", "[package]\nname=\"choice\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    let binary = f.root.join("target/debug/choice");
+    let source = r#"use std::{future::{poll_fn, Future}, task::{Context, Poll, Waker}};
+struct Guard { id: u32 }
+impl Drop for Guard { fn drop(&mut self) { println!("drop {}", self.id); } }
+fn select(flag: bool) -> bool {
+    println!("select {flag}");
+    flag
+}
+fn step(n: u32, guard: Guard) -> impl Future<Output = u32> {
+    println!("make {n}");
+    let mut waiting = true;
+    poll_fn(move |cx| {
+        let _ = &guard;
+        if waiting {
+            waiting = false;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            println!("resume {n}");
+            Poll::Ready(n + 1)
+        }
+    })
+}
+async fn choose(flag: bool, n: u32) -> u32 {
+    let _parent = Guard { id: 1 };
+    let child = Guard { id: 2 };
+    let value: u32 = if select(flag) { step(n, child).await } else { step(n + 10, child).await };
+    println!("join {value}");
+    let last = Guard { id: 3 };
+    step(value, last).await
+}
+fn main() {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut f = Box::pin(choose(true, 40));
+    println!("created");
+    assert!(f.as_mut().poll(&mut cx).is_pending());
+    assert!(f.as_mut().poll(&mut cx).is_pending());
+    let Poll::Ready(a) = f.as_mut().poll(&mut cx) else { panic!() };
+    println!("{a}");
+    let mut g = Box::pin(choose(false, 20));
+    assert!(g.as_mut().poll(&mut cx).is_pending());
+    assert!(g.as_mut().poll(&mut cx).is_pending());
+    let Poll::Ready(b) = g.as_mut().poll(&mut cx) else { panic!() };
+    println!("{b}");
+    let mut p = Box::pin(choose(false, 6));
+    assert!(p.as_mut().poll(&mut cx).is_pending());
+    println!("cancel");
+    drop(p);
+    println!("end");
+}
+"#;
+    let expected = concat!(
+        "created\nselect true\nmake 40\nresume 40\ndrop 2\njoin 41\nmake 41\nresume 41\ndrop 3\ndrop 1\n42\n",
+        "select false\nmake 30\nresume 30\ndrop 2\njoin 31\nmake 31\nresume 31\ndrop 3\ndrop 1\n32\n",
+        "select false\nmake 16\ncancel\ndrop 2\ndrop 1\nend\n",
+    );
+    let run = |label: &str, text: &str, result: Result<&str, &str>| {
+        f.source("src/main.rs", text);
+        let prior = std::fs::read(&binary).ok();
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo()
+                .env("LUST_DAEMON_IDLE", "120")
+                .args([op, "--offline"]));
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(if result.is_ok() { 0 } else { 101 }), "{label}-{op}: {errors}");
+            if let Err(diagnostic) = result {
+                assert!(errors.contains(diagnostic) && !errors.contains("panicked at"), "{label}-{op}: {errors}");
+                assert_eq!(prior, std::fs::read(&binary).ok());
+            }
+        }
+        if let Ok(output) = result {
+            let exec = f.succeeds(&format!("{label}-run"), &mut Command::new(&binary));
+            assert_eq!(exec.stdout, output.as_bytes());
+        }
+    };
+    run("both-arms", source, Ok(expected));
+    let outside = source.replace(
+        "if select(flag) { step(n, child).await } else { step(n + 10, child).await }",
+        "(if select(flag) { step(n, child) } else { step(n + 10, child) }).await",
+    );
+    run("outside", &outside, Ok(expected));
+    run("moved", &source.replace("let last =", "drop(child); let last ="), Err("L0301"));
+    run("wrong-output", &source.replace("let value: u32", "let value: bool"), Err("L0110"));
+    let edited = source.replace("n + 10", "n + 11");
+    let changed = concat!(
+        "created\nselect true\nmake 40\nresume 40\ndrop 2\njoin 41\nmake 41\nresume 41\ndrop 3\ndrop 1\n42\n",
+        "select false\nmake 31\nresume 31\ndrop 2\njoin 32\nmake 32\nresume 32\ndrop 3\ndrop 1\n33\n",
+        "select false\nmake 17\ncancel\ndrop 2\ndrop 1\nend\n",
+    );
+    run("edited", &edited, Ok(changed));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_pure_debits_require_the_same_balance_and_charge_on_every_path() {
+    let f = Fixture::new("pure-debits");
+    f.source("Cargo.toml", "[package]\nname=\"ledger\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    let record = f.root.join("proofs.jsonl");
+    let binary = f.root.join("target/debug/ledger");
+    let run = |label: &str, operation: &str, valid: bool| {
+        let source = format!(r#"fn debit(balance: u32, charge: u32, other: u32) -> u32 {{
+    {operation}
+}}
+fn main() {{ let _remaining = debit(42, 1, 0); }}
+"#);
+        f.source("src/main.rs", &source);
+        let previous = std::fs::read(&binary).ok();
+        let proofs = std::fs::read(&record).ok();
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo()
+                .env("LUST_DAEMON_IDLE", "120")
+                .env("LUSTR_PROOF_PATH", &record)
+                .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+                .args([op, "--offline"]));
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(if valid { 0 } else { 101 }), "{label}-{op}: {errors}");
+            if !valid {
+                assert!(errors.contains("verification failed") && errors.contains("sufficient balance"), "{errors}");
+                assert_eq!(std::fs::read(&binary).ok(), previous);
+                assert_eq!(std::fs::read(&record).ok(), proofs);
+            }
+        }
+        if valid {
+            f.succeeds(&format!("{label}-run"), &mut Command::new(&binary));
+        }
+    };
+    run("prime", "if balance >= charge { balance - charge } else { balance }", true);
+    for (label, operation) in [
+        ("unconditional", "balance - charge"),
+        ("inverted", "if charge > balance { balance - charge } else { 0 }"),
+        ("different", "if balance >= other { balance - charge } else { 0 }"),
+        ("reversed", "if balance >= charge { charge - balance } else { 0 }"),
+        ("too-late", "let n = balance - charge; if balance >= charge { n } else { 0 }"),
+        ("bypass", "if other == 0 || charge <= balance { balance - charge } else { 0 }"),
+        ("one-bad-use", "if charge <= balance { balance - charge } else { balance - charge }"),
+        ("second-charge", "if balance >= charge { let n = balance - charge; n - charge } else { 0 }"),
+        ("changed", "let mut n = balance; if n >= charge { n = other; n - charge } else { 0 }"),
+    ] {
+        run(label, operation, false);
+    }
+    run("repair", "if charge > balance { return balance; } balance - charge", true);
+    run("equal", "if charge != balance { 0 } else { balance - charge }", true);
 }

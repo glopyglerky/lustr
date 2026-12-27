@@ -30,7 +30,7 @@
     "src/main.rs": "9c13e761053ce8a8e2351396459a12d48b7fa02dd34385bd38bfddfab3e68864",
     "src/retained.rs": "c91dadb872aa17df7a9e171427557c01144592def10c397abaa66912e107b527",
     "../lustr-native-core/src/library_history.rs": "b9b5599d739bd221cfcdb59280f456c2556859d0dc400b8b1afe57407678354f",
-    "../lustr-native-core/src/library_artifact.rs": "7e9d4a257851f3d2575de0d9f5d33492196e176089fd81bd74c859064c135664",
+    "../lustr-native-core/src/library_artifact.rs": "37a28c865cf01b8d74b577b35ad44e22bdb91132b921f75d8d425adf34d529b2",
     "../lustr-native-core/src/metadata_archive.rs": "84d4607e7ee2ee0b3806d9788c256581267a037c4644789e567ae2b21930aafd",
     "../lustr-native-core/src/unit_object.rs": "d43929971c980ec395913ce5f6cb13955e012e72ef2fcddcd14a24adaea1bd24",
     "../lustr-native-core/src/unit_publication.rs": "885be53499086b2d4993c332dd17db99951e7865b3adf35af81d3b8c4767b84b",

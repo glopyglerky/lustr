@@ -90,32 +90,37 @@ def countdown_proof(source):
     if source.count(start) != 1 or source.count(end) != 1:
         raise ValueError("missing countdown checker boundary")
     code = source.split(start)[1].split(end)[0]
-    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', code) or code.count("fn ") != 3:
+    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', code) or code.count("fn ") != 4:
         raise ValueError("unexpected countdown checker inventory")
     annotations = {
+        "-> Option<usize>\n// proof: insufficient_edge": """-> (result: Option<usize>)
+        ensures match result {
+            Some(short) => sufficient(op, reversed, short),
+            None => true,
+        },""",
         "-> Option<(usize, u128)>\n// proof: countdown_bound": """-> (result: Option<(usize, u128)>)
         ensures match result {
-            Some((edge, minimum)) => guarded(op, reversed, bound, edge, minimum),
+            Some((edge, minimum)) => guarded(op, reversed, bound, max, increasing, edge, minimum),
             None => true,
         },""",
         "-> bool\n// proof: descends": """-> (result: bool)
-        ensures result ==> exists|k:int| single_decrement(changes, counter, minimum, k),""",
+        ensures result ==> exists|k:int| single_decrement(changes, counter, minimum, increasing, k),""",
         "-> Option<bool>\n// proof: advance_segment": """-> (result: Option<bool>)
         ensures match result {
-            Some(after) => segment(changes, counter, minimum, decreased, after),
+            Some(after) => segment(changes, counter, minimum, increasing, decreased, after),
             None => true,
         },""",
         "// proof: segment_prefix": """invariant
             j <= changes.len(), unchanged(changes, 0, j as int),
         decreases changes.len() - j,""",
-        "// proof: witness": "assert(single_decrement(changes, counter, minimum, first as int));",
+        "// proof: witness": "assert(single_decrement(changes, counter, minimum, increasing, first as int));",
         "// proof: prefix": """invariant
             first <= changes.len(), unchanged(changes, 0, first as int),
         decreases changes.len() - first,""",
         "// proof: suffix": """invariant
             first < changes.len(), i <= changes.len(),
             unchanged(changes, 0, first as int),
-            changes[first as int] == Change::Sub(destination, step), 0 < step <= minimum,
+            changes[first as int] == Change::Step(destination, step, increasing), 0 < step <= minimum,
             if destination == counter {
                 first + 1 <= i && unchanged(changes, first + 1, i as int)
             } else {
@@ -266,10 +271,20 @@ def prove(root, output):
     limit = "if step == 0 || step > minimum"
     if proof.count(limit) != 1 or proof.count("lower_on_true != inclusive") != 1 or proof.count("less == reversed") != 1:
         raise ValueError("countdown bound controls missing")
+    if proof.count("if when_short { 0 } else { 1 }") != 1 or proof.count("BinOp::Gt | BinOp::Ge => reversed,") != 1:
+        raise ValueError("debit proof controls missing")
+    wrong_balance = proof.replace("if when_short { 0 } else { 1 }", "if when_short { 1 } else { 0 }")
+    wrong_charge = proof.replace("BinOp::Gt | BinOp::Ge => reversed,", "BinOp::Gt | BinOp::Ge => false,")
     zero_step = proof.replace(limit, "if step > minimum")
     overshoot = proof.replace(limit, "if step == 0")
     wrong_strictness = proof.replace("lower_on_true != inclusive", "lower_on_true == inclusive")
     wrong_edge = proof.replace("less == reversed", "less != reversed")
+    if (proof.count("if increasing { max - bound }") != 1
+            or proof.count("reversed != increasing") != 1 or proof.count("if add == increasing") != 1):
+        raise ValueError("increasing loop controls missing")
+    wrong_width = proof.replace("if increasing { max - bound }", "if increasing { u128::MAX - bound }")
+    wrong_reflection = proof.replace("reversed != increasing", "reversed")
+    wrong_direction = proof.replace("if add == increasing", "if add != increasing")
     if proof.count("src == destination") != 1:
         raise ValueError("countdown temporary control missing")
     wrong_temp = proof.replace("src == destination", "src != destination")
@@ -303,7 +318,9 @@ def prove(root, output):
     env.update(RUSTUP_TOOLCHAIN=TOOLCHAIN, VERUS_Z3_PATH=str(root / "z3"))
     with tempfile.TemporaryDirectory(prefix="publication-proof-") as tmp:
         for name, text, expected, phrase in [
-            ("order", proof, 0, "28 verified, 0 errors"),
+            ("order", proof, 0, "29 verified, 0 errors"),
+            ("wrong_balance", wrong_balance, 1, "postcondition not satisfied"),
+            ("wrong_charge", wrong_charge, 1, "postcondition not satisfied"),
             ("duplicate_drop", duplicate_drop, 1, "postcondition not satisfied"),
             ("invented_drop", invented_drop, 1, "postcondition not satisfied"),
             ("early_drop", early_drop, 1, "postcondition not satisfied"),
@@ -315,6 +332,9 @@ def prove(root, output):
             ("overshoot", overshoot, 1, "invariant not satisfied"),
             ("wrong_strictness", wrong_strictness, 1, "postcondition not satisfied"),
             ("wrong_edge", wrong_edge, 1, "postcondition not satisfied"),
+            ("wrong_width", wrong_width, 1, "postcondition not satisfied"),
+            ("wrong_reflection", wrong_reflection, 1, "postcondition not satisfied"),
+            ("wrong_direction", wrong_direction, 1, "invariant not satisfied"),
             ("extra_write", extra_write, 1, "invariant not satisfied"),
             ("wrong_temp", wrong_temp, 1, "invariant not satisfied"),
             ("wrong_order", wrong_order, 1, "postcondition not satisfied"),
@@ -334,7 +354,7 @@ def prove(root, output):
     record = dict(schema="lustr-publication-proof-v1", source_sha256=digest(source.encode()),
                   proof_sha256=digest(proof.encode()), checker_manifest_sha256=digest(pins.encode()),
                   toolchain=TOOLCHAIN, verified=["first", "advance", "validates", "path_bound", "separates", "no_zero_path",
-                                                  "target", "ordered_zero", "covers", "no_failure_path", "countdown_bound", "descends",
+                                                  "target", "ordered_zero", "covers", "no_failure_path", "countdown_bound", "insufficient_edge", "descends",
                                                   "keeps_value", "countdown_descent", "contracted_path_bound",
                                                   "advance_segment", "segment_progress",
                                                   "test_batch::push", "test_batch::finish", "frame::release_child", "frame::take_action"],
@@ -346,6 +366,8 @@ def prove(root, output):
                   zero_step_rejected=True, overshoot_rejected=True,
                   repeated_decrement_rejected=True, invented_decrement_rejected=True,
                   wrong_strictness_rejected=True, wrong_edge_rejected=True,
+                  wrong_width_rejected=True, wrong_reflection_rejected=True, wrong_direction_rejected=True,
+                  wrong_balance_rejected=True, wrong_charge_rejected=True,
                   purity_source_sha256=digest(purity.encode()),
                   one_sided_rejected=True, reversed_test_rejected=True, wrong_order_rejected=True,
                   nonzero_source_sha256=digest(nonzero.encode()), open_cut_rejected=True,

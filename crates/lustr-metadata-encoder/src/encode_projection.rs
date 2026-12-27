@@ -137,7 +137,7 @@ fn unit_type(cx: &mut Context, name: &str, seed: u64) {
 
 /// Rust stores the variant and its fields both inside TyKind::Adt and in
 /// per-definition queries. Use the same ordered field IDs for both views.
-fn record_type(cx: &mut Context, id: u32, record: &Record, fields: &[u32], seed: u64) {
+fn record_header(cx: &mut Context, id: u32, record: &Record, seed: u64) {
     cx.opaque.emit_u8(5); // TyKind::Adt
     cx.def(id);
     cx.opaque.emit_usize(1);
@@ -145,9 +145,9 @@ fn record_type(cx: &mut Context, id: u32, record: &Record, fields: &[u32], seed:
     cx.opaque.emit_u8(0); // Named fields give no value-namespace constructor.
     cx.symbol(&record.definition.name);
     cx.opaque.emit_raw_bytes(&[1, 0]); // VariantDiscr::Relative(0)
-    cx.opaque.emit_usize(fields.len());
-    for (&field_id, field) in fields.iter().zip(&record.fields) {
-        cx.def(field_id);
+    cx.opaque.emit_usize(record.fields.len());
+    for (slot, field) in record.fields.iter().enumerate() {
+        cx.def(id + 1 + (slot + record.parameters.len()) as u32);
         cx.symbol(&field.definition.name);
         // Visibility::Public, unrestricted mutation, Safe, no default.
         cx.opaque.emit_raw_bytes(&[0, 0, 1, 0]);
@@ -156,6 +156,10 @@ fn record_type(cx: &mut Context, id: u32, record: &Record, fields: &[u32], seed:
     cx.opaque.emit_raw_bytes(&[4, 0]); // AdtFlags::IS_STRUCT
     default_repr(cx, seed);
     cx.opaque.emit_usize(record.parameters.len());
+}
+
+fn record_type(cx: &mut Context, id: u32, record: &Record, seed: u64) {
+    record_header(cx, id, record, seed);
     for (slot, param) in record.parameters.iter().enumerate() {
         cx.opaque.emit_u8(1); // GenericArg::Type
         parameter_type(cx, slot as u32, &param.name);
@@ -174,7 +178,7 @@ pub(super) struct Inherent<'a> {
 impl Inherent<'_> {
     pub fn self_type(&self, cx: &mut Context, root: u64) {
         let hash = type_path_hash(root, &self.record.definition.name);
-        record_type(cx, self.owner, self.record, &[self.owner + 1], root.wrapping_mul(3).wrapping_add(hash));
+        record_type(cx, self.owner, self.record, root.wrapping_mul(3).wrapping_add(hash));
     }
 
     pub fn write(&self, cx: &mut Context, root: u64, paths: &mut HashTableOwned) -> Result<(), String> {
@@ -247,8 +251,8 @@ fn record_parameters(
             cx.span(param.name_span);
         }
     });
-    // Each parameter occurs directly as a field, hence covariant and
-    // present in the representation. At most one DenseBitSet word is needed.
+    // Parameters occur directly or through other covariant, by-value
+    // records. At most one DenseBitSet word is needed.
     cx.array_fact("variances_of", index, params, |cx, _| cx.opaque.emit_u8(0));
     cx.fact("params_in_repr", index, |cx| {
         cx.opaque.emit_usize(params.len());
@@ -258,10 +262,39 @@ fn record_parameters(
     Ok(())
 }
 
+fn field_type(
+    cx: &mut Context, field: &crate::FieldType, parameters: &[NamedDefinition], records: &[(u32, u64, &Record)],
+) {
+    match field {
+        crate::FieldType::Scalar(kind) => cx.opaque.emit_raw_bytes(kind.metadata_tags()),
+        crate::FieldType::Parameter(slot) => parameter_type(cx, *slot, &parameters[*slot as usize].name),
+        crate::FieldType::Tuple(items) => {
+            cx.opaque.emit_u8(22); // TyKind::Tuple, including the empty tuple
+            cx.opaque.emit_usize(items.len());
+            for item in items { field_type(cx, item, parameters, records); }
+        }
+        crate::FieldType::Record(owner, args) => {
+            let (id, seed, record) = records[*owner as usize];
+            record_header(cx, id, record, seed);
+            for arg in args {
+                cx.opaque.emit_u8(1); // GenericArg::Type
+                field_type(cx, arg, parameters, records);
+            }
+        }
+    }
+}
+
 pub(super) fn encode_records(
     cx: &mut Context, root: u64, path_map: &mut HashTableOwned, children: &mut Vec<u32>,
     mut id: u32, records: &[Record], sdk: &Sdk,
 ) -> Result<(), String> {
+    let mut next = id;
+    let inventory = records.iter().map(|record| {
+        let slot = next;
+        next += 1 + (record.parameters.len() + record.fields.len()) as u32;
+        let seed = root.wrapping_mul(3).wrapping_add(type_path_hash(root, &record.definition.name));
+        (slot, seed, record)
+    }).collect::<Vec<_>>();
     for record in records {
         let index = id as usize;
         let hash = type_path_hash(root, &record.definition.name);
@@ -303,13 +336,10 @@ pub(super) fn encode_records(
                 cx.def(id);
                 cx.opaque.emit_usize(0);
             });
-            cx.fact("type_of", field_index, |cx| match field.ty {
-                crate::FieldType::Scalar(kind) => cx.opaque.emit_raw_bytes(kind.metadata_tags()),
-                crate::FieldType::Parameter(slot) => parameter_type(cx, slot, &record.parameters[slot as usize].name),
-            });
+            cx.fact("type_of", field_index, |cx| field_type(cx, &field.ty, &record.parameters, &inventory));
         }
         cx.array_fact("associated_item_or_field_def_ids", index, &fields, |cx, &field| cx.local_def(field));
-        cx.fact("type_of", index, |cx| record_type(cx, id, record, &fields, seed));
+        cx.fact("type_of", index, |cx| record_type(cx, id, record, seed));
         id += 1 + (fields.len() + record.parameters.len()) as u32;
     }
     Ok(())

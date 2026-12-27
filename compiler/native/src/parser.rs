@@ -4616,6 +4616,31 @@ impl<'a> Parser<'a> {
         self.push_expr(Expr::Call { callee, args }, span)
     }
 
+    // Both `if c { f.await } else { g.await }` and `(if c { f } else
+    // { g }).await` can select the child before suspension. Bindings
+    // introduced by an if-let or inside an arm would need their own
+    // drop scope spanning the poll.
+    fn async_if_arms(&self, expr: ExprId) -> Option<[(BlockId, ExprId); 2]> {
+        let Expr::If { cond, then, els: Some(els) } = *self.ast.expr(expr) else { return None };
+        let Expr::Block(other) = *self.ast.expr(els) else { return None };
+        let arm = |id| {
+            let block = self.ast.block(id);
+            if !block.stmts.is_empty() || !block.tail_attrs.is_empty() {
+                return None;
+            }
+            Some((id, block.tail?))
+        };
+        let arms = [arm(then)?, arm(other)?];
+        fn binds(ast: &Ast, expr: ExprId) -> bool {
+            match *ast.expr(expr) {
+                Expr::Let { .. } => true,
+                Expr::Binary { op: BinOp::And, lhs, rhs } => binds(ast, lhs) || binds(ast, rhs),
+                _ => false,
+            }
+        }
+        (!binds(&self.ast, cond)).then_some(arms)
+    }
+
     // A direct call argument or the awaited future itself is passed by
     // value. Do not add an artificial use after that transfer. Ordinary
     // uses in the continuation still go through move and borrow checking.
@@ -4624,6 +4649,16 @@ impl<'a> Parser<'a> {
             Expr::Await(child) => child,
             _ => expr,
         };
+        if let Some([(_, left), (_, right)]) = self.async_if_arms(expr) {
+            // Only a transfer on both paths removes a binding from the
+            // enclosing frame. A one-sided move still needs drop flags.
+            let mut a = std::collections::HashSet::new();
+            let mut b = std::collections::HashSet::new();
+            self.async_transfers(left, &mut a);
+            self.async_transfers(right, &mut b);
+            taken.extend(a.intersection(&b).copied());
+            return;
+        }
         let args = match self.ast.expr(expr) {
             Expr::Call { args, .. } | Expr::MethodCall { args, .. } => args.as_slice(),
             _ => std::slice::from_ref(&expr),
@@ -4704,7 +4739,7 @@ impl<'a> Parser<'a> {
         keep
     }
 
-    // Split unconditional statement and tail awaits from right to left.
+    // Split statement and tail awaits from right to left.
     // A continuation returns the next frame, except the last one which
     // returns the user's output. Only the outer thunk runs on first poll.
     fn async_frame(&mut self, body: BlockId, first: usize, is_move: bool, ret: Option<TyId>, span: Span, captures: Vec<Stmt>) -> ExprId {
@@ -4721,8 +4756,24 @@ impl<'a> Parser<'a> {
                 None if tail_attrs.is_empty() && tail.is_some() => tail.unwrap(),
                 _ => continue,
             };
-            let Expr::Await(child) = *self.ast.expr(expr) else { continue };
             let site = self.ast.expr_spans[expr.0 as usize];
+            let child = if let Expr::Await(child) = *self.ast.expr(expr) {
+                child
+            } else if let Some([(then, left), (other, right)]) = self.async_if_arms(expr)
+                && let Expr::Await(a) = *self.ast.expr(left)
+                && let Expr::Await(b) = *self.ast.expr(right)
+            {
+                // Keep the if itself in the frame constructor. Its type
+                // check unifies the child types. Consume both await nodes
+                // so the inline Ready pass below does not lower them again.
+                for (id, await_id, child) in [(then, left, a), (other, right, b)] {
+                    self.ast.blocks[id.0 as usize].tail = Some(child);
+                    self.ast.exprs[await_id.0 as usize] = Expr::Unit;
+                }
+                self.push_expr(self.ast.expr(expr).clone(), site)
+            } else {
+                continue;
+            };
             let result = self.interner.intern("$await_output");
             // Yield an rvalue so a wildcard drops the result at the end
             // of this statement. Keep the original pattern, type and else.
@@ -4748,7 +4799,7 @@ impl<'a> Parser<'a> {
         }
         // Nested frames already consumed their awaits. In any remaining
         // expression context the concrete Ready<T> parameter still rules
-        // out suspending under a branch, loop or other expression.
+        // out suspending in other branches, loops or nested expressions.
         for i in first..self.ast.exprs.len() {
             if let Expr::Await(value) = self.ast.exprs[i] {
                 let path = self.future_path("__lustr_ready");

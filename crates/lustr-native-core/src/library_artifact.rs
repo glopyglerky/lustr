@@ -231,6 +231,17 @@ fn definition(item: &NamedDefinition) -> metadata::NamedDefinition {
     metadata::NamedDefinition { name: item.name.clone(), name_span: span(item.name_span), span: span(item.span) }
 }
 
+fn mapped_field(ty: &crate::driver::imports::FieldType) -> metadata::FieldType {
+    use crate::driver::imports::FieldType;
+    match ty {
+        FieldType::Scalar(kind) => metadata::FieldType::Scalar(
+            metadata::ScalarType::from_rust_name(kind.name()).expect("completed field type")),
+        FieldType::Parameter(slot) => metadata::FieldType::Parameter(*slot),
+        FieldType::Tuple(items) => metadata::FieldType::Tuple(items.iter().map(mapped_field).collect()),
+        FieldType::Record(owner, args) => metadata::FieldType::Record(*owner, args.iter().map(mapped_field).collect()),
+    }
+}
+
 fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
     let Some(Types::Records(records)) = types else { return Vec::new(); };
     records.iter().map(|record| metadata::Record {
@@ -238,11 +249,7 @@ fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
         parameters: record.parameters.iter().map(definition).collect(),
         fields: record.fields.iter().map(|(field, ty)| metadata::RecordField {
             definition: definition(field),
-            ty: match ty {
-                crate::driver::imports::FieldType::Scalar(kind) => metadata::FieldType::Scalar(
-                    metadata::ScalarType::from_rust_name(kind.name()).expect("completed field type")),
-                crate::driver::imports::FieldType::Parameter(slot) => metadata::FieldType::Parameter(*slot),
-            },
+            ty: mapped_field(ty),
         }).collect(),
     }).collect()
 }

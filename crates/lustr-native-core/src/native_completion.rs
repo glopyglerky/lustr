@@ -14,6 +14,17 @@ use crate::driver::imports::{FieldType, ScalarType};
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
     Unintegrated(&'static str),
+    UnintegratedInventory {
+        reason: &'static str,
+        files: usize,
+        scanned: usize,
+        collected: usize,
+        templates: usize,
+        instances: usize,
+        stubs: usize,
+        closures: usize,
+        other: usize,
+    },
     Failed(&'static str),
 }
 
@@ -91,12 +102,21 @@ pub(crate) fn complete_types(
     if !p.gx.generic_associated.is_empty() {
         return complete_family(p, map, source).map(Types::Family).map(Some);
     }
-    let mut records = Vec::new();
+    // Assign slots before checking fields. A field can refer to a record
+    // declared later, and the checked DefId (not its spelling) selects it.
+    let mut slots = BTreeMap::new();
+    let mut declarations = Vec::new();
     for item in &p.ast.items {
         if let ast::ItemKind::Struct(record) = &item.kind {
-            records.push(complete_record(p, item, record)?);
+            let id = p.type_names.get(&record.name).ok_or(Error::Failed("missing checked record"))?;
+            if slots.insert(p.def_of_adt(*id), declarations.len() as u32).is_some() {
+                return Err(Error::Failed("duplicate checked record"));
+            }
+            declarations.push((item, record));
         }
     }
+    let records = declarations.into_iter().map(|(item, record)| complete_record(p, item, record, &slots))
+        .collect::<Result<Vec<_>, _>>()?;
     if records.is_empty() { return Ok(None); }
     // Flattening leaves reexports and modules in the resolver rather than
     // in the item list. Never publish a record with a missing public alias.
@@ -122,9 +142,12 @@ pub(crate) fn complete_types(
 
 /// Join the original field tokens and visibility to the exact resolved ADT.
 /// The type always comes from the collected field, never its spelling.
-fn complete_record(p: &check::collect::Program, item: &ast::Item, record: &ast::StructDef) -> Result<Record, Error> {
+fn complete_record(
+    p: &check::collect::Program, item: &ast::Item, record: &ast::StructDef,
+    slots: &BTreeMap<def::DefId, u32>,
+) -> Result<Record, Error> {
     use crate::resolve::imports::VisKind;
-    let unsupported = Error::Unintegrated("struct metadata requires public named fields of scalar or direct type parameter type");
+    let unsupported = Error::Unintegrated("unrepresented record declaration or field");
     let mismatch = || Error::Failed("native struct identity or fields differ from the checked declaration");
     let ast::VariantFields::Struct(written) = &record.fields else { return Err(unsupported); };
     let name = p.interner.get(record.name);
@@ -186,19 +209,42 @@ fn complete_record(p: &check::collect::Program, item: &ast::Item, record: &ast::
         {
             return Err(mismatch());
         }
-        let field_type = match p.tys.kind(checked.ty) {
-            ty::TyKind::Param(slot) if (slot.0 as usize) < parameters.len() => {
-                used.insert(slot.0);
-                FieldType::Parameter(slot.0)
-            }
-            kind => FieldType::Scalar(scalar_type(kind)?),
-        };
+        let field_type = record_field(p, checked.ty, slots, parameters.len(), &mut used, 0)?;
         let span = diag::Span { hi: checked.span.hi, ..field.span };
         fields.push((NamedDefinition { name: field_name.into(), name_span: field.span, span }, field_type));
     }
     let definition = NamedDefinition { name: name.into(), name_span: record.name_span, span: item.span };
     if used.len() != parameters.len() { return Err(unsupported); }
     Ok(Record { definition, parameters, fields })
+}
+
+fn record_field(
+    p: &check::collect::Program, t: ty::Ty, slots: &BTreeMap<def::DefId, u32>,
+    parameters: usize, used: &mut BTreeSet<u32>, depth: usize,
+) -> Result<FieldType, Error> {
+    if depth > 64 { return Err(Error::Unintegrated("record field nesting limit")); }
+    match p.tys.kind(t) {
+        ty::TyKind::Param(slot) if (slot.0 as usize) < parameters => {
+            used.insert(slot.0);
+            Ok(FieldType::Parameter(slot.0))
+        }
+        ty::TyKind::Unit => Ok(FieldType::Tuple(Vec::new())),
+        ty::TyKind::Tuple(items) => {
+            let elements = p.tys.tys_of(items).iter().map(|&element|
+                record_field(p, element, slots, parameters, used, depth + 1)
+            ).collect::<Result<_, _>>()?;
+            Ok(FieldType::Tuple(elements))
+        }
+        ty::TyKind::Adt(def, args) => {
+            let &owner = slots.get(&def).ok_or(Error::Unintegrated("field type outside the public record inventory"))?;
+            let arguments = p.tys.args(args).iter().map(|arg| {
+                let t = arg.as_ty().ok_or(Error::Unintegrated("non-type record argument"))?;
+                record_field(p, t, slots, parameters, used, depth + 1)
+            }).collect::<Result<_, _>>()?;
+            Ok(FieldType::Record(owner, arguments))
+        }
+        kind => scalar_type(kind).map(FieldType::Scalar),
+    }
 }
 
 fn complete_family(p: &check::collect::Program, map: &diag::SourceMap, source: &str) -> Result<Family, Error> {

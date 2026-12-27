@@ -19,6 +19,16 @@ use lustr_metadata_encoder::{IntegerType, Sdk, read_executable_crate, read_link_
 
 use super::{Installed, Stamp, metadata_query::MetadataReader, stamp};
 
+fn native_field(ty: &lustr_metadata_encoder::FieldType) -> FieldType {
+    use lustr_metadata_encoder::FieldType as Imported;
+    match ty {
+        Imported::Scalar(kind) => FieldType::Scalar(native_scalar_type(*kind)),
+        Imported::Parameter(slot) => FieldType::Parameter(*slot),
+        Imported::Tuple(items) => FieldType::Tuple(items.iter().map(native_field).collect()),
+        Imported::Record(owner, args) => FieldType::Record(*owner, args.iter().map(native_field).collect()),
+    }
+}
+
 fn native_scalar_type(kind: lustr_metadata_encoder::ScalarType) -> ScalarType {
     match kind {
         lustr_metadata_encoder::ScalarType::Integer(int) => ScalarType::Integer(native_integer_type(int)),
@@ -184,10 +194,7 @@ impl Import {
                 symbol: leaf.method_symbol(record.name, method),
             }).collect(),
             parameters: record.parameters.iter().map(|name| (*name).into()).collect(),
-            fields: record.fields.iter().map(|&(name, ty)| (name.into(), match ty {
-                lustr_metadata_encoder::FieldType::Scalar(kind) => FieldType::Scalar(native_scalar_type(kind)),
-                lustr_metadata_encoder::FieldType::Parameter(slot) => FieldType::Parameter(slot),
-            })).collect(),
+            fields: record.fields.iter().map(|(name, ty)| ((*name).into(), native_field(ty))).collect(),
         }).collect();
         let projection = projection.map(|item| {
             let definition = |(name, hash): (&str, u64)| (name.into(), def::DefPathHash(hash));
@@ -274,6 +281,41 @@ impl Import {
 
     /// Install the checked foreign shape before collect assigns local ADT
     /// slots. The session index never substitutes for the provider DefId.
+    fn field_ty(&self, tys: &mut impl TyIntern, field: &FieldType) -> ty::Ty {
+        let kind = match field {
+            FieldType::Scalar(scalar) => scalar.kind(),
+            FieldType::Parameter(slot) => ty::TyKind::Param(ty::ParamId(*slot)),
+            FieldType::Tuple(items) if items.is_empty() => ty::TyKind::Unit,
+            FieldType::Tuple(items) => {
+                let elements = items.iter().map(|item| self.field_ty(tys, item)).collect::<Vec<_>>();
+                ty::TyKind::Tuple(tys.intern_tys(&elements))
+            }
+            FieldType::Record(owner, args) => {
+                let def = def::DefId { krate: self.facts.index, hash: self.facts.records[*owner as usize].hash };
+                let args = args.iter().map(|arg| ty::GenericArg::Ty(self.field_ty(tys, arg))).collect::<Vec<_>>();
+                ty::TyKind::Adt(def, tys.intern_args(&args))
+            }
+        };
+        tys.intern(kind)
+    }
+
+    fn matches_field(&self, tys: &impl TyIntern, t: ty::Ty, field: &FieldType) -> bool {
+        match (tys.kind(t), field) {
+            (kind, FieldType::Scalar(scalar)) => kind == scalar.kind(),
+            (ty::TyKind::Param(id), FieldType::Parameter(slot)) => id.0 == *slot,
+            (ty::TyKind::Unit, FieldType::Tuple(items)) => items.is_empty(),
+            (ty::TyKind::Tuple(items), FieldType::Tuple(expected)) =>
+                tys.tys_of(items).len() == expected.len()
+                    && tys.tys_of(items).iter().zip(expected).all(|(&t, field)| self.matches_field(tys, t, field)),
+            (ty::TyKind::Adt(def, args), FieldType::Record(owner, expected)) =>
+                def.krate == self.facts.index && def.hash == self.facts.records[*owner as usize].hash
+                    && tys.args(args).len() == expected.len()
+                    && tys.args(args).iter().zip(expected).all(|(arg, field)|
+                        arg.as_ty().is_some_and(|t| self.matches_field(tys, t, field))),
+            _ => false,
+        }
+    }
+
     fn install_record(&self, program: &mut Program, record: &RecordDefinition) -> Result<(), &'static str> {
         let def = def::DefId { krate: self.facts.index, hash: record.hash };
         let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&def))
@@ -287,7 +329,7 @@ impl Import {
         }
         let fields: Vec<_> = record.fields.iter().map(|(name, kind)| collect::Field {
             name: program.interner.intern(name),
-            ty: program.tys.intern(kind.kind()),
+            ty: self.field_ty(&mut program.tys, kind),
             span: Span::default(),
             derive_bounds: Vec::new(),
         }).collect();
@@ -487,7 +529,7 @@ impl driver::imports::Definitions for Import {
                     .ne(record.parameters.iter().map(String::as_str))
                 || variant.fields.len() != record.fields.len()
                 || variant.fields.iter().zip(&record.fields).any(|(field, (name, ty))| {
-                    program.interner.get(field.name) != name || program.tys.kind(field.ty) != ty.kind()
+                    program.interner.get(field.name) != name || !self.matches_field(&program.tys, field.ty, ty)
                 })
             {
                 return Err("checked extern struct or its fields changed".into());

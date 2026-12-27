@@ -2,7 +2,7 @@ mod countdown {
 use vstd::prelude::*;
 verus! {
     // Interpret the checked comparison independently of the validator.
-    // Only the selected edge may use the inferred lower bound.
+    // Only the selected edge may use the inferred lower bound on rank.
     spec fn on_edge(op: &BinOp, reversed: bool, bound: u128, edge: usize, value: u128) -> bool {
         let lhs = if reversed { bound } else { value };
         let rhs = if reversed { value } else { bound };
@@ -18,20 +18,37 @@ verus! {
         test == (edge == 0)
     }
 
-    spec fn guarded(op: &BinOp, reversed: bool, bound: u128, edge: usize, minimum: u128) -> bool {
+    spec fn sufficient(op: &BinOp, reversed: bool, short: usize) -> bool {
         matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) &&
-        edge < 2 && minimum > 0 &&
-        forall|value:u128| #[trigger] on_edge(op, reversed, bound, edge, value) ==> value >= minimum
+        short < 2 &&
+        forall|balance:u128, charge:u128, edge:usize| edge < 2 && edge != short &&
+            #[trigger] on_edge(op, reversed, charge, edge, balance) ==> {
+                let remaining = balance - charge;
+                0 <= remaining <= balance && remaining + charge == balance
+            }
+    }
+
+    spec fn rank(value: int, max: u128, increasing: bool) -> int {
+        if increasing { max - value } else { value }
+    }
+
+    spec fn guarded(
+        op: &BinOp, reversed: bool, bound: u128, max: u128, increasing: bool, edge: usize, minimum: u128,
+    ) -> bool {
+        matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) &&
+        bound <= max && edge < 2 && minimum > 0 &&
+        forall|value:u128| value <= max && #[trigger] on_edge(op, reversed, bound, edge, value) ==>
+            rank(value as int, max, increasing) >= minimum
     }
 
     spec fn unchanged(changes: &[Change], lo: int, hi: int) -> bool {
         forall|i:int| lo <= i < hi ==> #[trigger] changes[i] is Keep
     }
-    spec fn single_decrement(changes: &[Change], counter: u32, minimum: u128, at: int) -> bool {
+    spec fn single_decrement(changes: &[Change], counter: u32, minimum: u128, increasing: bool, at: int) -> bool {
         0 <= at < changes.len() &&
         unchanged(changes, 0, at) &&
         match changes[at] {
-            Change::Sub(dst, step) => 0 < step <= minimum &&
+            Change::Step(dst, step, add) => add == increasing && 0 < step <= minimum &&
                 if dst == counter {
                     unchanged(changes, at + 1, changes.len() as int)
                 } else {
@@ -42,63 +59,71 @@ verus! {
         }
     }
 
+    spec fn fits(value: int, step: u128, add: bool, max: u128) -> bool {
+        0 <= value <= max && (if add { value + step <= max } else { value >= step })
+    }
+
     // A trace records scalar values at the boundaries of extracted
-    // instructions. A subtraction that underflows has no result constraint.
+    // instructions. An overflowing step has no result constraint.
     // Descent must follow without assuming that wraparound is safe.
     type State = spec_fn(u32) -> int;
-    spec fn executes(changes: &[Change], counter: u32, trace: Seq<State>) -> bool {
+    spec fn executes(changes: &[Change], counter: u32, trace: Seq<State>, max: u128) -> bool {
         trace.len() == changes.len() + 1 &&
         forall|k:int| 0 <= k < changes.len() ==> {
             let before = trace[k];
             let after = trace[k + 1];
             match #[trigger] changes[k] {
                 Change::Keep => after(counter) == before(counter),
-                Change::Sub(dst, step) =>
+                Change::Step(dst, step, add) =>
                     (dst != counter ==> after(counter) == before(counter)) &&
-                    (before(counter) >= step ==> after(dst) == before(counter) - step),
+                    (fits(before(counter), step, add, max) ==>
+                        after(dst) == if add { before(counter) + step } else { before(counter) - step }),
                 Change::Copy(src) => after(counter) == before(src),
             }
         }
     }
-    proof fn keeps_value(changes: &[Change], counter: u32, trace: Seq<State>, lo: int, hi: int)
+    proof fn keeps_value(changes: &[Change], counter: u32, trace: Seq<State>, max: u128, lo: int, hi: int)
         requires
-            executes(changes, counter, trace),
+            executes(changes, counter, trace, max),
             0 <= lo <= hi <= changes.len(), unchanged(changes, lo, hi),
         ensures trace[hi](counter) == trace[lo](counter),
         decreases hi - lo,
     {
         if lo < hi {
             assert(changes[lo] is Keep);
-            keeps_value(changes, counter, trace, lo + 1, hi);
+            keeps_value(changes, counter, trace, max, lo + 1, hi);
         }
     }
     proof fn countdown_descent(
         changes: &[Change], counter: u32, trace: Seq<State>,
-        op: &BinOp, reversed: bool, bound: u128, edge: usize, minimum: u128, initial: u128,
+        op: &BinOp, reversed: bool, bound: u128, max: u128, increasing: bool,
+        edge: usize, minimum: u128, initial: u128,
     )
         requires
-            executes(changes, counter, trace), trace[0](counter) == initial,
-            guarded(op, reversed, bound, edge, minimum),
+            executes(changes, counter, trace, max), trace[0](counter) == initial, initial <= max,
+            guarded(op, reversed, bound, max, increasing, edge, minimum),
             on_edge(op, reversed, bound, edge, initial),
-            exists|k:int| single_decrement(changes, counter, minimum, k),
+            exists|k:int| single_decrement(changes, counter, minimum, increasing, k),
         ensures
-            0 <= trace.last()(counter) < trace[0](counter),
+            0 <= trace.last()(counter) <= max,
+            0 <= rank(trace.last()(counter), max, increasing) < rank(initial as int, max, increasing),
             forall|k:int| 0 <= k < changes.len() ==> match #[trigger] changes[k] {
-                Change::Sub(_, step) => 0 < step <= trace[k](counter)
-                    && trace.last()(counter) == trace[0](counter) - step,
+                Change::Step(_, step, add) => add == increasing && step > 0 &&
+                    fits(trace[k](counter), step, add, max) &&
+                    rank(trace.last()(counter), max, increasing) == rank(initial as int, max, increasing) - step,
                 _ => true,
             },
     {
-        assert(initial >= minimum);
-        let at = choose|k:int| single_decrement(changes, counter, minimum, k);
-        keeps_value(changes, counter, trace, 0, at);
-        if let Change::Sub(dst, step) = changes[at] {
-            assert(step <= trace[at](counter));
+        assert(rank(initial as int, max, increasing) >= minimum);
+        let at = choose|k:int| single_decrement(changes, counter, minimum, increasing, k);
+        keeps_value(changes, counter, trace, max, 0, at);
+        if let Change::Step(dst, step, add) = changes[at] {
+            assert(fits(trace[at](counter), step, add, max));
             if dst == counter {
-                keeps_value(changes, counter, trace, at + 1, changes.len() as int);
+                keeps_value(changes, counter, trace, max, at + 1, changes.len() as int);
             } else {
                 assert(changes[at + 1] == Change::Copy(dst));
-                keeps_value(changes, counter, trace, at + 2, changes.len() as int);
+                keeps_value(changes, counter, trace, max, at + 2, changes.len() as int);
             }
         }
     }
@@ -106,42 +131,46 @@ verus! {
     // Apply this invariant independently to either successor of a fork.
     // A join requires the same bit on every incoming edge. In particular,
     // no route to a back edge with the bit set can preserve the initial value.
-    spec fn segment(changes: &[Change], counter: u32, minimum: u128, before: bool, after: bool) -> bool {
+    spec fn segment(changes: &[Change], counter: u32, minimum: u128, increasing: bool, before: bool, after: bool) -> bool {
         (before == after && unchanged(changes, 0, changes.len() as int)) ||
-        (!before && after && exists|k:int| single_decrement(changes, counter, minimum, k))
+        (!before && after && exists|k:int| single_decrement(changes, counter, minimum, increasing, k))
     }
-    spec fn progress(initial: u128, value: int, decreased: bool) -> bool {
-        if decreased { 0 <= value < initial } else { value == initial }
+    spec fn progress(initial: u128, value: int, max: u128, increasing: bool, decreased: bool) -> bool {
+        0 <= value <= max &&
+        if decreased { rank(value, max, increasing) < rank(initial as int, max, increasing) }
+        else { value == initial }
     }
     proof fn segment_progress(
         changes: &[Change], counter: u32, trace: Seq<State>, before: bool, after: bool,
-        op: &BinOp, reversed: bool, bound: u128, edge: usize, minimum: u128, initial: u128,
+        op: &BinOp, reversed: bool, bound: u128, max: u128, increasing: bool,
+        edge: usize, minimum: u128, initial: u128,
     )
         requires
-            executes(changes, counter, trace),
-            guarded(op, reversed, bound, edge, minimum),
+            executes(changes, counter, trace, max), initial <= max,
+            guarded(op, reversed, bound, max, increasing, edge, minimum),
             on_edge(op, reversed, bound, edge, initial),
-            progress(initial, trace[0](counter), before),
-            segment(changes, counter, minimum, before, after),
+            progress(initial, trace[0](counter), max, increasing, before),
+            segment(changes, counter, minimum, increasing, before, after),
         ensures
-            progress(initial, trace.last()(counter), after),
+            progress(initial, trace.last()(counter), max, increasing, after),
             forall|k:int| 0 <= k < changes.len() ==> match #[trigger] changes[k] {
-                Change::Sub(_, step) => 0 < step <= trace[k](counter),
+                Change::Step(_, step, add) => add == increasing && step > 0 && fits(trace[k](counter), step, add, max),
                 _ => true,
             },
     {
         if before == after {
-            keeps_value(changes, counter, trace, 0, changes.len() as int);
+            keeps_value(changes, counter, trace, max, 0, changes.len() as int);
         } else {
-            countdown_descent(changes, counter, trace, op, reversed, bound, edge, minimum, initial);
+            countdown_descent(changes, counter, trace, op, reversed, bound, max, increasing, edge, minimum, initial);
         }
     }
 
     // Count each completed traversal of a certified chain as one step
     // back to its header. All other transitions use the residual graph.
-    // Even a fresh maximum counter at every new header fits this bound.
-    spec fn measure(rank: usize, counter: u128) -> int {
-        rank as int * (u128::MAX as int + 1) + counter as int
+    // The second coordinate is the header's fixed choice of counter or
+    // max - counter. Even the maximum rank at a fresh header fits this bound.
+    spec fn measure(vertex_rank: usize, counter_rank: u128) -> int {
+        vertex_rank as int * (u128::MAX as int + 1) + counter_rank as int
     }
     proof fn contracted_path_bound(
         graph: &[Vec<usize>], ranks: &[usize], path: Seq<(usize, u128)>, index: int,
