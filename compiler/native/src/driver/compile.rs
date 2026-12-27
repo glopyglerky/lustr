@@ -2350,7 +2350,13 @@ fn resolved_setup(
     let has_deps = !externs.is_empty();
     let procedural_macros = imports.and_then(|provider| provider.procedural_macros());
     let reuse_check = reusable.is_some() && caches.library.is_none() && !super::resolve_oracle::on();
-    let patched = if procedural_macros.is_some() {
+    let patched = if caches.library.is_some() && front.ast.inner_attrs.iter().any(|attr|
+        attr.path.first().is_some_and(|part| front.interner.get(part.name) == "forbid"))
+    {
+        // A body or item patch parses outside the root lint scope. Until
+        // it inherits the scope, replay the resolver before reusing facts.
+        Err("crate forbid lint scope")
+    } else if procedural_macros.is_some() {
         // A macro may observe external state before reporting its reads.
         // Re-expand on an actual compiler request; compare the result below
         // and keep checked work whose native semantic inputs still hold.
@@ -3280,7 +3286,11 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     // The last check's answer, kept only for this same request (a no-op
     // check reuses it on the resolver path; anything else recomputes).
     let check_fp = check_fingerprint(req);
-    let reusable = front.last_check.take().filter(|(fp, _)| Some(*fp) == check_fp);
+    let reusable = front.last_check.take().filter(|(fp, _)| {
+        // A response alone carries no current-generation proof. Reuse the
+        // checked bodies and close their graph again for a verified request.
+        !req.library_options.verify_pure && Some(*fp) == check_fp
+    });
     t.lap("read");
 
     // Resolver routing (W-RESOLVE): a manifest-selected crate, or a root
@@ -5102,6 +5112,31 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     // program arenas, mostly built on worker threads, costs about 10 ms on a 31k-line crate,
     // so leak them on every return below and let the OS reclaim the memory at exit. A
     // non-persistent session inside the daemon (the patch oracle's) must free them.
+    // Check effect obligations in the same generation as native body
+    // checking. Record a refusal as well, so retrying the same body cannot
+    // turn a missing proof into a cache hit.
+    if req.library_options.verify_pure {
+        caches.purity.certificate = None;
+        for (&i, (body, _)) in work.iter().zip(&results) {
+            if i < fn_count {
+                let s = slot(i);
+                caches.purity.record(&program, LocalDefId(i as u32),
+                    front.slot_head[s], front.slot_hash[s], body.as_ref());
+            }
+        }
+        if diags.is_empty() {
+            if let Err(reason) = caches.purity.close(&program, front, fn_count, work.len()) {
+                drop(results);
+                drop(reemit);
+                program.verified = verified;
+                super::patch::keep(front, program);
+                return Preparation::Failed(Response {
+                    code: 3, stderr: format!("error: verification failed for pure contract: {reason}\n"),
+                    ..Default::default()
+                });
+            }
+        }
+    }
     let leak_at_exit = caches.leak_at_exit;
     if !diags.is_empty() {
         // The visits line for tests and logs only: an error answer must

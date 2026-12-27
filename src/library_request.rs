@@ -104,6 +104,11 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
                 if options.embed_metadata.is_some() { return None; }
                 options.embed_metadata = Some(setting);
             }
+        } else if arg == "--warn" || arg.starts_with("--warn=") {
+            // Cargo spells out the default level alongside its check-cfg
+            // declarations. Keep those declarations on the resolver key.
+            // The native resolver still stops on an unknown name (L0520).
+            if !matches!(value("--warn")?, "unexpected_cfgs" | "unexpected-cfgs") { return None; }
         } else if arg == "--force-warn" || arg.starts_with("--force-warn=") {
             if options.force_warn_unused_crate_dependencies || value("--force-warn")? != "unused_crate_dependencies" { return None; }
             options.force_warn_unused_crate_dependencies = true;
@@ -364,6 +369,9 @@ mod tests {
     #[test]
     fn only_accept_deny_lints_enforced_by_the_native_parser() {
         let emit = "dep-info,metadata";
+        assert!(request(emit, &["--warn=unexpected_cfgs", "--check-cfg", "cfg(model)"]).is_some());
+        assert!(request(emit, &["--warn=dead_code"]).is_none());
+        assert!(request(emit, &["--deny=unexpected_cfgs"]).is_none());
         for flags in [&["--deny=unsafe_code"][..], &["--deny", "unsafe-code"], &["-Dunsafe_code"], &["-D", "unsafe-code"]] {
             assert!(request(emit, flags).is_some(), "{flags:?}");
         }

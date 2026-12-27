@@ -1074,7 +1074,11 @@ pub fn encode(r: &Request) -> Vec<u8> {
             }
         }
         put_field(&mut out,match r.library_options.embed_metadata {None=>b"-",Some(true)=>b"1",Some(false)=>b"0"});
-        put_field(&mut out,if r.library_options.force_warn_unused_crate_dependencies {b"1"} else {b"0"});
+        // The old values 0 and 1 still mean ordinary compilation.
+        // Older daemons reject the additional bit instead of ignoring it.
+        let flags = u8::from(r.library_options.force_warn_unused_crate_dependencies)
+            | (u8::from(r.library_options.verify_pure) << 1);
+        put_field(&mut out, &[b'0' + flags]);
         put_field(&mut out,&r.library_options.debug.encode());
         put_field(&mut out,library.optimization.value().as_bytes());
         put_field(&mut out, if library.single_codegen_unit { b"1" } else { b"0" });
@@ -1156,7 +1160,12 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
                 })).collect::<Option<Vec<_>>>()?)
             } else { None };
             library_options.embed_metadata=match get_field(r)?.as_slice() {b"-"=>None,b"1"=>Some(true),b"0"=>Some(false),_=>return None};
-            library_options.force_warn_unused_crate_dependencies=match get_field(r)?.as_slice() {b"0"=>false,b"1"=>true,_=>return None};
+            let flags = match get_field(r)?.as_slice() {
+                &[c @ b'0'..=b'3'] => c - b'0',
+                _ => return None,
+            };
+            library_options.force_warn_unused_crate_dependencies = flags & 1 != 0;
+            library_options.verify_pure = flags & 2 != 0;
             library_options.debug=DebugOptions::decode(&get_field(r)?)?;
             let optimization=OptLevel::parse(&text(get_field(r)?)?)?;
             let single_codegen_unit = match get_field(r)?.as_slice() { b"1" => true, b"0" => false, _ => return None };
@@ -2151,8 +2160,16 @@ mod tests {
         req.session.krate.target_name = key.crate_name.clone();
         req.session.target_triple = library_contract::TARGET.into();
         req.session.library = Some(key);
-        let back = read_request(&mut std::io::Cursor::new(encode(&req))).unwrap();
-        assert_eq!(back.session, req.session);
+        for verify in [false, true] {
+            for warn in [false, true] {
+                req.library_options.verify_pure = verify;
+                req.library_options.force_warn_unused_crate_dependencies = warn;
+                let back = read_request(&mut std::io::Cursor::new(encode(&req))).unwrap();
+                assert_eq!(back.session, req.session);
+                assert_eq!(back.library_options.verify_pure, verify);
+                assert_eq!(back.library_options.force_warn_unused_crate_dependencies, warn);
+            }
+        }
         let library = req.session.library.as_mut().unwrap();
         library.external[1].alias = library.external[0].alias.clone();
         assert!(!library.valid());

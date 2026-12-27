@@ -62,6 +62,7 @@ pub const fn supported_host()->bool {
 /// upstream and remains unrepresented. None is the actual absent option.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LibraryOptions {
+    pub verify_pure: bool,
     pub embed_metadata: Option<bool>,
     pub force_warn_unused_crate_dependencies: bool,
     pub debug: DebugOptions,

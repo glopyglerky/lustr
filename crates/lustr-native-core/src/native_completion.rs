@@ -53,7 +53,10 @@ pub(crate) fn standard_library(p: &check::collect::Program) -> Result<bool, Erro
         let [segment] = attr.path.as_slice() else { return Err(Error::Unintegrated("qualified crate attribute")); };
         match (p.interner.get(segment.name), &attr.input) {
             ("no_std", ast::AttrInput::None) if standard => standard = false,
-            ("deny", ast::AttrInput::List(Delim::Paren, trees))
+            ("doc", ast::AttrInput::List(Delim::Bracket, trees))
+                if matches!(trees.as_slice(), [TokenTree::Token(eq), TokenTree::Token(value)]
+                    if eq.tok == Tok::Eq && matches!(value.tok, Tok::DocStr(_) | Tok::Str(..))) => {}
+            ("deny" | "forbid", ast::AttrInput::List(Delim::Paren, trees))
                 if matches!(trees.as_slice(), [TokenTree::Token(t)] if matches!(t.tok, Tok::Ident(s, _) if p.interner.get(s) == "unsafe_code")) => {}
             _ => return Err(Error::Unintegrated("crate lint or prelude policy")),
         }

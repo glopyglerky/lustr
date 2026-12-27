@@ -33,6 +33,21 @@ pub(super) struct ExecutableImports {
 }
 
 impl ExecutableImports {
+    pub(super) fn require_pure(&self, linking: bool) -> Result<Vec<super::VerifiedInput>, String> {
+        let mut inputs = Vec::with_capacity(self.crates.len());
+        if self.macros.is_some() {
+            return Err("verification cannot discharge procedural macro effects".into());
+        }
+        for item in &self.crates {
+            let archive = item.archive.as_ref().map(|(_, artifact)| artifact.contents.as_ref());
+            if linking && archive.is_none() {
+                return Err("verification requires the exact linked dependency".into());
+            }
+            inputs.push(super::require_verified(&item.definitions, archive)?);
+        }
+        Ok(inputs)
+    }
+
     pub(super) fn open(
         inputs: &[ExecutableExtern], search_paths: &[PathBuf], installed: &Installed,
         linking: bool, panic_abort: bool, cwd: &Path,

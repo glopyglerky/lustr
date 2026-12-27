@@ -270,6 +270,7 @@ pub(crate) struct Chunk {
 
 /// Per-slot results and build state.
 pub(crate) struct Caches {
+    pub(crate) purity: super::purity::Checked,
     /// The last check of this function passed.
     pub(crate) ok: Vec<bool>,
     pub(crate) out: Vec<FnOut>,
@@ -548,6 +549,7 @@ impl Session {
                 mdr: None,
             },
             caches: Caches {
+                purity: Default::default(),
                 ok: Vec::new(),
                 out: Vec::new(),
                 has_out: Vec::new(),

@@ -459,7 +459,8 @@ def metadata_research_checks(root, inventory, require):
     files = ["Cargo.toml", "Cargo.lock", "build.rs"] + sorted(
         str(path.relative_to(root / qualifier)) for path in (root / qualifier / "src").rglob("*.rs"))
     shared = ["../lustr-native-core/src/library_history.rs", "../lustr-native-core/src/library_artifact.rs", "../lustr-native-core/src/metadata_archive.rs",
-              "../lustr-native-core/src/unit_object.rs", "../lustr-native-core/src/unit_publication.rs"]
+              "../lustr-native-core/src/unit_object.rs", "../lustr-native-core/src/unit_publication.rs",
+              "../lustr-native-core/src/publication_order.rs"]
     files += shared
     actual = {path: hashlib.sha256((root / qualifier / path).read_bytes()).hexdigest() for path in files}
     require(record.get("adapted_sources_sha256") == actual,

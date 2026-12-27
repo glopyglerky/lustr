@@ -251,17 +251,16 @@ pub(crate) fn parse_root(l: &lexer::Lexed, i: &intern::Interner, k: &intern::Kno
     let complement_attr = |at: usize| {
         diag::not_yet("L0508", t[at].span, "this library's crate attribute").requiring_rust_complement()
     };
-    let crate::parser::LibraryPolicy { tokens: start, attrs: mut policy, no_std } = crate::parser::library_policy(l, i);
+    let policy = crate::parser::library_policy(l, i);
+    let start = policy.tokens;
     if standard && inner_attr(start) {
         return Err(complement_attr(start));
     }
-    if !standard && !no_std {
+    if !standard && !policy.no_std {
         return Err(diag::Diag::new("L0508", t.first().map_or(diag::Span::default(), |token| token.span),
             "native library requires its original #![no_std] root policy", "Retain the original crate policy."));
     }
-    let mut ast = crate::parser::parse_items(l, start..t.len(), i, k)?;
-    policy.append(&mut ast.inner_attrs);
-    ast.inner_attrs = policy;
+    let ast = crate::parser::parse_library(l, i, k, policy)?;
     // The native artifact writer represents closed function declarations.
     // Let Rust own generic declarations before native bodies are checked.
     if standard && let Some(item) = ast.items.iter().find(|item| matches!(&item.kind,
@@ -274,7 +273,7 @@ pub(crate) fn parse_root(l: &lexer::Lexed, i: &intern::Interner, k: &intern::Kno
 
 // An exact builtin resolution, never a method's spelling. These operations
 // cannot panic on any input and need no additional runtime symbol.
-fn total_integer_method(builtin: check::Builtin) -> Option<usize> {
+pub(super) fn total_integer_method(builtin: check::Builtin) -> Option<usize> {
     use check::Builtin::*;
     match builtin {
         WrappingNeg => Some(0),

@@ -43,26 +43,168 @@ pub(crate) enum Replacement {
     Incomplete { replaced:usize, error:io::Error },
     DurabilityUnknown(io::Error),
 }
-pub(crate) fn replace_set(files:&[(&Path,&Path)])->io::Result<Replacement> {
-    if files.is_empty(){return Err(io::Error::other("empty replacement set"));}
-    let parent=files[0].1.parent().ok_or_else(||io::Error::other("output parent required"))?;
-    let directory=fs::File::open(parent)?;
-    for (source,output) in files {
-        if output.parent()!=Some(parent) || source.parent().and_then(Path::parent)!=Some(parent) {
-            return Err(io::Error::other("replacement staging must share the selected output filesystem"));
+#[path = "publication_order.rs"]
+mod order;
+
+type Transfer<'a> = (&'a Path, &'a Path);
+
+/// Only a preflighted batch can drive renames. The private, non-Clone
+/// token owns its directory handle and is consumed by one attempt.
+struct Prepared<'a> {
+    primary: Transfer<'a>,
+    sidecars: &'a [Transfer<'a>],
+    directory: fs::File,
+}
+
+impl<'a> Prepared<'a> {
+    fn prepare(primary: Transfer<'a>, sidecars: &'a [Transfer<'a>]) -> io::Result<Self> {
+        let parent = primary.1.parent().ok_or_else(|| io::Error::other("output parent required"))?;
+        let directory = fs::File::open(parent)?;
+        let mut staged_dir = None;
+        for (i, &(source, output)) in sidecars.iter().chain([&primary]).enumerate() {
+            let stage = source.parent().ok_or_else(|| io::Error::other("staging directory required"))?;
+            if output.parent() != Some(parent) || stage.parent() != Some(parent) ||
+                source.file_name().is_none() || output.file_name().is_none() {
+                return Err(io::Error::other("replacement staging must share the selected output filesystem"));
+            }
+            if sidecars[..i].iter().any(|&(s, o)| s == source || o == output) {
+                return Err(io::Error::other("duplicate replacement source or destination"));
+            }
+            if staged_dir != Some(stage) {
+                if !fs::symlink_metadata(stage)?.file_type().is_dir() {
+                    return Err(io::Error::other("staging path is not a directory"));
+                }
+                staged_dir = Some(stage);
+            }
+            match fs::symlink_metadata(output) {
+                Ok(meta) if !meta.file_type().is_file() => return Err(io::Error::other("output is not a regular file")),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            if !fs::symlink_metadata(source)?.file_type().is_file() {
+                return Err(io::Error::other("staged output is not a regular file"));
+            }
+            fs::File::open(source)?.sync_all()?;
         }
-        match fs::symlink_metadata(output) {
-            Ok(meta) if !meta.file_type().is_file()=>return Err(io::Error::other("output is not a regular file")),
-            Ok(_)=>{},
-            Err(error) if error.kind()==io::ErrorKind::NotFound=>{},
-            Err(error)=>return Err(error),
-        }
-        fs::File::open(source)?.sync_all()?;
+        Ok(Self { primary, sidecars, directory })
     }
-    for (index,(source,output)) in files.iter().enumerate() {
-        if let Err(error)=fs::rename(source,output) {
-            return if index==0{Err(error)}else{Ok(Replacement::Incomplete{replaced:index,error})};
+
+    fn commit(self, mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+              sync: impl Fn(&fs::File) -> io::Result<()>) -> io::Result<Replacement> {
+        use order::{Decision, Step};
+        let count = self.sidecars.len();
+        let mut step = order::first(count);
+        loop {
+            let result = match step {
+                Step::Sidecar(index) => {
+                    let (from, to) = self.sidecars[index];
+                    rename(from, to)
+                }
+                Step::Primary => rename(self.primary.0, self.primary.1),
+                Step::Sync => sync(&self.directory),
+            };
+            match order::advance(count, step, result.is_ok()) {
+                Decision::Continue(next) => step = next,
+                Decision::Failed(0) => return Err(result.unwrap_err()),
+                Decision::Failed(replaced) => return Ok(Replacement::Incomplete { replaced, error: result.unwrap_err() }),
+                Decision::DurabilityUnknown => return Ok(Replacement::DurabilityUnknown(result.unwrap_err())),
+                Decision::Durable => return Ok(Replacement::Durable),
+                Decision::Invalid => return Err(io::Error::other("invalid publication state")),
+            }
         }
     }
-    Ok(match directory.sync_all(){Ok(())=>Replacement::Durable,Err(error)=>Replacement::DurabilityUnknown(error)})
+}
+
+/// Sidecars must precede the single Cargo-consumable output. No caller
+/// constructs an ordering vector or receives a reusable permission to commit.
+pub(crate) fn replace_set(primary: Transfer<'_>, sidecars: &[Transfer<'_>]) -> io::Result<Replacement> {
+    Prepared::prepare(primary, sidecars)?.commit(|from, to| fs::rename(from, to), fs::File::sync_all)
+}
+
+#[cfg(test)]
+mod replacement_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn every_rename_and_sync_boundary_is_terminal_on_failure() {
+        let root = std::env::temp_dir().join(format!("lustr-order-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        for sidecars in 0..=2 {
+            for fail in 0..=sidecars + 2 {
+                let parent = root.join(format!("{sidecars}-{fail}"));
+                let stage = parent.join("stage");
+                fs::create_dir_all(&stage).unwrap();
+                let files: Vec<_> = (0..=sidecars).map(|i| {
+                    let src = stage.join(i.to_string());
+                    let dst = parent.join(i.to_string());
+                    fs::write(&src, format!("new{i}")).unwrap();
+                    fs::write(&dst, "old").unwrap();
+                    (src, dst)
+                }).collect();
+                let batch: Vec<_> = files.iter().map(|(a,b)| (a.as_path(), b.as_path())).collect();
+                let next = Cell::new(0usize);
+                let visit = || {
+                    let i = next.get();
+                    next.set(i + 1);
+                    if i == fail { Err(io::Error::other("injected")) } else { Ok(()) }
+                };
+                let outcome = Prepared::prepare(batch[sidecars], &batch[..sidecars]).unwrap()
+                    .commit(|a,b| {
+                        assert_eq!((a,b), batch[next.get()]);
+                        visit()?;
+                        fs::rename(a,b)
+                    }, |_| {
+                        assert_eq!(next.get(), sidecars+1);
+                        visit()
+                    });
+                assert_eq!(next.get(), (fail+1).min(sidecars+2));
+                match outcome {
+                    Err(e) => { assert_eq!(fail, 0); assert_eq!(e.to_string(), "injected"); }
+                    Ok(Replacement::Incomplete { replaced, error }) => {
+                        assert!(fail > 0 && fail <= sidecars);
+                        assert_eq!(replaced, fail);
+                        assert_eq!(error.to_string(), "injected");
+                    }
+                    Ok(Replacement::DurabilityUnknown(e)) => {
+                        assert_eq!(fail, sidecars+1);
+                        assert_eq!(e.to_string(), "injected");
+                    }
+                    Ok(Replacement::Durable) => assert_eq!(fail, sidecars+2),
+                }
+                for (i, (a,b)) in files.iter().enumerate() {
+                    assert_eq!(a.exists(), i >= fail);
+                    let expected = if i < fail { format!("new{i}") } else { "old".to_owned() };
+                    assert_eq!(fs::read_to_string(b).unwrap(), expected);
+                }
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reject_aliases_and_symlinks_before_any_replacement() {
+        let root = std::env::temp_dir().join(format!("lustr-preflight-{}", std::process::id()));
+        let stage = root.join("stage");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&stage).unwrap();
+        let (a,b) = (stage.join("a"),stage.join("b"));
+        let (x,y) = (root.join("x"),root.join("y"));
+        fs::write(&a,"a").unwrap();
+        fs::write(&b,"b").unwrap();
+        fs::write(&x,"old").unwrap();
+        assert!(replace_set((&a,&x), &[(&a,&y)]).is_err());
+        assert!(replace_set((&b,&x), &[(&a,&x)]).is_err());
+        std::os::unix::fs::symlink(&x,&y).unwrap();
+        assert!(replace_set((&b,&y), &[(&a,&x)]).is_err());
+        fs::remove_file(&y).unwrap();
+        fs::remove_file(&b).unwrap();
+        std::os::unix::fs::symlink(&a,&b).unwrap();
+        assert!(replace_set((&b,&y), &[(&a,&x)]).is_err());
+        assert_eq!(fs::read_to_string(&x).unwrap(),"old");
+        assert!(a.exists() && !y.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

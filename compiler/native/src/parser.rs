@@ -42,42 +42,66 @@ type PResult<T> = Result<T, Diag>;
 
 pub(crate) struct LibraryPolicy {
     pub tokens: usize,
-    pub attrs: Vec<Attr>,
     pub no_std: bool,
+    pub forbid_unsafe: bool,
+    no_std_at: Option<(usize, usize)>,
 }
 
 /// The closed crate policy understood by the native artifact writer. The
 /// discovery prelude and the root parser must agree even if the lint precedes
 /// no_std. Stop at any other attribute and leave it to the ordinary owner.
 pub(crate) fn library_policy(lexed: &Lexed, interner: &Interner) -> LibraryPolicy {
-    let mut attrs = Vec::new();
     let mut pos = 0;
-    let mut no_std = false;
+    let mut index = 0;
+    let mut no_std_at = None;
+    let mut forbid_unsafe = false;
     while let [pound, bang, open, name, rest @ ..] = &lexed.tokens[pos..] {
         if pound.tok != Tok::Pound || bang.tok != Tok::Bang || open.tok != Tok::LBracket {
             break;
         }
         let Tok::Ident(symbol, _) = name.tok else { break };
-        let (input, close, len) = match (interner.get(symbol), rest) {
-            ("no_std", [close, ..]) if close.tok == Tok::RBracket && !no_std => {
-                no_std = true;
-                (AttrInput::None, close, 5)
+        pos += match (interner.get(symbol), rest) {
+            ("no_std", [close, ..]) if close.tok == Tok::RBracket && no_std_at.is_none() => {
+                no_std_at = Some((pos, index));
+                5
             }
-            // Lust's unsafe rejection enforces this exact deny policy. Do
-            // not extend this to forbid, which also constrains nested allows.
-            ("deny", [left, lint, right, close, ..])
+            ("doc", [eq, content, close, ..])
+                if eq.tok == Tok::Eq && matches!(content.tok, Tok::DocStr(_) | Tok::Str(..)) && close.tok == Tok::RBracket => 7,
+            (level @ ("deny" | "forbid"), [left, lint, right, close, ..])
                 if left.tok == Tok::LParen && right.tok == Tok::RParen && close.tok == Tok::RBracket
                     && matches!(lint.tok, Tok::Ident(s, _) if interner.get(s) == "unsafe_code") =>
             {
-                (AttrInput::List(Delim::Paren, vec![TokenTree::Token(*lint)]), close, 8)
+                forbid_unsafe |= level == "forbid";
+                8
             }
             _ => break,
         };
-        attrs.push(Attr { style: AttrStyle::Inner, path: vec![PathSeg::plain(symbol)],
-            input, span: pound.span.to(close.span) });
-        pos += len;
+        index += 1;
     }
-    LibraryPolicy { tokens: pos, attrs, no_std }
+    LibraryPolicy { tokens: pos, no_std: no_std_at.is_some(), no_std_at, forbid_unsafe }
+}
+
+/// Parse the original attributes with the ordinary parser, including doc
+/// literals and nested lint overrides. Only the already recognized no_std
+/// marker is handled here. Its position and original span stay in the AST.
+pub(crate) fn parse_library(lexed: &Lexed, interner: &Interner, known: &Known, policy: LibraryPolicy) -> PResult<Ast> {
+    let mut tokens = lexed.tokens.clone();
+    let mut marker = None;
+    if let Some((at, index)) = policy.no_std_at {
+        let span = tokens[at].span.to(tokens[at + 4].span);
+        let Tok::Ident(symbol, _) = tokens[at + 3].tok else { unreachable!() };
+        marker = Some((index, Attr { style: AttrStyle::Inner, path: vec![PathSeg::plain(symbol)], input: AttrInput::None, span }));
+        tokens.drain(at..at+5);
+    }
+    let mut ast = parse_tokens(&tokens, lexed.strings.clone(), interner, known, &[], false, policy.forbid_unsafe)?;
+    if let Some((index, attr)) = marker {
+        ast.inner_attrs.insert(index, attr);
+    }
+    Ok(ast)
+}
+
+pub(crate) fn parse_under_forbid(lexed: &Lexed, interner: &Interner, known: &Known) -> PResult<Ast> {
+    parse_tokens(&lexed.tokens, lexed.strings.clone(), interner, known, &[], false, true)
 }
 
 mod attrs;
@@ -141,6 +165,7 @@ pub struct Parser<'a> {
     /// attributes, and macro calls do not reject in this mode; a macro
     /// call is one opaque node whose body is not parsed.
     cfg_syntax: bool,
+    forbid_unsafe: bool,
     /// True while a cfg syntax check parses one foreign item of an
     /// extern block, where a variadic `...` parameter is grammar.
     cfg_foreign: bool,
@@ -172,7 +197,7 @@ const MAX_AST_DEPTH: u32 = 16384;
 
 /// Parses a whole file (or chunk) into an `Ast`. Stops at the first error.
 pub fn parse(lexed: &Lexed, interner: &Interner, known: &Known) -> PResult<Ast> {
-    parse_tokens(&lexed.tokens, lexed.strings.clone(), interner, known, &[], false)
+    parse_tokens(&lexed.tokens, lexed.strings.clone(), interner, known, &[], false, false)
 }
 
 /// The file-level `allow` inner attributes a whole parse of `lexed`
@@ -198,6 +223,7 @@ pub fn leading_allows(lexed: &Lexed, interner: &Interner, known: &Known) -> Vec<
         block_inner_ok: false,
         depths: Depths::default(),
         cfg_syntax: false,
+        forbid_unsafe: false,
         cfg_foreign: false,
         split: None,
         in_body: false,
@@ -213,7 +239,7 @@ pub fn leading_allows(lexed: &Lexed, interner: &Interner, known: &Known) -> Vec<
 /// whole parse scopes the file's inner allows over them. A leading
 /// inner run in the piece itself still wins, as in `parse`.
 pub fn parse_seeded(lexed: &Lexed, interner: &Interner, known: &Known, seed_allows: &[Attr]) -> PResult<Ast> {
-    parse_tokens(&lexed.tokens, lexed.strings.clone(), interner, known, seed_allows, false)
+    parse_tokens(&lexed.tokens, lexed.strings.clone(), interner, known, seed_allows, false, false)
 }
 
 /// Parses the whole items in `lexed.tokens[range]` into their own `Ast`, as `parse` parses
@@ -251,7 +277,7 @@ pub fn parse_items_seeded(
         let end = v.last().map_or(Span::default(), |t| t.span);
         v.push(Token { tok: Tok::Eof, span: Span { lo: end.hi, ..end } });
     }
-    parse_tokens(&v, lexed.strings[lo as usize..hi as usize].to_vec(), interner, known, seed_allows, false)
+    parse_tokens(&v, lexed.strings[lo as usize..hi as usize].to_vec(), interner, known, seed_allows, false, false)
 }
 
 /// The item loop of `parse` over one token list (ending in `Eof`) and its string table.
@@ -262,6 +288,7 @@ fn parse_tokens(
     known: &Known,
     seed_allows: &[Attr],
     cfg_syntax: bool,
+    forbid_unsafe: bool,
 ) -> PResult<Ast> {
     let mut p = Parser {
         toks,
@@ -279,6 +306,7 @@ fn parse_tokens(
         block_inner_ok: false,
         depths: Depths::default(),
         cfg_syntax,
+        forbid_unsafe,
         cfg_foreign: false,
         split: None,
         in_body: false,
@@ -409,6 +437,7 @@ pub fn parse_body_seeded(
         block_inner_ok: false,
         depths: Depths::default(),
         cfg_syntax: false,
+        forbid_unsafe: false,
         cfg_foreign: false,
         split: None,
         in_body: false,
@@ -456,6 +485,7 @@ fn probe_with(toks: &[Token], strings: &[String], interner: &Interner, known: &K
         block_inner_ok: false,
         depths: Depths::default(),
         cfg_syntax: false,
+        forbid_unsafe: false,
         cfg_foreign: false,
         split: None,
         in_body: false,
@@ -496,6 +526,7 @@ pub fn probe_expr_end(toks: &[Token], strings: &[String], interner: &Interner, k
         block_inner_ok: false,
         depths: Depths::default(),
         cfg_syntax: false,
+        forbid_unsafe: false,
         cfg_foreign: false,
         split: None,
         in_body: false,
@@ -690,7 +721,7 @@ pub fn check_cfg_syntax(toks: &[Token], strings: &[String], interner: &Interner,
         trial.extend_from_slice(&node);
         trial.extend(template_toks(suffix, last_span));
         trial.push(Token { tok: Tok::Eof, span: Span { lo: last_span.hi, ..last_span } });
-        match parse_tokens(&trial, local_strings.clone(), interner, known, &[], true) {
+        match parse_tokens(&trial, local_strings.clone(), interner, known, &[], true, false) {
             Ok(_) => return Ok(()),
             Err(d) if d.code != "L0001" => return Ok(()),
             Err(d) => {
@@ -1819,6 +1850,13 @@ impl<'a> Parser<'a> {
             let k = self.known;
             if path.len() == 1 {
                 attrs::check_input(&name_text, &attr, self.interner)?;
+                if self.forbid_unsafe && matches!(name_text.as_str(), "allow" | "warn" | "expect")
+                    && attrs::contains_unsafe_code(&attr, self.interner)
+                {
+                    return Err(Diag::new("E0453", attr.span,
+                        format!("{name_text}(unsafe_code) incompatible with previous forbid"),
+                        "Remove the conflicting lint level."));
+                }
                 // A part of an item takes only the attributes its kind
                 // permits (`what` and `flags` say which part this is).
                 if !item_level {

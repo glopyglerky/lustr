@@ -1,0 +1,25 @@
+mod order {
+use vstd::prelude::*;
+
+verus! {
+    // The intended sequence is an arbitrary number of sidecars, a single
+    // primary file and a directory sync. Each success advances exactly one
+    // position. Every failure and every completed sync is terminal.
+    pub(super) open spec fn position(n: usize, step: Step) -> int {
+        match step {
+            Step::Sidecar(i) => i as int,
+            Step::Primary => n as int,
+            Step::Sync => n as int + 1,
+        }
+    }
+
+    pub(super) open spec fn valid(n: usize, step: Step) -> bool {
+        match step {
+            Step::Sidecar(i) => i < n,
+            _ => true,
+        }
+    }
+
+    /* production */
+}
+}

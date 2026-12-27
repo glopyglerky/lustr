@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Prove the actual publication decisions and termination witness checker. No solver runs in the compiler."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+SOURCE = HERE.parents[2] / "crates/lustr-native-core/src/publication_order.rs"
+RANKING = HERE.parents[2] / "compiler/native/src/driver/ranking.rs"
+TOOLCHAIN = "1.100.1"
+SPEC = {
+    "first": """ensures valid(sidecars, result), position(sidecars, result) == 0,""",
+    "advance": """ensures
+        match result {
+            Decision::Invalid => !valid(sidecars, step),
+            Decision::Continue(next) =>
+                valid(sidecars, step) && success && valid(sidecars, next) &&
+                position(sidecars, next) == position(sidecars, step) + 1,
+            Decision::Failed(count) =>
+                valid(sidecars, step) && !success && count <= sidecars &&
+                count as int == position(sidecars, step),
+            Decision::DurabilityUnknown =>
+                valid(sidecars, step) && !success && position(sidecars, step) == sidecars as int + 1,
+            Decision::Durable =>
+                valid(sidecars, step) && success && position(sidecars, step) == sidecars as int + 1,
+        },""",
+}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def generate(source):
+    # Verus receives the implementation verbatim, with a named result and
+    # a postcondition inserted into each signature. No body is translated.
+    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', source):
+        raise ValueError("unexpected proof escape or conditional compilation")
+    if source.count("fn ") != len(SPEC):
+        raise ValueError("publication decision inventory changed")
+    for name, ty in (("first", "Step"), ("advance", "Decision")):
+        old = f"-> {ty}\n// proof: {name}\n"
+        if source.count(old) != 1:
+            raise ValueError(f"missing or repeated {name} signature")
+        source = source.replace(old, f"-> (result: {ty})\n{SPEC[name]}\n")
+    template = (HERE / "order.rs.in").read_text()
+    if template.count("/* production */") != 1:
+        raise ValueError("proof template changed")
+    return template.replace("/* production */", source.replace("//!", "//"))
+
+
+def ranking_proof(source):
+    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', source) or source.count("fn ") != 1:
+        raise ValueError("unexpected ranking checker inventory")
+    annotations = {
+        "-> bool\n// proof: validates": """-> (result: bool)
+        ensures result ==> (ranks.len() == edges.len() &&
+            forall|i:int| 0 <= i < edges.len() ==> valid_row(edges, ranks, i)),""",
+        "// proof: vertices": """invariant
+            ranks.len() == edges.len(), i <= edges.len(),
+            forall|k:int| 0 <= k < i ==> valid_row(edges, ranks, k),
+        decreases edges.len() - i,""",
+        "// proof: outgoing": """invariant
+            ranks.len() == edges.len(), i < edges.len(), outgoing == &edges[i as int],
+            j <= outgoing.len(),
+            forall|k:int| 0 <= k < i ==> valid_row(edges, ranks, k),
+            forall|k:int| 0 <= k < j ==> decreasing(ranks, i as int, #[trigger] outgoing[k]),
+        decreases outgoing.len() - j,""",
+    }
+    for marker, spec in annotations.items():
+        if source.count(marker) != 1:
+            raise ValueError("ranking checker proof marker changed")
+        source = source.replace(marker, spec)
+    template = (HERE / "ranking.rs.in").read_text()
+    if template.count("/* production */") != 1:
+        raise ValueError("ranking template changed")
+    return template.replace("/* production */", source.replace("//!", "//"))
+
+
+def prove(root, output):
+    pins = (HERE / "checker.sha256").read_text()
+    for line in pins.splitlines():
+        expected, name = line.split()
+        if digest((root / name).read_bytes()) != expected:
+            raise ValueError("unrecognized checker component " + name)
+    source = SOURCE.read_text()
+    ranking = RANKING.read_text()
+    proof = generate(source) + ranking_proof(ranking)
+    if proof.count("ranks[i] <= ranks[to]") != 1:
+        raise ValueError("ranking control missing")
+    weak = proof.replace("ranks[i] <= ranks[to]", "ranks[i] < ranks[to]")
+    fault = "if success { Decision::Durable } else { Decision::DurabilityUnknown }"
+    if proof.count(fault) != 1:
+        raise ValueError("missing durability control")
+    faulty = proof.replace(fault, "Decision::Durable")
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "RUSTUP_HOME", "CARGO_HOME") if key in os.environ}
+    env.update(RUSTUP_TOOLCHAIN=TOOLCHAIN, VERUS_Z3_PATH=str(root / "z3"))
+    with tempfile.TemporaryDirectory(prefix="publication-proof-") as tmp:
+        for name, text, expected, phrase in [
+            ("order", proof, 0, "6 verified, 0 errors"),
+            ("equal_ranks", weak, 1, "invariant not satisfied"),
+            ("false_success", faulty, 1, "postcondition not satisfied"),
+        ]:
+            path = Path(tmp) / (name + ".rs")
+            path.write_text(text)
+            result = subprocess.run([root / "verus", "--crate-type", "lib", path.name],
+                                    env=env, cwd=tmp, text=True, capture_output=True, timeout=180)
+            messages = result.stdout + result.stderr
+            if result.returncode != expected or phrase not in messages:
+                raise RuntimeError(messages)
+    record = dict(schema="lustr-publication-proof-v1", source_sha256=digest(source.encode()),
+                  proof_sha256=digest(proof.encode()), checker_manifest_sha256=digest(pins.encode()),
+                  toolchain=TOOLCHAIN, verified=["first", "advance", "validates", "path_bound"], false_success_rejected=True,
+                  rank_source_sha256=digest(ranking.encode()), equal_ranks_rejected=True,
+                  filesystem_verified=False, full_compiler_verified=False)
+    text = json.dumps(record, indent=2, sort_keys=True)
+    if output:
+        with output.open("x") as stream:
+            print(text, file=stream)
+    print(text)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verus-root", required=True, type=Path)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    prove(args.verus_root.resolve(strict=True), args.output)

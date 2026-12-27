@@ -3688,9 +3688,10 @@ fn resolve_one(
     if !diags.is_empty() {
         return Err(OneError { diags, seen: seen_of(&discs), std_asks });
     }
-    let prelude = if (cargo_test || root_parser.is_some())
-        && let Some(lexed) = discs[0].lexed.as_ref()
-        && parser::library_policy(lexed, interner).no_std
+    let policy = (cargo_test || root_parser.is_some()).then(|| discs[0].lexed.as_ref()).flatten()
+        .map(|lexed| parser::library_policy(lexed, interner));
+    let forbid_unsafe = policy.as_ref().is_some_and(|p| p.forbid_unsafe);
+    let prelude = if policy.as_ref().is_some_and(|p| p.no_std) && let Some(lexed) = discs[0].lexed.as_ref()
     {
         tables.core_prelude_roots.push(job.root_module);
         core_prelude_externs(lexed, &input.env, interner, known)
@@ -3979,6 +3980,8 @@ fn resolve_one(
         let segments = if keep { vec![0..lexed.tokens.len()] } else { item_segments(&lexed.tokens, interner) };
         let asts: Vec<Ast> = if let Some(parse) = root_parser.filter(|_| disc.file_id == root_file_id) {
             vec![parse(&lexed, interner, known)?]
+        } else if forbid_unsafe {
+            vec![parser::parse_under_forbid(&lexed, interner, known)?]
         } else if segments.len() == 1 {
             vec![parser::parse(&lexed, interner, known)?]
         } else {

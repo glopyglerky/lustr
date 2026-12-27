@@ -214,7 +214,7 @@ def metadata_research_controls():
         shared = root / "crates/lustr-native-core/src"
         shared.mkdir(parents=True)
         for name in ("library_history.rs", "library_artifact.rs", "metadata_archive.rs",
-                     "unit_object.rs", "unit_publication.rs"):
+                     "unit_object.rs", "unit_publication.rs", "publication_order.rs"):
             shutil.copyfile(ROOT / "crates/lustr-native-core/src" / name, shared / name)
 
         def checked():

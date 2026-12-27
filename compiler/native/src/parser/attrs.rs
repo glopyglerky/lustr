@@ -222,3 +222,9 @@ fn lint_path(piece: &[TokenTree], interner: &Interner) -> Option<String> {
     (!out.is_empty() && !out.ends_with("::")).then_some(out)
 }
 
+
+
+pub(super) fn contains_unsafe_code(attr: &Attr, interner: &Interner) -> bool {
+    let AttrInput::List(Delim::Paren, trees) = &attr.input else { return false };
+    comma_pieces(trees).iter().any(|piece| lint_path(piece, interner).as_deref() == Some("unsafe_code"))
+}

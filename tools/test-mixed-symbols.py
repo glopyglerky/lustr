@@ -239,6 +239,7 @@ class MixedSymbolTests(unittest.TestCase):
             Path("crates/lustr-native-core/src/public_metadata_query.rs"),
             Path("crates/lustr-native-core/src/unit_object.rs"),
             Path("crates/lustr-native-core/src/unit_publication.rs"),
+            Path("crates/lustr-native-core/src/publication_order.rs"),
             Path("upstream/metadata-artifact-tools.json"),
             Path("docs/compiler-set/evidence/metadata-sdk-receipt-20261120/receipt.json"),
         )

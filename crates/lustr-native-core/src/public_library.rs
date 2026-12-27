@@ -46,6 +46,44 @@ impl ImportFailure {
     }
 }
 
+// Proofs are capabilities held by this compiler process. A file claiming
+// to carry a proof is never an authority. Both halves of a linked input
+// must match a pair actually proved and published together by this worker.
+type VerifiedInput = (String, Option<String>);
+static VERIFIED: std::sync::Mutex<std::collections::BTreeSet<VerifiedInput>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn require_verified(import: &imports::Import, archive: Option<&[u8]>) -> Result<VerifiedInput, String> {
+    let metadata = import.embedded_archive.as_ref().map_or_else(
+        || hash(&import.metadata), |embedded| hash(embedded),
+    );
+    let archive = archive.map(hash);
+    let identity = (metadata, archive);
+    if !VERIFIED.lock().map_err(|_| "verification state unavailable")?.contains(&identity) {
+        return Err(format!("verification requires a current proof of {} in this worker", import.facts.alias));
+    }
+    Ok(identity)
+}
+
+fn record_proof(req: &driver::Request, proof: &driver::purity::Certificate,
+                source_sha256: &str, inputs: &[VerifiedInput], outputs: &[&[u8]]) -> Result<(), String> {
+    if let Some((_, path)) = req.client.env.iter().flatten().find(|(k, _)| k == "LUSTR_PROOF_PATH") {
+        let mut out = fs::OpenOptions::new().create(true).append(true).open(path)
+            .map_err(|e| format!("write verification record: {e}"))?;
+        writeln!(out, "{}", json!({
+            "schema": "lustr-purity-v1", "crate": req.session.library.as_ref().unwrap().crate_name,
+            "mode": if req.cmd == driver::Cmd::Check { "check" } else { "build" },
+            "root_source_sha256": source_sha256,
+            "dependencies": inputs.iter().map(|(metadata, archive)|
+                json!({"metadata_input_sha256":metadata, "archive_sha256":archive})).collect::<Vec<_>>(),
+            "functions": proof.functions, "blocks": proof.blocks, "checked": proof.checked,
+            "artifact_sha256": outputs.iter().map(|data| hash(data)).collect::<Vec<_>>(),
+            "scope": "scalar-ir-total-pure", "backend_verified": false,
+        })).map_err(|e| format!("write verification record: {e}"))?;
+    }
+    Ok(())
+}
+
 fn hash(bytes:&[u8])->String {Sha256::digest(bytes).iter().map(|b|format!("{b:02x}")).collect()}
 fn write_new(path:&Path,bytes:&[u8])->Result<(),String>{
     let mut file=fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|format!("create {}: {e}",path.display()))?;
@@ -235,6 +273,16 @@ impl Owner {
         if self.executable.is_some() {
             return self.compile_executable(req, session, serial, None);
         }
+        let mut verified_inputs = Vec::new();
+        if req.library_options.verify_pure {
+            session.caches.purity.certificate = None;
+            for dep in self.imported.iter().flat_map(|group| &group.crates) {
+                match require_verified(dep, None) {
+                    Ok(input) => verified_inputs.push(input),
+                    Err(reason) => return failed(req, &ImportFailure::Invalid(reason)),
+                }
+            }
+        }
         self.artifacts.begin_request();
         session.configure_library_history(self.artifacts.policy());
         let report_root=req.client.env.as_ref().and_then(|env|env.iter().find(|(name,_)|name=="LUSTR_LIBRARY_REPORT_DIR").map(|(_,value)|PathBuf::from(value)));
@@ -300,6 +348,10 @@ impl Owner {
             };
             if let Some(start)=native_start{report["timings_ns"]["native"]=json!(start.elapsed().as_nanos().min(u64::MAX as u128) as u64);}
             session.prune_library_history();
+            let proof = if response.code == 0 && req.library_options.verify_pure {
+                Some(session.caches.purity.certificate.take().ok_or("verification has no current proof")?)
+            } else { None };
+
             let state=session.library_state().ok_or("library native state disappeared")?;
             dependency_lint_ready=state.dependency_lint_ready;
             import_used = state.extern_used_on_error;
@@ -320,6 +372,7 @@ impl Owner {
                 return Ok(());
             }
             let artifact_start=observed.then(std::time::Instant::now);
+            let verified_source = proof.as_ref().map(|_| hash(state.source.as_bytes()));
             let family = state.completed_family();
             let functions = state.completed_functions()
                 .ok_or("native library returned no completed declarations")?;
@@ -392,10 +445,13 @@ impl Owner {
                 let publication=(||->Result<(),String>{
                     let staged=paths.iter().map(|p|staging.join(p.file_name().unwrap())).collect::<Vec<_>>();
                     for (path,bytes) in staged.iter().zip(expected){write_new(path,bytes)?;}
-                    // The artifact Cargo consumes is installed last.
-                    let order: &[usize] = if check { &[0, 1] } else { &[1, 2, 0] };
-                    let pairs: Vec<_> = order.iter().map(|&i| (staged[i].as_path(), paths[i].as_path())).collect();
-                    match publication::replace_set(&pairs).map_err(|e|format!("replace library output set: {e}"))? {
+                    let transfer = |i: usize| (staged[i].as_path(), paths[i].as_path());
+                    let published = if check {
+                        publication::replace_set(transfer(1), &[transfer(0)])
+                    } else {
+                        publication::replace_set(transfer(0), &[transfer(1), transfer(2)])
+                    };
+                    match published.map_err(|e|format!("replace library output set: {e}"))? {
                         publication::Replacement::Durable=>{
                             report["publication_count"]=json!(paths.len());report["publication_state"]=json!("durable");
                             if let Some(artifact) = &linked {
@@ -415,6 +471,19 @@ impl Owner {
             }
             if matches && let Some(artifact) = &linked {
                 self.artifacts.published(artifact.clone());session.library_published();
+            }
+            if let Some(proof) = proof {
+                let metadata = hash(expected[1]);
+                let archive = (!check).then(|| hash(expected[0]));
+                let mut verified = VERIFIED.lock().map_err(|_| "verification state unavailable")?;
+                if verified.len() > 8192 { verified.clear(); }
+                verified.insert((metadata.clone(), None));
+                if let Some(archive) = archive {
+                    verified.insert((metadata, Some(archive.clone())));
+                    verified.insert((archive.clone(), Some(archive)));
+                }
+                drop(verified);
+                record_proof(req, &proof, verified_source.as_deref().ok_or("missing verified library input")?, &verified_inputs, if check { &expected[1..2] } else { &expected[..2] })?;
             }
             if observed {report["outputs"]=output_records(paths,expected,emits);}
             if let Some(start)=publication_start{report["timings_ns"]["publication"]=json!(start.elapsed().as_nanos().min(u64::MAX as u128) as u64);}
@@ -485,6 +554,10 @@ impl Owner {
             if !version_supported(req) { return Err("executable SDK version differs from the pinned context".into()); }
             let key = req.session.library.as_ref().ok_or("executable context absent")?;
             let check = req.cmd == driver::Cmd::Check;
+            let verified_inputs = if req.library_options.verify_pure {
+                session.caches.purity.certificate = None;
+                executable.require_pure(!check)?
+            } else { Vec::new() };
             let emit = if check { "metadata" } else { "link" };
             let (dependencies, output) = key.executable_outputs(&req.out, check).ok_or("executable output plan changed")?;
             let filename = output.file_name().ok_or("executable output filename absent")?;
@@ -504,54 +577,64 @@ impl Owner {
             let result = (|| -> Result<driver::Response, String> {
                 let mut staged = req.clone();
                 staged.out = staged_output;
+                let mut verified_source = None;
                 let mut checked = 0;
                 let mut reused = false;
                 let mut source = None;
                 let mut inputs = vec![req.client.shown.as_deref().unwrap_or(&req.file).to_owned()];
                 let mut environment = BTreeMap::new();
                 let mut unused = Vec::new();
-                let macro_request = executable.macro_request();
-                let preparation = driver::prepare_library_import(&staged, session, executable, stdin);
-                let ran_procedural_macro = macro_request.map(|request| request.finish())
-                    .transpose().map_err(|error| error.to_string())?.unwrap_or(false);
-                let mut response = match preparation {
-                    driver::Preparation::Ready(mut prepared) => {
-                        let observed = prepared.executable_source_inputs()?;
-                        inputs.extend(observed.files);
-                        environment = observed.environment;
-                        if req.json && req.library_options.force_warn_unused_crate_dependencies {
-                            let used = prepared.executable_extern_uses().ok_or("executable extern lint form is not represented")?;
-                            unused = executable.unused_externs(&used);
-                        }
-                        checked = prepared.checked_functions().len();
-                        if check {
-                            prepared.emit()
-                        } else if !observed.has_include && !executable.has_procedural_macros()
-                            && let Some(cached) = &self.binary_output
-                            && cached.source.as_ref() == prepared.source() && cached.shown == req.client.shown
-                            && cached.debug == req.library_options.debug
-                            && cached.module_sources.same_sources(prepared.source_map())
-                            && cached.environment == environment {
-                            write_new(&staged.out, &cached.bytes)?;
-                            fs::set_permissions(&staged.out, fs::Permissions::from_mode(cached.mode)).map_err(|error|error.to_string())?;
-                            prepared.retain_executable_ir();
-                            reused = true;
-                            driver::Response::default()
-                        } else {
-                            if !observed.has_include && !executable.has_procedural_macros() {
-                                source = Some((Arc::<str>::from(prepared.source()), prepared.source_map().clone()));
+                let mut response = {
+                    let macro_request = executable.macro_request();
+                    let preparation = driver::prepare_library_import(&staged, session, executable, stdin);
+                    let ran_procedural_macro = macro_request.map(|request| request.finish())
+                        .transpose().map_err(|error| error.to_string())?.unwrap_or(false);
+                    let mut response = match preparation {
+                        driver::Preparation::Ready(mut prepared) => {
+                            if req.library_options.verify_pure {
+                                verified_source = Some(hash(prepared.source().as_bytes()));
                             }
-                            prepared.emit()
+                            let observed = prepared.executable_source_inputs()?;
+                            inputs.extend(observed.files);
+                            environment = observed.environment;
+                            if req.json && req.library_options.force_warn_unused_crate_dependencies {
+                                let used = prepared.executable_extern_uses().ok_or("executable extern lint form is not represented")?;
+                                unused = executable.unused_externs(&used);
+                            }
+                            checked = prepared.checked_functions().len();
+                            if check {
+                                prepared.emit()
+                            } else if !observed.has_include && !executable.has_procedural_macros()
+                                && let Some(cached) = &self.binary_output
+                                && cached.source.as_ref() == prepared.source() && cached.shown == req.client.shown
+                                && cached.debug == req.library_options.debug
+                                && cached.module_sources.same_sources(prepared.source_map())
+                                && cached.environment == environment {
+                                write_new(&staged.out, &cached.bytes)?;
+                                fs::set_permissions(&staged.out, fs::Permissions::from_mode(cached.mode)).map_err(|error|error.to_string())?;
+                                prepared.retain_executable_ir();
+                                reused = true;
+                                driver::Response::default()
+                            } else {
+                                if !observed.has_include && !executable.has_procedural_macros() {
+                                    source = Some((Arc::<str>::from(prepared.source()), prepared.source_map().clone()));
+                                }
+                                prepared.emit()
+                            }
                         }
+                        driver::Preparation::Complete(response) | driver::Preparation::Rejected(response)
+                            | driver::Preparation::Failed(response) | driver::Preparation::IntegrationIncomplete(response) => response,
+                    };
+                    if response.code == protocol::RUST_COMPLEMENT_REQUIRED && ran_procedural_macro {
+                        response.code = 4;
+                        response.stderr.push_str("error: the Rust complement cannot resume this request after native procedural macro execution\n");
                     }
-                    driver::Preparation::Complete(response) | driver::Preparation::Rejected(response)
-                        | driver::Preparation::Failed(response) | driver::Preparation::IntegrationIncomplete(response) => response,
+                    response
                 };
-                if response.code == protocol::RUST_COMPLEMENT_REQUIRED && ran_procedural_macro {
-                    response.code = 4;
-                    response.stderr.push_str("error: the Rust complement cannot resume this request after native procedural macro execution\n");
-                }
                 if response.code != 0 { return Ok(response); }
+                let proof = if req.library_options.verify_pure {
+                    Some(session.caches.purity.certificate.take().ok_or("verification has no current proof")?)
+                } else { None };
                 if !key.executable_dependencies.as_ref().is_some_and(|inputs| executable.unchanged(inputs, !check)) {
                     return Err("Cargo executable dependency changed during checking or linking".into());
                 }
@@ -568,14 +651,19 @@ impl Owner {
                 let published = if let Some(dependencies) = &dependencies {
                     let dep = stage.join(key.dep_info_name());
                     write_new(&dep, &dep_info(&[dependencies.clone(), output.clone()], &inputs, &environment)?)?;
-                    publication::replace_set(&[(&dep, dependencies), (&staged.out, &output)])
+                    publication::replace_set((&staged.out, &output), &[(&dep, dependencies)])
                 } else {
-                    publication::replace_set(&[(&staged.out, &output)])
+                    publication::replace_set((&staged.out, &output), &[])
                 };
                 match published.map_err(|error| format!("replace native executable: {error}"))? {
                     publication::Replacement::Durable => {}
                     publication::Replacement::Incomplete { replaced, error } => return Err(format!("executable publication stopped after {replaced} files: {error}")),
                     publication::Replacement::DurabilityUnknown(error) => return Err(format!("executable publication durability unknown: {error}")),
+                }
+                if let Some(proof) = proof {
+                    if req.client.env.iter().flatten().any(|(k, _)| k == "LUSTR_PROOF_PATH") {
+                        record_proof(req, &proof, verified_source.as_deref().ok_or("missing verified executable input")?, &verified_inputs, &[&fs::read(&output).map_err(|e| format!("read verified artifact: {e}"))?])?;
+                    }
                 }
                 let outputs = dependencies.iter().map(|path| (path, "dep-info")).chain([(&output, emit)]);
                 if let Some(completed) = completed { self.binary_output = Some(completed); }

@@ -1,0 +1,39 @@
+mod ranking {
+use vstd::prelude::*;
+verus! {
+    pub(super) open spec fn decreasing(ranks: &[usize], i: int, to: usize) -> bool {
+        0 <= i < ranks.len() && to < ranks.len() && ranks[i] > ranks[to as int]
+    }
+    pub(super) open spec fn valid_row(edges: &[Vec<usize>], ranks: &[usize], i: int) -> bool {
+        0 <= i < edges.len() &&
+        forall|j:int| 0 <= j < edges[i].len() ==> decreasing(ranks, i, #[trigger] edges[i][j])
+    }
+    spec fn is_path(edges: &[Vec<usize>], path: Seq<usize>) -> bool {
+        (forall|i:int| 0 <= i < path.len() ==> #[trigger] path[i] < edges.len()) &&
+        (forall|i:int| 0 <= i < path.len()-1 ==>
+            edges[#[trigger] path[i] as int]@.contains(path[i+1]))
+    }
+    // A finite path can traverse at most the starting rank in edges.
+    // This rules out a reachable cycle even for an adversarial ranking.
+    proof fn path_bound(edges: &[Vec<usize>], ranks: &[usize], path: Seq<usize>, index: int)
+        requires
+            ranks.len() == edges.len(),
+            forall|i:int| 0 <= i < edges.len() ==> valid_row(edges, ranks, i),
+            0 <= index < path.len(),
+            is_path(edges, path),
+        ensures
+            path.len() - 1 - index <= ranks[path[index] as int] as int,
+        decreases path.len() - index,
+    {
+        if index + 1 < path.len() {
+            let from = path[index] as int;
+            assert(valid_row(edges, ranks, from));
+            assert(edges[from]@.contains(path[index+1]));
+            let j = choose|j:int| 0 <= j < edges[from].len() && edges[from][j] == path[index+1];
+            assert(decreasing(ranks, from, edges[from][j]));
+            path_bound(edges, ranks, path, index + 1);
+        }
+    }
+    /* production */
+}
+}

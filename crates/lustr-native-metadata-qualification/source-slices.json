@@ -33,7 +33,8 @@
     "../lustr-native-core/src/library_artifact.rs": "4a44bf32d776f771f4478733eecb7a62e5851dbe6b2571a7110f8931aa7c9de9",
     "../lustr-native-core/src/metadata_archive.rs": "84d4607e7ee2ee0b3806d9788c256581267a037c4644789e567ae2b21930aafd",
     "../lustr-native-core/src/unit_object.rs": "d43929971c980ec395913ce5f6cb13955e012e72ef2fcddcd14a24adaea1bd24",
-    "../lustr-native-core/src/unit_publication.rs": "035ee3f6a763a9562348f50476815bd24e7b6bc67a1a14a69edcd2fe8f44ae05"
+    "../lustr-native-core/src/unit_publication.rs": "885be53499086b2d4993c332dd17db99951e7865b3adf35af81d3b8c4767b84b",
+    "../lustr-native-core/src/publication_order.rs": "00476460e402d556ea806d1c16719dcfe26eb363b61dfdad333383419e9de026"
   },
   "retained_native_caller_authored": true,
   "retained_native_qualification": "Current shared extraction requires exact-source hosted qualification; previous source results remain scoped to their original callers."

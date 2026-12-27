@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 FILES=[
  "Cargo.toml","Cargo.lock","build.rs","src/lib.rs","src/main.rs","src/native_queries.rs","src/library_contract.rs","src/library_request.rs",
  "compiler/native/Cargo.toml","compiler/native/Cargo.lock","compiler/native/build.rs",
- "compiler/native/src/main.rs","compiler/native/src/parser.rs","compiler/native/src/protocol.rs","compiler/native/src/daemon.rs","compiler/native/src/diag.rs",
+ "compiler/native/src/main.rs","compiler/native/src/parser.rs","compiler/native/src/parser/attrs.rs","compiler/native/src/protocol.rs","compiler/native/src/daemon.rs","compiler/native/src/diag.rs",
  "compiler/native/src/cgen.rs","compiler/native/src/cgen/ll.rs","compiler/native/src/cgen/ll_debug.rs",
  "compiler/native/src/expand/builtin.rs","compiler/native/src/expand/mod.rs",
  "compiler/native/src/def.rs","compiler/native/src/check/collect.rs",
@@ -16,6 +16,7 @@ FILES=[
  "compiler/native/src/runtime/panic.c",
  "compiler/native/src/driver/mod.rs","compiler/native/src/driver/cache.rs","compiler/native/src/driver/compile.rs","compiler/native/src/driver/session.rs",
  "compiler/native/src/driver/imports.rs","compiler/native/src/resolve/worklist.rs","compiler/native/src/resolve/imports.rs",
+ "compiler/native/src/driver/purity.rs","compiler/native/src/driver/ranking.rs",
  "compiler/native/src/driver/graph.rs","compiler/native/src/check/generics.rs",
  "compiler/native/src/check/prog_shift.rs","compiler/native/src/check/delta_audit.rs",
  "compiler/native/src/borrowck/regions/supers.rs",
@@ -27,7 +28,7 @@ FILES=[
  "crates/lustr-native-core/src/public_library_imports.rs", "crates/lustr-native-core/src/public_library.rs","crates/lustr-native-core/src/public_library_import.rs",
  "crates/lustr-native-core/src/public_executable_import.rs","crates/lustr-native-core/src/public_macro_import.rs",
  "crates/lustr-native-core/src/public_metadata_query.rs",
- "crates/lustr-native-core/src/unit_object.rs","crates/lustr-native-core/src/unit_publication.rs",
+ "crates/lustr-native-core/src/unit_object.rs","crates/lustr-native-core/src/unit_publication.rs","crates/lustr-native-core/src/publication_order.rs",
  "crates/lustr-native-core/src/native_object.rs","crates/lustr-native-core/src/mixed_unit.rs",
  "crates/lustr-native-core/LICENSE-LLVM","crates/lustr-metadata-encoder/Cargo.toml",
  "crates/lustr-metadata-encoder/src/lib.rs","crates/lustr-metadata-encoder/src/encode.rs",
@@ -56,7 +57,7 @@ def update():
     path=qualifier/"source-slices.json";data=json.loads(path.read_text())
     files=["Cargo.toml","Cargo.lock","build.rs"]+sorted(str(p.relative_to(qualifier)) for p in (qualifier/"src").rglob("*.rs"))
     files+=["../lustr-native-core/src/library_history.rs","../lustr-native-core/src/library_artifact.rs","../lustr-native-core/src/metadata_archive.rs",
-            "../lustr-native-core/src/unit_object.rs","../lustr-native-core/src/unit_publication.rs"]
+            "../lustr-native-core/src/unit_object.rs","../lustr-native-core/src/unit_publication.rs","../lustr-native-core/src/publication_order.rs"]
     data["adapted_sources_sha256"]={p:sha(qualifier/p) for p in files};write(path,data)
     record={
       "schema":"lustr-public-library-integration-v1","rust_revision":"5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",

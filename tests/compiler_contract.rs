@@ -899,6 +899,17 @@ pub fn choose(x: u32) -> u32 { transform(x, 10) }
     let reordered = provider.replace("#![no_std]\n#![deny(unsafe_code)]", "#![deny(unsafe_code)]\n#![no_std]");
     assert_eq!(invoke("lint-first", &reordered, "run", true), initial);
     assert_eq!(invoke("std", &provider.replace("#![no_std]\n", ""), "run", true), initial);
+    let strict = provider.replace("#![deny(unsafe_code)]", "//! Policy\n#![forbid(unsafe_code)]");
+    assert_eq!(invoke("documented", &strict, "run", true), initial);
+    let first = strict.replace("#![no_std]\n", "/*! Header */\n").replace("fn transform", "#![no_std]\nfn transform");
+    assert_eq!(invoke("docs-first", &first, "run", true), initial);
+    for level in ["allow", "warn", "expect"] {
+        let weakened = strict.replace("pub fn choose", &format!("#[{level}(unsafe_code)]\npub fn choose"));
+        invoke(level, &weakened, "check", false);
+    }
+    f.source("src/child.rs", "#[allow(unsafe_code)] pub fn child() {}");
+    invoke("weakened-module", &format!("{strict}\nmod child;\n"), "check", false);
+    invoke("forbid-block", &strict.replace("!x", "unsafe { !x }"), "check", false);
     assert_eq!(invoke("repair", provider, "run", true), initial);
 }
 
@@ -4711,4 +4722,81 @@ fn cargo_local_reference_family_preserves_lifetimes_and_definition_order() {
         let record = serde_json::from_str::<serde_json::Value>(row).unwrap();
         assert!(matches!(record["engine"].as_str(), Some("lust" | "lust-failed")), "{row}");
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs() {
+    let f = Fixture::new("cargo-purity");
+    f.source("Cargo.toml", "[package]\nname=\"client\"\nversion=\"0.0.0\"\nedition=\"2024\"\n[workspace]\n[dependencies]\npolicy={path=\"policy\"}\n");
+    f.source("policy/Cargo.toml", "[package]\nname=\"policy\"\nversion=\"0.0.0\"\nedition=\"2024\"\n");
+    let provider = "#![no_std]\npub fn accept(n: u32) -> bool { n < 100 }\n";
+    f.source("policy/src/lib.rs", provider);
+    let main = "fn main() { let _ok = policy::accept(42); }\n";
+    f.source("src/main.rs", main);
+    let record = f.root.join("proofs.jsonl");
+    let binary = f.root.join("target/debug/client");
+    let run = |stage: &str, op: &str, expected: Option<&str>, worker: &str| {
+        let before = std::fs::read(&binary).ok();
+        let output = f.invoke(&format!("{stage}-{op}"), f.native_cargo()
+            .env("LUST_DAEMON_IDLE", "120")
+            .env("LUST_DAEMON_SOCKET", f.root.join(worker))
+            .env("LUSTR_PROOF_PATH", &record)
+            .env("RUSTFLAGS", "--lustr-verify=pure")
+            .args([op, "--offline"]));
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(if expected.is_some() { 101 } else { 0 }), "{stage}-{op}: {errors}");
+        assert!(!errors.contains("Rust driver requested"));
+        if let Some(diagnostic) = expected {
+            assert!(errors.contains(diagnostic), "{stage}-{op}: {errors}");
+            assert_eq!(std::fs::read(&binary).ok(), before);
+        }
+    };
+    let proofs = || std::fs::read_to_string(&record).unwrap().lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>();
+    for op in ["check", "build"] {
+        run("prime", op, None, "worker.sock");
+        let rows = proofs();
+        assert_eq!(rows.len(), if op == "check" { 2 } else { 4 });
+        for (row, name) in rows[rows.len()-2..].iter().zip(["policy", "client"]) {
+            assert_eq!(row["schema"], "lustr-purity-v1");
+            assert_eq!(row["crate"], name);
+            assert_eq!(row["mode"], op);
+            assert_eq!(row["functions"], 1);
+            assert!(row["blocks"].as_u64().unwrap() >= 1);
+            assert_eq!(row["backend_verified"], false);
+            assert!(row["artifact_sha256"].as_array().unwrap().iter().all(|h| h.as_str().unwrap().len() == 64));
+        }
+        run("noop", op, None, "worker.sock");
+        assert_eq!(proofs(), rows);
+    }
+    f.succeeds("execute", &mut Command::new(&binary));
+    for (label, invalid) in [
+        ("io", "fn main() { println!(\"forbidden\"); }"),
+        ("loop", "fn main() { loop {} }"),
+        ("cycle", "fn again(n: u32) -> u32 { again(n) } fn main() { let _n = again(1); }"),
+        ("panic", "fn bad(n: u32) -> u32 { 1 / n } fn main() { let _n = bad(0); }"),
+    ] {
+        f.source("src/main.rs", invalid);
+        let rows = proofs();
+        for op in ["check", "build"] {
+            run(label, op, Some("verification"), "worker.sock");
+            run(&format!("{label}-repeat"), op, Some("verification"), "worker.sock");
+        }
+        assert_eq!(proofs(), rows);
+        f.source("src/main.rs", main);
+        run(&format!("{label}-repair"), "build", None, "worker.sock");
+    }
+    // Neither an old diagnostic receipt nor an artifact that Cargo marked
+    // fresh grants another worker permission to trust this provider.
+    f.source("src/main.rs", &main.replace("42", "43"));
+    let rows = proofs();
+    run("another-worker", "build", Some("verification"), "new.sock");
+    assert_eq!(proofs(), rows);
+    f.source("policy/src/lib.rs", &provider.replace("100", "50"));
+    run("reprove", "build", None, "new.sock");
+    assert_eq!(proofs().len(), rows.len()+2);
+    let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
+    assert!(!trace.contains("rust-complement") && !trace.contains("pinned-rust"));
 }

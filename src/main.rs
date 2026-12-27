@@ -25,6 +25,18 @@ mod lust {
     }
 
     impl Call {
+        pub fn require_purity(&mut self) -> bool {
+            let Some(key) = &self.0.session.library else { return false };
+            if self.0.harness || self.0.run_args.is_some() || self.0.session.krate.test
+                || key.executable_dependencies.iter().flatten().any(|input| input.is_host_macro())
+            {
+                return false;
+            }
+            self.0.session.krate.package_id.push_str("#pure-v1");
+            self.0.library_options.verify_pure = true;
+            true
+        }
+
         pub fn requires_complement(&self, status: i32) -> bool {
             self.0.session.library.is_some() && status == protocol::RUST_COMPLEMENT_REQUIRED
         }
@@ -224,6 +236,19 @@ fn main() -> ExitCode {
     } else {
         args
     };
+    // Cargo fingerprints RUSTFLAGS. A verified build cannot inherit
+    // artifacts from an otherwise identical ordinary Cargo invocation.
+    let mut args = args;
+    let mut pure = false;
+    if compiler_mode {
+        if let Some(index) = args.iter().position(|arg| arg == "--lustr-verify=pure") {
+            args.remove(index);
+            pure = true;
+        }
+        if args.iter().any(|arg| arg.as_encoded_bytes().starts_with(b"--lustr-verify")) {
+            return incomplete_integration("an unknown or repeated verification contract");
+        }
+    }
     if args == ["--lustr-version"] {
         println!(
             "lustr-compiler {} (declared Rust source {}; complementary integration incomplete)",
@@ -238,7 +263,7 @@ fn main() -> ExitCode {
         }
     }
     let parent = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
-    if compiler_mode && native_queries::needs_rust_query(&args, lust::host_triple())
+    if compiler_mode && !pure && native_queries::needs_rust_query(&args, lust::host_triple())
         && let Some(compiler) = native_queries::host_proc_macro_compiler(&parent, lust::host_triple())
     {
         // Resolve target facts before the native host query can consume stdin.
@@ -253,7 +278,7 @@ fn main() -> ExitCode {
             Err(error) => incomplete_integration(&error),
         };
     }
-    if compiler_mode
+    if compiler_mode && !pure
         && (args.iter().any(|arg| arg == "--crate-type=proc-macro")
             || args.windows(2).any(|pair| pair[0] == "--crate-type" && pair[1] == "proc-macro"))
         && let Some(compiler) = native_queries::host_proc_macro_compiler(&parent, lust::host_triple())
@@ -282,6 +307,9 @@ fn main() -> ExitCode {
     let rust = (!native_cli).then(|| lustr_compiler::native_request_with_diagnostics(&args, &mut invalid_metadata_option)).flatten();
     if compiler_mode && invalid_metadata_option {
         return incomplete_integration("an invalid value for the native metadata option");
+    }
+    if pure && rust.as_ref().is_none_or(|r| r.stdin) {
+        return incomplete_integration("verification requires a native Cargo file request");
     }
     if compiler_mode && rust.is_none()
         && let Some(compiler) = native_queries::host_proc_macro_compiler(&parent, lust::host_triple())
@@ -340,6 +368,11 @@ fn main() -> ExitCode {
             eprintln!("error: invalid Cargo target selection: {error}");
             return ExitCode::from(2);
         }
+        if pure {
+            if !call.require_purity() {
+                return incomplete_integration("verification requires the native Cargo owner");
+            }
+        }
         call.bind_native_arguments(&mut native);
         let entry;
         let result = if let Some(response) = match lust::answer(&call, &parent.join("lust-core")) {
@@ -351,6 +384,8 @@ fn main() -> ExitCode {
         } {
             entry = "daemon";
             Some(response)
+        } else if pure {
+            return incomplete_integration("verification requires the retained native compiler");
         } else if let Some(result) = call
             .library_compatible()
             .then(|| native_link::compile(&parent.join("../lib").join(native_link::NATIVE_LIBRARY), &native))
@@ -380,7 +415,7 @@ fn main() -> ExitCode {
             }
         };
         if let Some((code, stdout, stderr)) = result {
-            if compiler_mode && call.requires_complement(code)
+            if compiler_mode && !pure && call.requires_complement(code)
                 && let Some(compiler) = native_queries::host_proc_macro_compiler(&parent, lust::host_triple())
             {
                 trace_entry("lustr", "rust-complement");

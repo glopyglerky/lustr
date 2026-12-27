@@ -94,6 +94,39 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  native-proofs:
+    name: Native verification and publication proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Verus and its Rust toolchain
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal
+          version=0.2026.12.20.7c69201
+          curl --fail --location --retry 3 --output verus.zip \
+            "https://github.com/verus-lang/verus/releases/download/release/$version/verus-$version-x86-linux.zip"
+          echo 'eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365  verus.zip' | sha256sum --check
+          unzip -q verus.zip
+      - name: Check production code, fault controls and filesystem boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/verification/publication/check.py \
+            --verus-root "$RUNNER_TEMP/verus-x86-linux" --output "$RUNNER_TEMP/proofs.json"
+          rustc +1.100.1 --edition 2024 --test crates/lustr-native-core/src/unit_publication.rs -o "$RUNNER_TEMP/publication-tests"
+          "$RUNNER_TEMP/publication-tests"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proofs
+          path: ${{ runner.temp }}/proofs.json
+          if-no-files-found: error
+
   upstream-lust:
     name: Pinned Lust reference and declared integration
     runs-on: ${{ ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_RUNNER_ROUTES || '{}')['ubuntu-24.04'] || 'ubuntu-24.04' }}
