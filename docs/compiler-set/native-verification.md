@@ -207,12 +207,78 @@ report carries their uncompressed SHA-256 digest. Cargo no-ops did no
 compiler work. Provider type changes invalidated consumers. Rejected edits
 preserved the previous binary and repairs were compiled and executed.
 
+## Multiple inherent implementations
+
+[Compiler 9f99dac9](https://github.com/glopyglerky/lustr/commit/9f99dac9bc62bc3783086a1f82c2a983a1df9c44)
+and [blueFe 1ce5cdee](https://github.com/glopyglerky/blueFe/commit/1ce5cdeea1370c35f9f6eed5b8b193093c1c0ae0)
+exercise a provider with three inherent implementations. The library
+encoder now tracks each implementation's position in the module when
+building definition paths, stable identities and Rust symbols. A method
+lookup uses the receiver's definition and the method name. The earlier
+[record restrictions](#generic-records-and-sequential-suspension)
+still apply to fields and signatures. The receiver must be a non-generic
+record with one public scalar field, passed by value.
+
+The [installed regression](../../tests/compiler_contract.rs) checks and
+builds a renamed dependency, reorders its implementations and changes a
+method body. Both the native consumer and the independent Rust SDK
+consumer print `42 36 true` before and after reordering, then `42 117 true`
+after repair. Duplicate methods and a method moved to the wrong type
+fail without replacing the last working executable.
+
+The [ordinal replay](evidence/native-verification-20261227/impl-ordinals.py)
+generates 131 implementations on one record to cross changes in the
+width of the base-62 encoding. It compares the complete sorted method
+symbol lists from the two archives. It also requires the SDK baseline,
+the native consumer, and an SDK consumer of the native archive and
+metadata to each print the integers 1 through 131 in order.
+The [result](evidence/native-verification-20261227/impl-ordinals-9f99dac9.json)
+binds the script, sources, symbols and output to the debug package.
+Run from the repository root with `SDK` and `KIT` set to the pinned
+Rust SDK and the native-only installation, respectively.
+
+```sh
+python3 docs/compiler-set/evidence/native-verification-20261227/impl-ordinals.py \
+    --sdk "$SDK" --kit "$KIT"
+python3 -B tools/verification/abi/verify.py --kit "$KIT"
+```
+
+The [async consumer](evidence/native-verification-20261227/frames-9f99dac9.jsonl.gz)
+retains a `Message<Counter>` across suspension. After the second wait
+it calls `Offset::advance`, `Counter::positive` and `Counter::advance`.
+The two implementations of `advance` subtract and add respectively.
+Both compilers returned 42, rejected the type change, preserved the last
+binary and returned 38 after repair. The [record edits](evidence/native-verification-20261227/records-9f99dac9.jsonl.gz)
+and [48 verification requests per compiler](evidence/native-verification-20261227/verification-9f99dac9.jsonl.gz)
+exercise separate programs. The scalar purity proof excludes async code.
+
+The [expanded ABI check](https://github.com/glopyglerky/lustr/tree/7d708ece50ce1252044eaf0d74ebb09d4e960c50/tools/verification/abi)
+checks two by-value methods from distinct implementations on `Gate`.
+The [receipt](evidence/native-verification-20261227/abi-9f99dac9.json)
+records 2,224,128 defined boolean and Unicode scalar pairs for each
+of six functions. The IR interpreter checks all 13,344,768 combinations.
+A C caller repeats the checks against the linked archive members.
+Swapping only the two exported method symbols makes the executable
+fail the `blocks` check. Inverting the `permits` comparison fails a
+different check. Separate IR mutations produce the expected concrete
+counterexamples. This establishes results for one fixture and ABI.
+General backend correctness remains open.
+
+The [driver-free debug run](evidence/native-verification-20261227/coverage-9f99dac9.json)
+passed 446 core tests, 109 default tests and 73 of 95 installed tests.
+The same 22 installed tests failed as at `b71c5567`. The retained metadata
+campaign checked 6,815,952 runtime results. The platform comparison
+matched 19 SDK tests in both test profiles on the same 25 source inputs.
+Both `cargo check --lib` and `cargo build --lib` still rejected the full
+provider's unsupported declaration metadata. The measurements below
+identify their own compiler and profile.
+
 ## Branching countdowns and nested futures
 
 [Compiler b71c5567](https://github.com/glopyglerky/lustr/commit/b71c556792de5f865dce30373692fd680bb72df9)
 and [blueFe ab6df36e](https://github.com/glopyglerky/blueFe/commit/ab6df36ed0c1ed7cfaabab299e9baaffe98b5062)
 extend the [previous package](#generic-records-and-sequential-suspension).
-The [current coverage record](evidence/native-verification-20261227/coverage-b71c5567.json)
+The [coverage record for that revision](evidence/native-verification-20261227/coverage-b71c5567.json)
 includes the complete installed failure list and the two package modes.
 
 ```rust

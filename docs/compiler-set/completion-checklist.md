@@ -25,14 +25,14 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
-December 27, `b71c5567` with blueFe `ab6df36e`. P1/P2 now publish and
-consume plain generic records and by-value inherent methods on a
-single-field scalar receiver. P4/P5 cover constant strides on every
+December 27, `9f99dac9` with blueFe `1ce5cdee`. P1/P2 now publish and
+consume plain generic records and multiple inherent implementations
+on single-field scalar receivers. P4/P5 cover constant strides on every
 branch back to a countdown header, and the pending/ready decisions
 for a child and its continuation. P6 handles sequential typed awaits,
 including imported receivers across suspension. P9 reuses test helper
 code and avoids repeating fresh output inference on nested futures.
-The [current results](native-verification.md#branching-countdowns-and-nested-futures)
+The [current results](native-verification.md#multiple-inherent-implementations)
 separate native coverage, retained metadata checks, limited proofs and
 performance. The installed native failure list still includes 22 tests.
 
@@ -417,12 +417,12 @@ does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
 
-December 27, compiler `b71c5567`. The first inherent-method case below
-is integrated and the full provider still fails declaration completion.
-Continue P1/P2 by carrying more than one inherent impl through both readers
-and handling non-scalar fields, borrowed receivers, generic method bodies
-and their real metadata. Preserve the cross-crate move and identity checks,
-including SDK consumption and failed-edit recovery. Recheck the unchanged
+December 27, compiler `9f99dac9`. Both readers handle multiple inherent
+implementations, including reordered definitions. The full provider still
+fails declaration completion. Continue P1/P2 with non-scalar fields,
+borrowed receivers, generic method bodies and their metadata. Preserve
+the cross-crate move and identity checks, including SDK consumption and
+failed-edit recovery. Recheck the unchanged
 provider with both Cargo operations. P5/P6 still need general suspension,
 macro production and expansion, resource and loop invariants, and backend
 proofs. P9 still needs lower fresh-check and debug test costs. The speed

@@ -12,9 +12,9 @@ and their required dependencies, with pinned provenance and licenses.
 
 **Full Rust without the Rust driver is still in development.** Set
 `LUSTR_DENY_RUST_DRIVER=1` and use a fresh Cargo target directory to check which
-compilations run independently. A [two-crate program](docs/compiler-set/native-verification.md#generic-records-and-sequential-suspension)
-now imports a generic record, suspends twice and calls an imported method
-on the retained receiver.
+compilations run independently. A [two-crate program](docs/compiler-set/native-verification.md#multiple-inherent-implementations)
+imports a generic record, suspends twice and calls methods with the same
+name on two different receiver types.
 The unchanged platform library's 19 unit tests pass in both the default
 test and release profiles. Publishing that full library for another
 crate still fails.
@@ -147,18 +147,20 @@ Full Rust coverage and overall performance qualification are still in progress.*
 The integration branch is [`next`](https://github.com/glopyglerky/lustr/tree/next).
 Each qualification record applies to its recorded source, package and workload.
 
-The driver-free package [reported 72 passes and 22 failures in 94 installed tests](docs/compiler-set/evidence/native-verification-20261227/coverage-b71c5567.json).
-The separate compatibility package reported 94 passes with the Rust
-driver available. Some tests skip work when optional tools are absent.
+The [driver-free debug package at `9f99dac9`](docs/compiler-set/evidence/native-verification-20261227/coverage-9f99dac9.json)
+passed **73 of 95 installed tests**. The same 22 tests failed as in
+the [previous run](docs/compiler-set/evidence/native-verification-20261227/coverage-b71c5567.json).
+At that earlier revision, the separate compatibility package passed
+94 of 94 with the Rust driver available. Some tests skip work when optional tools are absent.
 Open native gaps include procedural macros, general generic library metadata,
 unsafe and foreign calls, and additional targets.
 
 | Capability | Implemented and exercised scope |
 | --- | --- |
 | Public scalar Cargo path | Native metadata, libraries and programs with integer, boolean and character signatures, branches and selected wrapping arithmetic. |
-| Public records | Native providers and consumers preserve identity and ownership for named scalar and generic records. One inherent impl can expose by-value methods on a single-field scalar record. |
+| Public records | Native providers and consumers preserve identity and ownership for named scalar and generic records. Multiple inherent impls can expose by-value methods on non-generic records with one scalar field. |
 | Native async | Explicit polling, `poll_fn`, sequential await bindings and statements, tail awaits, retained locals and cancellation. General suspension points, custom futures and executors remain open. |
-| Compile-time verification | Optional scalar purity, constant-stride countdowns with branches and worker-held dependency proofs. Separate checks cover two frame transitions and five emitted functions. [Scope and limitations](docs/compiler-set/native-verification.md). |
+| Compile-time verification | Optional scalar purity, constant-stride countdowns with branches and worker-held dependency proofs. Separate checks cover two frame transitions and six emitted functions. [Scope and limitations](docs/compiler-set/native-verification.md). |
 | Linux x86-64 native unwind | Native executable and library tests cover frame walking, panic propagation, destructor cleanup and catching in represented configurations. |
 | Imported associated types | Cargo provider and consumer tests exercise lifetime-generic associated types through native checking and linking. |
 | Default Cargo profiles | Represented programs have native check, build, run and test paths. Native Rust debug information covers the types and locations exercised by the debugger tests. |

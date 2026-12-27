@@ -1,0 +1,22 @@
+{
+  "consumer_sha256": "5cd4b489624a096e9ca4b6f9ed969eddebba0efa65c04ac3229f4f43aa2e1cb9",
+  "methods": 131,
+  "output_sha256": "6f10d2ec28ef9e9b49b0148e0e59f198faf51aa7e6d62b2bafdbfc385d1b5ebb",
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "d9ee60b50625b1e8517dcef871c6b4cd1f76f92438849678fdf29bddb9e16370",
+      "bin/lust-core": "6c97932f7fdeb0ba9a8efcea0c9f854e690f0e652e831dfea1ba4beefc076ee7",
+      "bin/lustr": "e97b93003299055c75f3e21595ceb1a69b48a019ada0418e9409983e775bc1b5",
+      "lib/liblustr_native_core.so": "7073f7b8d7611c82c39a8ee8f4b7371f0e0a22ba1e369545cecfea4bd2a3f387"
+    },
+    "source_commit": "9f99dac9bc62bc3783086a1f82c2a983a1df9c44",
+    "source_tree": "311db89ee6b8edecf38610b0f5c58940f17745dd"
+  },
+  "provider_sha256": "359000515829fd6adc1416efdcb24c19b8528d38aa76bfb6b00a454cfc34ea22",
+  "script_sha256": "88504f722a87170b6433c3f223a4658e8e2c5fc394748c7b61b0ae1adca76b42",
+  "sorted_symbols_sha256": "052b87faf6734de94b4e37f4e2e07b90dc2327312f47c463e0ddff82f734f33e"
+}

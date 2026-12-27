@@ -2,8 +2,8 @@
 
 Base `3a8d2c63`. This is a development record. Previous qualification and performance results apply to their original sources.
 
-The [December 27 follow-up](native-verification.md#generic-records-and-sequential-suspension)
-records sequential async execution, generic record imports, inherent methods and
+The [December 27 follow-up](native-verification.md#multiple-inherent-implementations)
+records sequential async execution, generic record imports, multiple inherent impls and
 the outstanding limits on full libraries.
 
 ## Dependency repair
