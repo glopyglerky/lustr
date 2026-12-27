@@ -574,14 +574,13 @@ impl Program {
             _ => None,
         }
     }
-    /// Only an installed scalar projection has a cross-crate const body.
+    /// No constness inference from a name or from the return type alone.
     pub fn native_const_target(&self, def: DefId) -> crate::ty::consteval::CallTarget {
         use crate::ty::consteval::CallTarget;
         if let Some((params, result, linkage)) = self.native_fn(def)
-            && let Some(slot) = linkage.const_parameter
-            && params.get(slot) == Some(&result)
+            && let Some(body) = &linkage.const_body
         {
-            return CallTarget::ScalarProjection { params: params.to_vec(), slot };
+            return CallTarget::ImportedScalar { params: params.to_vec(), result, body: body.clone() };
         }
         CallTarget::NonConst
     }

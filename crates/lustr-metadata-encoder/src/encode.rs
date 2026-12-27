@@ -314,14 +314,14 @@ pub(crate) fn encode(
             cx.opaque.emit_usize(0); // Binder bound vars
             cx.opaque.emit_usize(0); // GenericArgs
         });
-        if let Some((slot, value, ret)) = function.const_parameter {
+        if let Some((program, value, ret)) = &function.const_body {
             // Const { always: false } is the zero/default table entry.
             cx.fact("const_conditions", index, |cx| {
                 cx.opaque.emit_u8(0); // no parent
                 cx.opaque.emit_usize(0);
             });
             cx.fact("promoted_mir", index, |cx| cx.opaque.emit_usize(0));
-            cx.fact("mir_for_ctfe", index, |cx| const_body(cx, def_index, function, slot, value, ret));
+            cx.fact("mir_for_ctfe", index, |cx| const_body(cx, def_index, function, program, *value, *ret));
         } else {
             cx.table("constness").set(index, &[1]); // NotConst
         }
@@ -707,11 +707,10 @@ mod path_tests {
     }
 }
 
-/// Encode a scalar argument projection from the completed definition.
-/// Pinned rustc_middle::mir::Body, Runtime(PostCleanup). The compiler
-/// checks that there is exactly one direct parameter use and no other
-/// operation in the source block. This is independent of the runtime ABI.
-fn const_body(cx: &mut Context, def: u32, f: &crate::Function, slot: usize, value: Span, ret: Span) {
+/// Encode a completed scalar expression as one typed basic block.
+/// Pinned rustc_middle::mir::Body, Runtime(PostCleanup). Every temporary
+/// has one write before its first use. The last write targets RETURN_PLACE.
+fn const_body(cx: &mut Context, def: u32, f: &crate::Function, program: &crate::ScalarBody, value: Span, ret: Span) {
     let location = |cx: &mut Context, span| {
         cx.span(span);
         cx.opaque.emit_u32(0); // outermost SourceScope
@@ -720,16 +719,35 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, slot: usize, valu
         cx.opaque.emit_usize(local);
         cx.opaque.emit_usize(0); // no projections
     };
+    let copy = |cx: &mut Context, slot: usize| {
+        cx.opaque.emit_u8(0); // Operand::Copy
+        place(cx, slot + 1);
+    };
     cx.opaque.emit_usize(1); // basic blocks
-    cx.opaque.emit_usize(1); // statements
-    location(cx, value);
-    cx.opaque.emit_u8(0); // StatementKind::Assign
-    place(cx, 0);
-    cx.opaque.emit_u8(0); // Rvalue::Use
-    cx.opaque.emit_u8(0); // Operand::Copy
-    place(cx, slot + 1);
-    cx.opaque.emit_u8(0); // no retag
-    cx.opaque.emit_u8(0); // no statement debug records
+    let ops = match program {
+        crate::ScalarBody::Argument(_) => &[][..],
+        crate::ScalarBody::Predicate(ops) => ops.as_slice(),
+    };
+    cx.opaque.emit_usize(ops.len().max(1));
+    if let crate::ScalarBody::Argument(slot) = program {
+        location(cx, value);
+        cx.opaque.emit_u8(0); // StatementKind::Assign
+        place(cx, 0);
+        cx.opaque.emit_u8(0); // Rvalue::Use
+        copy(cx, *slot);
+        cx.opaque.emit_u8(0); // no retag
+        cx.opaque.emit_u8(0); // no statement debug records
+    }
+    for (i, &(op, a, b)) in ops.iter().enumerate() {
+        location(cx, value);
+        cx.opaque.emit_u8(0);
+        place(cx, if i + 1 == ops.len() { 0 } else { f.parameters.len() + 1 + i });
+        cx.opaque.emit_u8(6); // Rvalue::BinaryOp
+        cx.opaque.emit_u8(op as u8);
+        copy(cx, a);
+        copy(cx, b);
+        cx.opaque.emit_u8(0);
+    }
     cx.opaque.emit_u8(0); // no trailing records
     cx.opaque.emit_u8(1); // Some(terminator)
     location(cx, Span { lo: f.span.hi, hi: f.span.hi });
@@ -745,7 +763,7 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, slot: usize, valu
     cx.span(f.span);
     cx.opaque.emit_raw_bytes(&[0, 0, 0]); // no parent or inlining
     cx.opaque.emit_u8(0); // no coroutine
-    cx.opaque.emit_usize(1 + f.parameters.len());
+    cx.opaque.emit_usize(1 + f.parameters.len() + ops.len().saturating_sub(1));
     let local = |cx: &mut Context, mutable, ty: crate::ScalarType, span| {
         cx.opaque.emit_u8(u8::from(mutable));
         cx.opaque.emit_raw_bytes(ty.metadata_tags());
@@ -754,6 +772,7 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, slot: usize, valu
     };
     local(cx, true, f.result, ret);
     for p in &f.parameters { local(cx, false, p.ty, p.span); }
+    for _ in 1..ops.len() { local(cx, true, crate::ScalarType::Bool, value); }
     cx.opaque.emit_usize(0); // canonical user annotations
     cx.opaque.emit_usize(f.parameters.len());
     cx.opaque.emit_u8(0); // no spread argument

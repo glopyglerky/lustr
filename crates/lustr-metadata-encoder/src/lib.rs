@@ -260,6 +260,42 @@ pub struct DocComment {
     pub block: bool,
 }
 
+/// The supported subset of the pinned MIR binary-operation discriminants.
+/// No value depends on enum declaration order in this crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PredicateOp {
+    BitAnd = 12, BitOr = 13, Eq = 18, Lt = 19, Le = 20, Ne = 21, Ge = 22, Gt = 23,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScalarBody {
+    Argument(usize),
+    Predicate(Vec<(PredicateOp, usize, usize)>),
+}
+
+impl ScalarBody {
+    fn valid(&self, params: &[ScalarType], result: ScalarType) -> bool {
+        if params.len() > 64 { return false; }
+        match self {
+            Self::Argument(slot) => params.get(*slot) == Some(&result),
+            Self::Predicate(ops) => {
+                if ops.is_empty() || ops.len() > 128 || result != ScalarType::Bool { return false; }
+                let mut types = params.to_vec();
+                for &(op, a, b) in ops {
+                    let Some(&ty) = types.get(a) else { return false; };
+                    if types.get(b) != Some(&ty)
+                        || matches!(op, PredicateOp::BitAnd | PredicateOp::BitOr) && ty != ScalarType::Bool
+                    { return false; }
+                    types.push(ScalarType::Bool);
+                }
+                true
+            }
+        }
+    }
+}
+
+
 /// A completed ordinary, safe, nongeneric scalar declaration.
 /// The native completion producer supplies the original documentation and
 /// checks the remaining declaration and body obligations.
@@ -275,9 +311,9 @@ pub struct Function {
     pub public: bool,
     pub docs: Vec<DocComment>,
     pub inline_never: bool,
-    /// A checked scalar parameter projection. Keep value and type spans
+    /// A checked scalar expression. Keep value and type spans
     /// separate for the assignment and the return-place declaration.
-    pub const_parameter: Option<(usize, Span, Span)>,
+    pub const_body: Option<(ScalarBody, Span, Span)>,
     pub parameters: Vec<Parameter>,
     pub result: ScalarType,
     pub calls: Vec<NativeId>,
@@ -514,15 +550,16 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     let mut last_span_end = 0;
     for function in input.functions {
         let text = |span: Span| input.source.get(span.lo as usize..span.hi as usize);
-        if let Some((slot, value, result)) = function.const_parameter {
+        if let Some((program, value, result)) = &function.const_body {
+            let params: Vec<_> = function.parameters.iter().map(|p| p.ty).collect();
             if function.receiver.is_some() || !function.calls.is_empty()
-                || function.parameters.len() > 64
-                || function.parameters.get(slot).is_none_or(|param| param.ty != function.result
-                    || text(value) != Some(param.name.as_str()))
+                || !program.valid(&params, function.result)
+                || matches!(program, ScalarBody::Argument(slot)
+                    if text(*value) != Some(function.parameters[*slot].name.as_str()))
                 || result.lo <= function.name_span.hi || result.lo >= result.hi || result.hi > value.lo
-                || text(result).is_none() || value.hi >= function.span.hi
+                || text(*result).is_none() || value.lo >= value.hi || text(*value).is_none() || value.hi >= function.span.hi
             {
-                return Err(failure("constant parameter projection differs from its signature or source"));
+                return Err(failure("constant expression differs from its signature or source"));
             }
         }
         if let Some((owner, span)) = &function.receiver {

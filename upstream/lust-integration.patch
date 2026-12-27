@@ -7898,7 +7898,7 @@ index b345e1ed639e2ee95c51087067b2cda839893c6b..9b4d63be6c9ce7cbf773ee639528996d
          }
          let mut t = self.resolve(ct);
 diff --git a/src/check/collect.rs b/src/check/collect.rs
-index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75ce81601a 100644
+index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c87c5f480 100644
 --- a/src/check/collect.rs
 +++ b/src/check/collect.rs
 @@ -398,6 +398,14 @@ pub struct Program {
@@ -7925,7 +7925,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
      /// Debug assertions (`-C debug-assertions`, or the Cargo profile's `debug-assertions`):
      /// on, release C keeps the abort of an exhaustive match's otherwise edge
      /// (`cgen::assume_unreachable`). Set by the driver after collection from the session's profile.
-@@ -553,6 +563,36 @@ impl Program {
+@@ -553,6 +563,35 @@ impl Program {
      pub fn local_def(&self, hash: DefPathHash) -> Option<LocalDefId> {
          self.def_by_hash.get(&hash).copied()
      }
@@ -7940,14 +7940,13 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
 +            _ => None,
 +        }
 +    }
-+    /// Only an installed scalar projection has a cross-crate const body.
++    /// No constness inference from a name or from the return type alone.
 +    pub fn native_const_target(&self, def: DefId) -> crate::ty::consteval::CallTarget {
 +        use crate::ty::consteval::CallTarget;
 +        if let Some((params, result, linkage)) = self.native_fn(def)
-+            && let Some(slot) = linkage.const_parameter
-+            && params.get(slot) == Some(&result)
++            && let Some(body) = &linkage.const_body
 +        {
-+            return CallTarget::ScalarProjection { params: params.to_vec(), slot };
++            return CallTarget::ImportedScalar { params: params.to_vec(), result, body: body.clone() };
 +        }
 +        CallTarget::NonConst
 +    }
@@ -7962,7 +7961,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
      /// A user Adt's stable identity, as carried by `TyKind::Adt(DefId, ArgsId)`.
      #[allow(dead_code)] // First production readers are generic collect and mono; the store form is used now.
      pub fn def_of_adt(&self, id: AdtId) -> DefId {
-@@ -627,6 +667,14 @@ impl Program {
+@@ -627,6 +666,14 @@ impl Program {
      pub fn is_std_adt(&self, a: AdtId) -> bool {
          self.adts.get(a.0 as usize).is_some_and(|adt| self.std_source_span(adt.span))
      }
@@ -7977,7 +7976,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
      /// True for BTree `range`/`range_mut` iterators: std gives them the
      /// default `size_hint` of `(0, None)`, while their inner slice
      /// iterator is exact. Paths that would hint them as the inner
-@@ -2113,7 +2161,7 @@ pub(crate) fn disc_want_ty(interner: &Interner, attrs: &[ast::Attr]) -> IntTy {
+@@ -2113,7 +2160,7 @@ pub(crate) fn disc_want_ty(interner: &Interner, attrs: &[ast::Attr]) -> IntTy {
          let ast::AttrInput::List(_, trees) = &attr.input else { continue };
          for t in trees {
              let TokenTree::Token(t) = t else { continue };
@@ -7986,7 +7985,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
              let it = match interner.get(name) {
                  "u8" => IntTy::U8,
                  "u16" => IntTy::U16,
-@@ -3190,7 +3238,7 @@ fn parse_repr(interner: &Interner, attrs: &[ast::Attr]) -> Result<crate::ty::lay
+@@ -3190,7 +3237,7 @@ fn parse_repr(interner: &Interner, attrs: &[ast::Attr]) -> Result<crate::ty::lay
              match &trees[i] {
                  TokenTree::Token(t) if t.tok == Tok::Comma => i += 1,
                  TokenTree::Token(t) => {
@@ -7995,7 +7994,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
                          return Err(bad(".."));
                      };
                      let text = interner.get(name);
-@@ -3450,11 +3498,59 @@ pub fn collect_reuse(
+@@ -3450,11 +3497,59 @@ pub fn collect_reuse(
      reuse: &mut crate::driver::gen_reuse::GenReuse,
      std_routes: &[&'static crate::ty::lang::StdFnDef],
  ) -> Result<Program, Vec<Diag>> {
@@ -8056,7 +8055,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
          defs: Defs::new(),
          adts: Vec::new(),
          fns: Vec::new(),
-@@ -3484,6 +3580,9 @@ pub fn collect_reuse(
+@@ -3484,6 +3579,9 @@ pub fn collect_reuse(
          main: None,
          krate: crate_ids.local,
          stable_crate: crate_ids.stable,
@@ -8066,7 +8065,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
          fn_defs: Vec::new(),
          def_by_hash: Default::default(),
          std_fns: Vec::new(),
-@@ -3493,6 +3592,7 @@ pub fn collect_reuse(
+@@ -3493,6 +3591,7 @@ pub fn collect_reuse(
          record_reads: true,
          unwind: false,
          overflow_checks: true,
@@ -8074,7 +8073,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
          debug_assertions: true,
          unwind_tables: false,
          regions: Default::default(),
-@@ -3571,6 +3671,7 @@ pub fn collect_reuse(
+@@ -3571,6 +3670,7 @@ pub fn collect_reuse(
      }
      let mut errs = Vec::new();
      let dup = |span: Span, n: &str| Diag::new("L0106", span, format!("`{n}` is defined more than once"), "Rename one of the definitions.");
@@ -8082,7 +8081,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
      // Without resolver tables the file has no `use` at all (any `use`
      // routes to the resolver), so a non-prelude std type lust knows by
      // name cannot be in scope (W-STD-A; the resolver checks its paths).
-@@ -5057,7 +5158,18 @@ pub fn collect_reuse(
+@@ -5057,7 +5157,18 @@ pub fn collect_reuse(
      // The trait of each trait impl, by item index, for the trait-system
      // key (`gen_reuse::trait_key`).
      let mut impl_traits: HashMap<usize, (DefId, bool, DefId)> = HashMap::default();
@@ -8102,7 +8101,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
          match &item.kind {
              ItemKind::Fn(def) => {
                  let hash = crate::def::free_fn_hash(p.stable_crate, &[], interner.get(def.name));
-@@ -5086,7 +5198,7 @@ pub fn collect_reuse(
+@@ -5086,7 +5197,7 @@ pub fn collect_reuse(
                      errs.push(not_yet("L0614", imp.span, "negative impls"));
                      continue;
                  }
@@ -8111,7 +8110,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
                  let parent = ids.path.0;
                  for (k, def) in imp.fns.iter().enumerate() {
                      if let Some(b) = def.body {
-@@ -5165,7 +5277,12 @@ pub fn collect_reuse(
+@@ -5165,7 +5276,12 @@ pub fn collect_reuse(
                              p.regions.impl_regions.insert(impl_def, head);
                          }
                      }
@@ -8125,7 +8124,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
                      let item = crate::check::outlives::Item {
                          implied: impl_scope.header_regioned.clone(),
                          required,
-@@ -5266,8 +5383,11 @@ pub fn collect_reuse(
+@@ -5266,8 +5382,11 @@ pub fn collect_reuse(
                  // Rustc E0116: no inherent impl on a std type (W-STD-C).
                  if trait_ref.is_none()
                      && let Some(a) = owner
@@ -8139,7 +8138,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
                  {
                      errs.push(Diag::new(
                          "L0616",
-@@ -5493,6 +5613,9 @@ pub fn collect_reuse(
+@@ -5493,6 +5612,9 @@ pub fn collect_reuse(
                  }
              }
              ItemKind::Use(_) => {}
@@ -8149,7 +8148,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
              ItemKind::Const(_) | ItemKind::Static(_) => {}
              ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Type(_) => {}
              _ => {
-@@ -5645,9 +5768,7 @@ pub fn collect_reuse(
+@@ -5645,9 +5767,7 @@ pub fn collect_reuse(
  pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
      let Some(main) = p.main else { return };
      let f = p.fn_info(main);
@@ -8160,7 +8159,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
          errs.push(Diag::new(
              "L0110",
              f.def(&p.ast).name_span,
-@@ -5657,6 +5778,11 @@ pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
+@@ -5657,6 +5777,11 @@ pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
      }
  }
  
@@ -8172,7 +8171,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
  /// The parts of field type `fty` of Adt `id` that rustc's derive bounds
  /// on top of `T: Trait` per type param: every path type whose first
  /// segment names a type param, with more segments (`T::Item`, also inside
-@@ -6661,7 +6787,7 @@ pub(crate) fn top_fn_hashes(ast: &Ast, interner: &Interner, stable: crate::def::
+@@ -6661,7 +6786,7 @@ pub(crate) fn top_fn_hashes(ast: &Ast, interner: &Interner, stable: crate::def::
                  if imp.is_negative {
                      continue;
                  }
@@ -8181,7 +8180,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
                  for (k, def) in imp.fns.iter().enumerate() {
                      if let Some(b) = def.body {
                          out.insert(b, ids.methods[k].0);
-@@ -7124,14 +7250,17 @@ fn register_assoc_consts(
+@@ -7124,14 +7249,17 @@ fn register_assoc_consts(
      let ast_arc = p.ast.clone();
      let ast = &*ast_arc;
      // The impl paths the fn pass gave each impl (`def::impl_ids`).
@@ -8201,7 +8200,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
          let impl_def = DefId { krate: p.krate, hash: parent_hash };
          let owner = match ast.ty(imp.self_ty) {
              _ if imp.in_body => body_impl_owner(p, impl_def),
-@@ -8394,7 +8523,13 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
+@@ -8394,7 +8522,13 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,
@@ -8216,7 +8215,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..67b4f04399693ca9b0af2fbbd06bbd75
              }
          } else if segs.len() == 2 {
              // `Self::f(..)` names the impl type `Self` means here.
-@@ -10514,13 +10649,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
+@@ -10514,13 +10648,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
          // `OnceCell<T>` is std's `UnsafeCell<Option<T>>`: its source
          // fields (the `Option<T>` and a `PhantomData`) with the niche
          // hidden.
@@ -9653,7 +9652,7 @@ index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..704232efe84a66e8dc2a5a6df93bdd26
      // method call by name (`1i32.add(2)`, `s.deref()`) needs the trait
      // imported, by name or by a glob of `std::ops`. Operator syntax does
 diff --git a/src/check/mod.rs b/src/check/mod.rs
-index 87ea220eacbf1765bd853a0afe6c1deb3a405988..538b2ec527af9c13cbf1f50091a0fa1c92d5ccac 100644
+index 87ea220eacbf1765bd853a0afe6c1deb3a405988..57234aa86ee14d6bb05d172478f47ae772c86e42 100644
 --- a/src/check/mod.rs
 +++ b/src/check/mod.rs
 @@ -1367,6 +1367,8 @@ pub enum Res {
@@ -9737,7 +9736,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..538b2ec527af9c13cbf1f50091a0fa1c
 +
 +    fn check_native_const_call(&mut self, r: Res, span: Span) {
 +        if matches!(r, Res::NativeFn(_) | Res::Indirect)
-+            && !matches!(r, Res::NativeFn(def) if self.p.native_fn(def).is_some_and(|(_, _, link)| link.const_parameter.is_some()))
++            && !matches!(r, Res::NativeFn(def) if self.p.native_fn(def).is_some_and(|(_, _, link)| link.const_body.is_some()))
 +            && (self.const_context
 +                || (self.closure_rets.is_empty() && (self.f.loc.is_const_init() || self.f.is_const)))
 +        {
@@ -15807,7 +15806,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..8e8b82887f98f91af2e5d696eff62b10
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1c1479e93d98bc03124d6d5bdf3f01055506b555
+index 0000000000000000000000000000000000000000..1d7fba632860fb8e841c032a0fc4626c275754d6
 --- /dev/null
 +++ b/src/driver/imports.rs
 @@ -0,0 +1,149 @@
@@ -15831,7 +15830,7 @@ index 0000000000000000000000000000000000000000..1c1479e93d98bc03124d6d5bdf3f0105
 +}
 +
 +/// The checked declarations the Cargo metadata reader mounts for an executable.
-+/// It does not expose implementation bodies, inlining, or const evaluation.
++/// Only independently decoded scalar CTFE operations cross this boundary.
 +#[derive(PartialEq, Eq)]
 +pub struct CargoDefinitions {
 +    pub alias: String,
@@ -15909,7 +15908,7 @@ index 0000000000000000000000000000000000000000..1c1479e93d98bc03124d6d5bdf3f0105
 +
 +#[derive(PartialEq, Eq)]
 +pub struct ScalarFunction {
-+    pub const_parameter: Option<usize>,
++    pub const_body: Option<ty::defs::ScalarBody>,
 +    pub name: String,
 +    pub hash: def::DefPathHash,
 +    pub parameters: Vec<ScalarType>,
@@ -28374,15 +28373,15 @@ index 3395a8b4b850e5fc7e80ddb3e36cce0fa641671d..5edce806b12a6bfd26ff0674b38a3aa2
      };
      let check = driver::compile(&req(Cmd::Check, file.clone(), dir.join("testbin")), &mut session);
 diff --git a/src/ty/consteval.rs b/src/ty/consteval.rs
-index 22458d8e8e678b885bef0622eeb976c9e96041fa..152dc67fc105d7d728ab51da88393ce3a4c7f3b1 100644
+index 22458d8e8e678b885bef0622eeb976c9e96041fa..3f256c6ac487e8810ea09f2a1670f3e9d85b2a9f 100644
 --- a/src/ty/consteval.rs
 +++ b/src/ty/consteval.rs
 @@ -142,6 +142,8 @@ pub type TypedValue = (ConstValue, Ty);
  pub enum CallTarget {
      /// A `const fn` or tuple variant constructor the evaluator may run.
      ConstFn(ConstFnBody),
-+    /// Validated cross-crate CTFE body consisting of a scalar copy and return.
-+    ScalarProjection { params: Vec<Ty>, slot: usize },
++    /// Scalar CTFE instructions from a checked native provider.
++    ImportedScalar { params: Vec<Ty>, result: Ty, body: super::defs::ScalarBody },
      VariantCtor {
          adt: AdtId,
          variant: u32,
@@ -28395,27 +28394,61 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..152dc67fc105d7d728ab51da88393ce3
                  let u8t = super::int(IntTy::U8);
                  let ts = cx.tys().intern_tys(&[u8t, u8t, u8t]);
                  let ty = cx.tys().intern(TyKind::Tuple(ts));
-@@ -3741,6 +3743,19 @@ impl Evaluator {
+@@ -3741,6 +3743,53 @@ impl Evaluator {
                  }
              }
              CallTarget::ConstFn(body) => self.run_const_fn(cx, env, body, None, args, span, expected),
-+            CallTarget::ScalarProjection { params, slot } => {
++            CallTarget::ImportedScalar { params, result, body } => {
++                use super::defs::ScalarBody;
 +                if args.len() != params.len() { return Err(outside(span, "this call (wrong number of arguments)")); }
-+                // Even an unused argument may fail constant evaluation.
-+                let mut result = None;
-+                for (i, (&arg, &ty)) in args.iter().zip(&params).enumerate() {
++                let mut values = Vec::with_capacity(params.len());
++                // Every argument must be evaluated, including discarded inputs.
++                for (&arg, &ty) in args.iter().zip(&params) {
 +                    let (value, actual) = self.value_moved(cx, env, arg, Some(ty))?;
 +                    if !const_ty_compatible(cx.tys_ref(), actual, ty) {
 +                        return Err(const_ty_mismatch(cx.ast().expr_span(arg), "this call argument"));
 +                    }
-+                    if i == slot { result = Some((value, ty)); }
++                    values.push((value, ty));
 +                }
-+                result.ok_or_else(|| outside(span, "this constant argument projection"))
++                let invalid = || outside(span, "this imported constant instruction");
++                let slot = match body {
++                    ScalarBody::Argument(slot) => slot,
++                    ScalarBody::Predicate(ops) => {
++                        if ops.is_empty() { return Err(invalid()); }
++                        for (op, left, right) in ops {
++                            let (a, ty) = values.get(left).ok_or_else(invalid)?;
++                            let (b, other) = values.get(right).ok_or_else(invalid)?;
++                            if ty != other { return Err(invalid()); }
++                            let value = match (op, a, b) {
++                                (BinOp::BitAnd, ConstValue::Bool(x), ConstValue::Bool(y)) => x & y,
++                                (BinOp::BitOr, ConstValue::Bool(x), ConstValue::Bool(y)) => x | y,
++                                _ => {
++                                    let order = match (cx.tys_ref().kind(*ty), a, b) {
++                                        (TyKind::Int(it), ConstValue::Int(x), ConstValue::Int(y)) => int_cmp(it, *x, *y),
++                                        (TyKind::Bool, ConstValue::Bool(x), ConstValue::Bool(y)) => x.cmp(y),
++                                        (TyKind::Char, ConstValue::Char(x), ConstValue::Char(y)) => x.cmp(y),
++                                        _ => return Err(invalid()),
++                                    };
++                                    match op {
++                                        BinOp::Eq => order.is_eq(), BinOp::Ne => order.is_ne(),
++                                        BinOp::Ge => order.is_ge(), BinOp::Le => order.is_le(),
++                                        BinOp::Gt => order.is_gt(), BinOp::Lt => order.is_lt(),
++                                        _ => return Err(invalid()),
++                                    }
++                                }
++                            };
++                            values.push((ConstValue::Bool(value), BOOL));
++                        }
++                        values.len() - 1
++                    }
++                };
++                if values.get(slot).is_none_or(|(_, ty)| *ty != result) { return Err(invalid()); }
++                Ok(values.swap_remove(slot))
 +            }
              CallTarget::NonConst => Err(nonconst(span, "this function")),
              CallTarget::Unknown if let Some(it) = self.nonzero_new_ty(cx, callee, args, expected) => {
                  // `NonZeroU32::new(n)` and kin are const fns (std 1.47):
-@@ -5173,8 +5188,8 @@ impl Evaluator {
+@@ -5173,8 +5222,8 @@ impl Evaluator {
      }
  
      /// `char` and `u8` ASCII predicates and case maps, plus the
@@ -28426,7 +28459,7 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..152dc67fc105d7d728ab51da88393ce3
      fn char_method<'a, C: ConstCx<'a>>(
          &mut self,
          cx: &mut C,
-@@ -5199,12 +5214,12 @@ impl Evaluator {
+@@ -5199,12 +5248,12 @@ impl Evaluator {
              "is_ascii_graphic" if args.is_empty() => bool_v(c.is_ascii_graphic()),
              "is_ascii_control" if args.is_empty() => bool_v(c.is_ascii_control()),
              // The const Unicode predicates. is_alphabetic, is_numeric, and
@@ -28445,18 +28478,26 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..152dc67fc105d7d728ab51da88393ce3
              "to_ascii_uppercase" if args.is_empty() => Ok((ConstValue::Char(c.to_ascii_uppercase()), CHAR)),
              "len_utf8" if args.is_empty() => Ok((ConstValue::Int(c.len_utf8() as i128), USIZE)),
 diff --git a/src/ty/defs.rs b/src/ty/defs.rs
-index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..b2e5c98db58e23e09570b4fc02cf187d34118347 100644
+index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..f6057199de896d2848d6c99b8b3cb1c4f2be4955 100644
 --- a/src/ty/defs.rs
 +++ b/src/ty/defs.rs
-@@ -81,6 +81,15 @@ pub enum SigData {
+@@ -81,6 +81,23 @@ pub enum SigData {
      Fn { params: Vec<Ty>, ret: Ty },
  }
  
++/// Index parameters first, followed by the results of each total primitive
++/// operation. Predicates are in definition order and return the last result.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum ScalarBody {
++    Argument(usize),
++    Predicate(Vec<(crate::ast::BinOp, usize, usize)>),
++}
++
 +/// Linkage supplied by an independently checked native definition provider.
 +/// The provider owns format, ABI, generation and code-closure qualification.
 +#[derive(Clone, Debug)]
 +pub struct NativeLinkage {
-+    pub const_parameter: Option<usize>,
++    pub const_body: Option<ScalarBody>,
 +    pub id: crate::def::DiskDefId,
 +    pub symbol: String,
 +}
@@ -28464,7 +28505,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..b2e5c98db58e23e09570b4fc02cf187d
  /// One definition record (ARCH 2.2 `DefData`).
  #[allow(dead_code)] // Name, module, vis, and span are read by resolution and diagnostics in later waves.
  #[derive(Clone, Debug)]
-@@ -93,13 +102,14 @@ pub struct DefData {
+@@ -93,13 +110,14 @@ pub struct DefData {
      pub generics: Generics,
      pub span: Span,
      pub sig: SigData,
@@ -28480,7 +28521,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..b2e5c98db58e23e09570b4fc02cf187d
      }
  }
  
-@@ -131,7 +141,7 @@ impl Defs {
+@@ -131,7 +149,7 @@ impl Defs {
      /// generic parameters' spans (check/prog_shift.rs moves them).
      pub fn for_each_span(&mut self, f: &mut dyn FnMut(&mut Span)) {
          for (_, d) in &mut self.data {
@@ -28489,7 +28530,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..b2e5c98db58e23e09570b4fc02cf187d
              f(span);
              generics.params.iter_mut().for_each(|p| f(&mut p.span));
          }
-@@ -168,6 +178,14 @@ impl Defs {
+@@ -168,6 +186,14 @@ impl Defs {
  
      /// Records one user Adt def and its session-local index, in both directions.
      pub fn insert_adt(&mut self, def: DefId, local: AdtId, data: DefData) {
@@ -28504,7 +28545,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..b2e5c98db58e23e09570b4fc02cf187d
          spec::wrote(spec::tab::DEF_ADT_LOCALS, &def);
          self.adt_locals.insert(def, local);
          let i = local.0 as usize;
-@@ -176,7 +194,6 @@ impl Defs {
+@@ -176,7 +202,6 @@ impl Defs {
          }
          spec::wrote(spec::tab::DEF_ADT_DEFS, &i);
          self.adt_defs[i] = def;

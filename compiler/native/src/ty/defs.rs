@@ -81,11 +81,19 @@ pub enum SigData {
     Fn { params: Vec<Ty>, ret: Ty },
 }
 
+/// Index parameters first, followed by the results of each total primitive
+/// operation. Predicates are in definition order and return the last result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScalarBody {
+    Argument(usize),
+    Predicate(Vec<(crate::ast::BinOp, usize, usize)>),
+}
+
 /// Linkage supplied by an independently checked native definition provider.
 /// The provider owns format, ABI, generation and code-closure qualification.
 #[derive(Clone, Debug)]
 pub struct NativeLinkage {
-    pub const_parameter: Option<usize>,
+    pub const_body: Option<ScalarBody>,
     pub id: crate::def::DiskDefId,
     pub symbol: String,
 }

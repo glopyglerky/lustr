@@ -18,7 +18,7 @@ pub struct Dependency {
 }
 
 /// The checked declarations the Cargo metadata reader mounts for an executable.
-/// It does not expose implementation bodies, inlining, or const evaluation.
+/// Only independently decoded scalar CTFE operations cross this boundary.
 #[derive(PartialEq, Eq)]
 pub struct CargoDefinitions {
     pub alias: String,
@@ -96,7 +96,7 @@ impl ScalarType {
 
 #[derive(PartialEq, Eq)]
 pub struct ScalarFunction {
-    pub const_parameter: Option<usize>,
+    pub const_body: Option<ty::defs::ScalarBody>,
     pub name: String,
     pub hash: def::DefPathHash,
     pub parameters: Vec<ScalarType>,

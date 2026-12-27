@@ -328,7 +328,7 @@ impl CrateStore {
         for (n,a) in self.crates.iter().enumerate(){let types=&all_types[n];for f in &a.functions {let id=self.def(n,f);let tables=p.resolved.as_ref().ok_or("native signatures require the actual resolved imports")?;let info=tables.def_info.get(&id).ok_or("native definition is absent from current resolver")?;
             let mut data=ty::defs::DefData::skeleton(ty::defs::DefKind::ForeignFn,None,p.interner.intern(&f.name),a.namespace.function_visibility(f.id),diag::Span::default());
             data.module=info.module;data.sig=ty::SigData::Fn{params:f.params.iter().map(|&id|types[id as usize]).collect(),ret:types[f.ret as usize]};
-            data.native_linkage=Some(Box::new(ty::defs::NativeLinkage{id:f.id,symbol:f.symbol.clone(),const_parameter:None}));p.defs.insert(id,data);
+            data.native_linkage=Some(Box::new(ty::defs::NativeLinkage{id:f.id,symbol:f.symbol.clone(),const_body:None}));p.defs.insert(id,data);
         }}
         for(n,a)in self.crates.iter().enumerate(){for(f,r)in a.functions.iter().zip(&all_regions[n]){p.regions.native_fns.insert(self.def(n,f),r.clone());}}Ok(())
     }

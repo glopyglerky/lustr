@@ -169,7 +169,20 @@ impl Import {
             .functions
             .iter()
             .map(|function| ScalarFunction {
-                const_parameter: function.const_parameter,
+                const_body: function.const_body.as_ref().map(|body| {
+                    use crate::{ast::BinOp as B, ty::defs::ScalarBody};
+                    use lustr_metadata_encoder::{PredicateOp as P, ScalarBody as Imported};
+                    match body {
+                        Imported::Argument(slot) => ScalarBody::Argument(*slot),
+                        Imported::Predicate(ops) => ScalarBody::Predicate(ops.iter().map(|&(op, a, b)| {
+                            let op = match op {
+                                P::Eq => B::Eq, P::Ne => B::Ne, P::Le => B::Le, P::Lt => B::Lt,
+                                P::Ge => B::Ge, P::Gt => B::Gt, P::BitAnd => B::BitAnd, P::BitOr => B::BitOr,
+                            };
+                            (op, a, b)
+                        }).collect()),
+                    }
+                }),
                 name: function.name.into(),
                 hash: def::DefPathHash(function.path_hash),
                 parameters: function.parameters.iter().copied().map(native_scalar_type).collect(),
@@ -188,7 +201,7 @@ impl Import {
             name: record.name.into(),
             hash: def::DefPathHash(record.path_hash),
             methods: record.methods.iter().map(|method| ScalarFunction {
-                const_parameter: None,
+                const_body: None,
                 name: method.name.into(),
                 hash: def::DefPathHash(method.path_hash),
                 parameters: method.parameters.iter().copied().map(native_scalar_type).collect(),
@@ -463,7 +476,7 @@ impl driver::imports::Definitions for Import {
             let ret = program.tys.intern(function.result.kind());
             data.sig = ty::SigData::Fn { params: params.clone(), ret };
             data.native_linkage = Some(Box::new(ty::defs::NativeLinkage {
-                const_parameter: function.const_parameter,
+                const_body: function.const_body.clone(),
                 id: def::DiskDefId { krate: self.facts.stable, hash: function.hash },
                 symbol: function.symbol.clone(),
             }));
@@ -514,7 +527,7 @@ impl driver::imports::Definitions for Import {
                 || program.tys.kind(ret) != function.result.kind()
                 || linkage.id.krate != self.facts.stable
                 || linkage.id.hash != function.hash
-                || linkage.const_parameter != function.const_parameter
+                || linkage.const_body != function.const_body
                 || linkage.symbol != function.symbol
             {
                 return Err("checked extern signature or linkage changed".into());

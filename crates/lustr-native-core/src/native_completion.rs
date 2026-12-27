@@ -439,7 +439,7 @@ pub(crate) struct Function {
     docs: Vec<DocComment>,
     inline_never: bool,
     /// Zero-based formal returned by a checked const body, value and return type spans.
-    pub(crate) const_parameter: Option<(usize, diag::Span, diag::Span)>,
+    pub(crate) const_body: Option<(ty::defs::ScalarBody, diag::Span, diag::Span)>,
     parameters: Vec<Parameter>,
     result: ScalarType,
     calls: BTreeSet<def::DiskDefId>,
@@ -697,20 +697,22 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
         if reads.locals.values().any(|&used_or_ignored| !used_or_ignored) {
             return Err(Error::Unintegrated("unused local lint diagnostics"));
         }
-        let const_parameter = if info.is_const {
+        let const_body = if info.is_const {
             let unsupported = Error::Unintegrated("constant body requires unrepresented CTFE MIR");
             let block = syntax.block(body.body());
             let value = block.tail.ok_or(unsupported)?;
-            let Some(ExpressionResolution::Parameter(slot)) = body.expression(value) else {
-                return Err(Error::Unintegrated("constant body is not a direct argument return"));
-            };
-            if receiver.is_some() || !block.stmts.is_empty() || !block.tail_attrs.is_empty()
-                || !matches!(syntax.expr(value), ast::Expr::Path(path) if path.len() == 1 && !path[0].has_args())
-                || parameters.get(slot).is_none_or(|param| param.ty != result)
-            {
+            if receiver.is_some() || !block.stmts.is_empty() || !block.tail_attrs.is_empty() {
                 return Err(Error::Unintegrated("constant body requires additional CTFE operations"));
             }
-            Some((slot, syntax.expr_span(value), syntax.ty_span(function.ret.unwrap())))
+            let mut ops = Vec::new();
+            let (slot, ty) = scalar_const(syntax, body, &parameters, value, &mut ops)?;
+            if ty != result { return Err(Error::Failed("constant expression result type changed")); }
+            let program = if ops.is_empty() {
+                ty::defs::ScalarBody::Argument(slot)
+            } else {
+                ty::defs::ScalarBody::Predicate(ops)
+            };
+            Some((program, syntax.expr_span(value), syntax.ty_span(function.ret.unwrap())))
         } else {
             None
         };
@@ -733,7 +735,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
             visibility,
             docs,
             inline_never,
-            const_parameter,
+            const_body,
             parameters,
             result,
             calls,
@@ -802,6 +804,41 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
         return Err(Error::Unintegrated("empty exported graph"));
     }
     Ok(functions)
+}
+
+// The expression walk already bounds depth and checks the complete set of
+// reads. Eager boolean operations are equivalent to short-circuit evaluation
+// here because every admitted leaf is an argument and every operation is total.
+fn scalar_const(
+    syntax: &ast::Ast, body: &AcceptedBody, params: &[Parameter], id: ast::ExprId,
+    ops: &mut Vec<(ast::BinOp, usize, usize)>,
+) -> Result<(usize, ScalarType), Error> {
+    use ast::BinOp;
+    let unsupported = Error::Unintegrated("constant body requires additional CTFE operations");
+    match (syntax.expr(id), body.expression(id)) {
+        (ast::Expr::Path(path), Some(ExpressionResolution::Parameter(slot)))
+            if path.len() == 1 && !path[0].has_args() =>
+        {
+            Ok((slot, params.get(slot).ok_or(unsupported)?.ty))
+        }
+        (ast::Expr::Binary { op, lhs, rhs }, resolution) => {
+            let (a, kind) = scalar_const(syntax, body, params, *lhs, ops)?;
+            let (b, other) = scalar_const(syntax, body, params, *rhs, ops)?;
+            if kind != other || ops.len() >= 128 { return Err(unsupported); }
+            let op = match (*op, resolution) {
+                (BinOp::And, Some(ExpressionResolution::None)) if kind == ScalarType::Bool => BinOp::BitAnd,
+                (BinOp::Or, Some(ExpressionResolution::None)) if kind == ScalarType::Bool => BinOp::BitOr,
+                (op @ (BinOp::BitAnd | BinOp::BitOr), Some(ExpressionResolution::PrimitiveOperands))
+                    if kind == ScalarType::Bool => op,
+                (op, Some(ExpressionResolution::PrimitiveOperands)) if op.is_cmp() => op,
+                _ => return Err(unsupported),
+            };
+            let slot = params.len() + ops.len();
+            ops.push((op, a, b));
+            Ok((slot, ScalarType::Bool))
+        }
+        _ => Err(unsupported),
+    }
 }
 
 fn inline_never_attribute(program: &check::collect::Program, attr: &ast::Attr) -> bool {

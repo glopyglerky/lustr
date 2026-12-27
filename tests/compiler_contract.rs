@@ -6823,3 +6823,50 @@ pub fn use_generic(value: u64) -> u64 { Item::private_spelling(value) }
         assert!(!f.root.join("target/debug/libinventory.rlib").exists());
     }
 }
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_const_predicates_preserve_operands_types_and_edits() {
+    let f = Fixture::new("predicate-imports");
+    f.source("Cargo.toml", "[package]\nname=\"client\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n[dependencies]\napi={path=\"model\",package=\"model\"}\n");
+    f.source("model/Cargo.toml", "[package]\nname=\"model\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let model = r#"pub const fn accepts(first: u64, second: u64, active: bool, valid: bool) -> bool {
+    first == second && active && valid
+}
+pub const fn outside(value: i64, lower: i64, upper: i64) -> bool {
+    value < lower || value >= upper
+}
+pub const fn precedes(a: char, b: char) -> bool { a <= b }
+"#;
+    let consumer = r#"const YES: bool = api::accepts(42, 42, true, true);
+const NO: bool = api::accepts(42, 43, true, true);
+const SMALL: bool = api::outside(-5, -3, 4);
+const SORTED: bool = api::precedes('a', 'z');
+fn main() {
+    assert_eq!(YES, api::accepts(42, 42, true, true));
+    assert_eq!(NO, api::accepts(42, 43, true, true));
+    assert!(!api::accepts(42, 42, false, true));
+    assert!(!api::accepts(42, 42, true, false));
+    assert!(SMALL && SORTED);
+    assert!(!api::outside(-3, -3, 4));
+    assert!(api::outside(4, -3, 4));
+    println!("{YES} {NO}");
+}
+"#;
+    let main = f.source("src/main.rs", consumer);
+    let binary = f.root.join("target/debug/client");
+    let publish = |label: &str, src: &str, expected: &[u8]| {
+        f.source("model/src/lib.rs", src);
+        f.compare_library_readers(label, "model", "api", &main, &binary, expected);
+    };
+    publish("equal", model, b"true false\n");
+    publish("different", &model.replace("first == second", "first != second"), b"false true\n");
+    let previous = std::fs::read(&binary).unwrap();
+    f.source("model/src/lib.rs", &model.replace("first == second", "first / second == first"));
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("partial-{op}"), f.native_cargo().args([op, "--offline"]));
+        assert_eq!(out.status.code(), Some(101), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(std::fs::read(&binary).unwrap(), previous);
+    }
+    publish("repaired", model, b"true false\n");
+}

@@ -221,7 +221,22 @@ fn mapped_functions(functions:&[Function])->Vec<metadata::Function> {
         name_span:span(f.name_span()),span:span(f.span()),public:f.visibility()==crate::driver::library::completion::Visibility::Public,
         docs:f.docs().iter().map(|doc|metadata::DocComment{span:span(doc.span),text:doc.text.clone(),block:doc.block}).collect(),
         inline_never:f.inline_never(),
-        const_parameter:f.const_parameter.map(|(slot, value, ret)| (slot, span(value), span(ret))),
+        const_body:f.const_body.as_ref().map(|(program, value, ret)| {
+            use crate::{ast::BinOp as B, ty::defs::ScalarBody};
+            use metadata::PredicateOp as P;
+            let checked = match program {
+                ScalarBody::Argument(slot) => metadata::ScalarBody::Argument(*slot),
+                ScalarBody::Predicate(ops) => metadata::ScalarBody::Predicate(ops.iter().map(|&(op, a, b)| {
+                    let op = match op {
+                        B::Eq => P::Eq, B::Ne => P::Ne, B::Le => P::Le, B::Lt => P::Lt,
+                        B::Ge => P::Ge, B::Gt => P::Gt, B::BitAnd => P::BitAnd, B::BitOr => P::BitOr,
+                        _ => unreachable!("only completed predicates reach scalar metadata"),
+                    };
+                    (op, a, b)
+                }).collect()),
+            };
+            (checked, span(*value), span(*ret))
+        }),
         parameters:f.parameters().iter().map(|p|metadata::Parameter{name:p.name().into(),span:span(p.span()),
             ty:metadata::ScalarType::from_rust_name(p.ty().name()).expect("completed parameter type")}).collect(),
         result:metadata::ScalarType::from_rust_name(f.result().name()).expect("completed result type"),

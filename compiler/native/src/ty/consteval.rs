@@ -142,8 +142,8 @@ pub type TypedValue = (ConstValue, Ty);
 pub enum CallTarget {
     /// A `const fn` or tuple variant constructor the evaluator may run.
     ConstFn(ConstFnBody),
-    /// Validated cross-crate CTFE body consisting of a scalar copy and return.
-    ScalarProjection { params: Vec<Ty>, slot: usize },
+    /// Scalar CTFE instructions from a checked native provider.
+    ImportedScalar { params: Vec<Ty>, result: Ty, body: super::defs::ScalarBody },
     VariantCtor {
         adt: AdtId,
         variant: u32,
@@ -3743,18 +3743,52 @@ impl Evaluator {
                 }
             }
             CallTarget::ConstFn(body) => self.run_const_fn(cx, env, body, None, args, span, expected),
-            CallTarget::ScalarProjection { params, slot } => {
+            CallTarget::ImportedScalar { params, result, body } => {
+                use super::defs::ScalarBody;
                 if args.len() != params.len() { return Err(outside(span, "this call (wrong number of arguments)")); }
-                // Even an unused argument may fail constant evaluation.
-                let mut result = None;
-                for (i, (&arg, &ty)) in args.iter().zip(&params).enumerate() {
+                let mut values = Vec::with_capacity(params.len());
+                // Every argument must be evaluated, including discarded inputs.
+                for (&arg, &ty) in args.iter().zip(&params) {
                     let (value, actual) = self.value_moved(cx, env, arg, Some(ty))?;
                     if !const_ty_compatible(cx.tys_ref(), actual, ty) {
                         return Err(const_ty_mismatch(cx.ast().expr_span(arg), "this call argument"));
                     }
-                    if i == slot { result = Some((value, ty)); }
+                    values.push((value, ty));
                 }
-                result.ok_or_else(|| outside(span, "this constant argument projection"))
+                let invalid = || outside(span, "this imported constant instruction");
+                let slot = match body {
+                    ScalarBody::Argument(slot) => slot,
+                    ScalarBody::Predicate(ops) => {
+                        if ops.is_empty() { return Err(invalid()); }
+                        for (op, left, right) in ops {
+                            let (a, ty) = values.get(left).ok_or_else(invalid)?;
+                            let (b, other) = values.get(right).ok_or_else(invalid)?;
+                            if ty != other { return Err(invalid()); }
+                            let value = match (op, a, b) {
+                                (BinOp::BitAnd, ConstValue::Bool(x), ConstValue::Bool(y)) => x & y,
+                                (BinOp::BitOr, ConstValue::Bool(x), ConstValue::Bool(y)) => x | y,
+                                _ => {
+                                    let order = match (cx.tys_ref().kind(*ty), a, b) {
+                                        (TyKind::Int(it), ConstValue::Int(x), ConstValue::Int(y)) => int_cmp(it, *x, *y),
+                                        (TyKind::Bool, ConstValue::Bool(x), ConstValue::Bool(y)) => x.cmp(y),
+                                        (TyKind::Char, ConstValue::Char(x), ConstValue::Char(y)) => x.cmp(y),
+                                        _ => return Err(invalid()),
+                                    };
+                                    match op {
+                                        BinOp::Eq => order.is_eq(), BinOp::Ne => order.is_ne(),
+                                        BinOp::Ge => order.is_ge(), BinOp::Le => order.is_le(),
+                                        BinOp::Gt => order.is_gt(), BinOp::Lt => order.is_lt(),
+                                        _ => return Err(invalid()),
+                                    }
+                                }
+                            };
+                            values.push((ConstValue::Bool(value), BOOL));
+                        }
+                        values.len() - 1
+                    }
+                };
+                if values.get(slot).is_none_or(|(_, ty)| *ty != result) { return Err(invalid()); }
+                Ok(values.swap_remove(slot))
             }
             CallTarget::NonConst => Err(nonconst(span, "this function")),
             CallTarget::Unknown if let Some(it) = self.nonzero_new_ty(cx, callee, args, expected) => {

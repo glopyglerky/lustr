@@ -4005,7 +4005,7 @@ impl<'p> Ctx<'p> {
 
     fn check_native_const_call(&mut self, r: Res, span: Span) {
         if matches!(r, Res::NativeFn(_) | Res::Indirect)
-            && !matches!(r, Res::NativeFn(def) if self.p.native_fn(def).is_some_and(|(_, _, link)| link.const_parameter.is_some()))
+            && !matches!(r, Res::NativeFn(def) if self.p.native_fn(def).is_some_and(|(_, _, link)| link.const_body.is_some()))
             && (self.const_context
                 || (self.closure_rets.is_empty() && (self.f.loc.is_const_init() || self.f.is_const)))
         {

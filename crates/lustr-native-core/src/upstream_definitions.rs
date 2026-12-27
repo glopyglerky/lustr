@@ -489,7 +489,7 @@ impl driver::imports::Definitions for Provider {
             ValueKind::Nominal(_) => None,
         };
         let functions = self.functions.iter().map(|function| Some(driver::imports::ScalarFunction {
-            const_parameter: None,
+            const_body: None,
             name: function.name.clone(),
             hash: function.disk.hash,
             parameters: function.inputs.iter().map(integer).collect::<Option<Vec<_>>>()?,
@@ -577,7 +577,7 @@ impl driver::imports::Definitions for Provider {
             let params = function.inputs.iter().map(|value| value.install(program, &self.nominals)).collect::<Result<Vec<_>, _>>().map_err(&report)?;
             let ret = function.output.install(program, &self.nominals).map_err(&report)?;
             data.sig = ty::SigData::Fn { params: params.clone(), ret };
-            data.native_linkage = Some(Box::new(ty::defs::NativeLinkage { const_parameter: None, id: function.disk, symbol: function.symbol.clone() }));
+            data.native_linkage = Some(Box::new(ty::defs::NativeLinkage { const_body: None, id: function.disk, symbol: function.symbol.clone() }));
             program.defs.insert(function.native, data);
             // The checked upstream binder is empty. Every admitted argument
             // and result is an integer or a nongeneric transparent integer

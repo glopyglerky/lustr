@@ -114,7 +114,7 @@ fn decode(output: &[u8], artifact: &[u8], mut sdk_inputs: BTreeMap<PathBuf, Stam
         if !identifier(function) || !identifier(symbol) || !names.insert(function) || !definitions.insert(hash) {
             return None;
         }
-        functions.push(ScalarFunction { const_parameter: None, name: function.into(), hash, parameters, result, symbol: symbol.into() });
+        functions.push(ScalarFunction { const_body: None, name: function.into(), hash, parameters, result, symbol: symbol.into() });
     }
     if functions.is_empty() || !reader.0.is_empty() {
         return None;
