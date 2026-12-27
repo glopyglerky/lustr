@@ -702,6 +702,8 @@ fn main() {
     let mut values = (4u32..=8).skip(1).take(2);
     let mut split = "alpha beta".split_ascii_whitespace();
     let chars = "πa".chars();
+    let boxed = Box::new(vec![10u32, 20]);
+    assert_eq!(boxed[1], 20);
     let nums = [10u32, 20];
     let mut items = nums.iter();
     let step = *items.next().unwrap();
@@ -721,7 +723,7 @@ fn main() {
         let dwarf = f.succeeds(&format!("{name}-info"), Command::new("readelf").arg("--debug-dump=info").arg(f.root.join("target/debug/debug-iter")));
         let dwarf = String::from_utf8_lossy(&dwarf.stdout);
         for required in ["(Rust)", "): arguments", "): values", "Skip<std::env::ArgsOs>", "RangeInclusive", "Take<", "): __0", "): __1", "): __2",
-            "): split", "SplitAsciiWhitespace", "): items", "&[u32]", "): add", "{closure}", "): chars", "Chars", "): pos"] {
+            "): split", "SplitAsciiWhitespace", "): boxed", "Box<Vec<u32>>", "): items", "&[u32]", "): add", "{closure}", "): chars", "Chars", "): pos"] {
             assert!(dwarf.contains(required), "missing iterator DWARF evidence {required}");
         }
     }
@@ -1010,6 +1012,61 @@ fn render() {
                 assert!(stdout.contains("Lease { owner: Handle { id: 42, marker: PhantomData<u16> } }"), "{label}: {stdout}");
             } else {
                 assert!(stderr.contains("Debug"), "{label}: {stderr}");
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn no_std_module_extern_macros_do_not_escape_to_the_prelude() {
+    let f = Fixture::new("no-std-local-extern");
+    f.source("Cargo.toml", "[package]\nname=\"local-extern\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    f.source("src/lib.rs", "#![no_std]\nmod gateway;\n");
+    let module = r#"#[cfg(test)]
+mod tests {
+    extern crate std;
+    use std::{boxed::Box, vec};
+    #[test]
+    fn read() {
+        let storage = Box::new(vec![25u32; 2]);
+        assert_eq!(storage[1], 25);
+        std::println!("local std works");
+    }
+}
+"#;
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    for (label, source, valid) in [
+        ("local", module.to_owned(), true),
+        ("missing", module.replace("extern crate std;", ""), false),
+        ("disabled", module.replace("extern crate", "#[cfg(any())] extern crate"), false),
+        ("alias", module.replace("extern crate std;", "extern crate std as other;"), false),
+        ("absolute", module.replace("use std", "use ::std"), false),
+        ("sibling", format!("{module} mod other {{ fn wrong() {{ let _v = std::vec![1]; }} }}"), false),
+        ("disabled-import", module.replace("use std", "#[cfg(any())] use std"), false),
+        ("renamed", module.replace("Box, vec", "Box, vec as values").replace("vec![", "values!["), true),
+        ("visibility", module.replace("extern crate", "#[cfg(any())] pub(crate) extern crate"), false),
+        ("reordered", module.replace("    extern crate std;\n", "").replace("#[test]", "extern crate std;\n    #[test]"), true),
+        ("edit", module.replace("25", "26"), true),
+    ] {
+        f.source("src/gateway.rs", &source);
+        let mut sdk = f.command("cargo");
+        sdk.env("RUSTC", &oracle).env("CARGO_TARGET_DIR", f.root.join("sdk-target"));
+        for (name, mut cargo) in [("sdk", sdk), ("native", f.native_cargo())] {
+            cargo.env("LUST_DAEMON_IDLE", "90").env_remove("CARGO_PROFILE_DEV_DEBUG");
+            let case = format!("{label}-{name}");
+            let out = f.invoke(&case, cargo.args(["test", "--lib", "--offline", "--", "--nocapture"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(if valid { 0 } else { 101 }), "{case}: {err}");
+            if valid {
+                let output = String::from_utf8_lossy(&out.stdout);
+                assert!(output.contains("1 passed; 0 failed") && output.contains("local std works"), "{case}: {output}");
+            } else {
+                assert!(err.contains("std") || err.contains("vec"), "{case}: {err}");
+            }
+            if name == "native" {
+                assert_eq!(f.engine(), if valid { "lust" } else { "lust-failed" }, "{case}");
             }
         }
     }
@@ -4783,7 +4840,24 @@ fn cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs() {
         }
         f.succeeds(&format!("{label}-run"), &mut Command::new(&binary));
     }
+    for (label, valid) in [
+        ("dispatch", "fn dispatch(go:bool,ready:bool) { if go && ready { assert!(go); } } fn main(){dispatch(true,true);}"),
+        ("deny", "fn dispatch(go:bool) { if go {return;} assert!(!go); } fn main(){dispatch(false);}"),
+        ("assert-divisor", "fn quota(n:u32)->u32 { if n==0 {return 0;} assert!(n!=0); 80/n } fn main(){let _n=quota(4);}"),
+        ("dead-panic", "fn safe(n:u32){if n==0 {if n!=0 {panic!(\"bad\");}}} fn main(){safe(0);}"),
+    ] {
+        f.source("src/main.rs", valid);
+        for op in ["check", "build"] {
+            run(label, op, None, "worker.sock");
+        }
+        f.succeeds(&format!("{label}-run"), &mut Command::new(&binary));
+    }
     for (label, invalid) in [
+        ("inverted-assert", "fn bad(go:bool){if go {assert!(!go);}} fn main(){bad(false);}"),
+        ("wrong-assert", "fn bad(go:bool,ready:bool){if ready {assert!(go);}} fn main(){bad(true,true);}"),
+        ("overwritten-assert", "fn bad(mut go:bool){if go {go=false;assert!(go);}} fn main(){bad(false);}"),
+        ("assert-false", "fn main(){assert!(false);}"),
+        ("unrelated-assert", "fn bad(x:u32,y:u32){if x==0 {return;}assert!(y!=0);} fn main(){bad(1,1);}"),
         ("io", "fn main() { println!(\"forbidden\"); }"),
         ("loop", "fn main() { loop {} }"),
         ("inverted", "fn bad(x:u32)->u32 { if x == 0 { 10/x } else { 0 } } fn main(){let _n=bad(1);}"),

@@ -132,6 +132,7 @@ fn main() {
         "../../crates/lustr-native-core/src/public_metadata_query.rs",
         "../../crates/lustr-native-core/src/unit_object.rs",
         "../../crates/lustr-native-core/src/unit_publication.rs",
+        "../../crates/lustr-native-core/src/publication_order.rs",
         "../../upstream/metadata-artifact-tools.json",
         "../../docs/compiler-set/evidence/metadata-sdk-receipt-20261120/receipt.json"] {
         let path=root.join(relative);

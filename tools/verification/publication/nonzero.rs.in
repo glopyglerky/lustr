@@ -40,6 +40,27 @@ verus! {
             assert(!possible[sites[j] as int]);
         }
     }
+    // A stable input satisfies exactly one of the two conditions. Other
+    // branches may be over-approximated. Neither case admits a failure.
+    proof fn no_failure_path(
+        zero_edges: &[(usize, usize)], zero_seen: &[bool],
+        other_edges: &[(usize, usize)], other_seen: &[bool], sites: &[usize],
+        zero: bool, path: Seq<usize>, k: int,
+    )
+        requires
+            separated(zero_edges, zero_seen, sites),
+            separated(other_edges, other_seen, sites),
+            if zero { path_from_entry(zero_edges, path) } else { path_from_entry(other_edges, path) },
+            0 <= k < path.len(),
+        ensures !sites@.contains(path[k]),
+    {
+        if zero {
+            no_zero_path(zero_edges, zero_seen, sites, path, k);
+        } else {
+            no_zero_path(other_edges, other_seen, sites, path, k);
+        }
+    }
+
     /* production */
 }
 }

@@ -1286,6 +1286,8 @@ pub struct Expander<'a> {
     /// The crate root brings `alloc` into the extern prelude. For no_std
     /// this is the resolver's cfg-selected fact, also visible in child files.
     alloc_extern: bool,
+    /// Module-local extern items do not enter the crate's extern prelude.
+    local_std_modules: Vec<Vec<Sym>>,
     /// Hash of files and env vars read by builtins during this run
     /// (it feeds cache keys, ARCH 6.5).
     deps_hash: u64,
@@ -1422,6 +1424,7 @@ impl<'a> Expander<'a> {
             root_file: None,
             shadowed_crates: Vec::new(),
             alloc_extern: false,
+            local_std_modules: Vec::new(),
             deps_hash: 0,
             deps: Vec::new(),
             recursion_limit: DEFAULT_RECURSION_LIMIT,
@@ -2203,7 +2206,7 @@ impl<'a> Expander<'a> {
                         exported = true;
                     }
                     if attr.path == "cfg" {
-                        cfg_off = !builtin::eval_cfg(&attr.inner, &st.ctx.cfg, st, attr.span)?;
+                        cfg_off |= !builtin::eval_cfg(&attr.inner, &st.ctx.cfg, st, attr.span)?;
                     }
                     if attr.path == "cfg_attr" {
                         // `cfg_attr(cond, macro_export)` exports under
@@ -2219,7 +2222,7 @@ impl<'a> Expander<'a> {
                                 Some("macro_export") => exported = true,
                                 Some("cfg") => {
                                     if let Some(Tt::Delim(_, group, _)) = rest.get(1) {
-                                        cfg_off = !builtin::eval_cfg(group, &st.ctx.cfg, st, attr.span)?;
+                                        cfg_off |= !builtin::eval_cfg(group, &st.ctx.cfg, st, attr.span)?;
                                     }
                                 }
                                 _ => {}
@@ -2249,6 +2252,25 @@ impl<'a> Expander<'a> {
                     i = def.end;
                     continue;
                 }
+                if cfg_off && at_module_list && trees[i].is_tok(Tok::Pub) {
+                    i += 1;
+                    if matches!(trees.get(i), Some(Tt::Delim(Delim::Paren, _, _))) {
+                        i += 1;
+                    }
+                    continue;
+                }
+                // Resolve imports independently of declaration order. A local
+                // extern item admits relative std paths in this module only.
+                if at_module_list && st.ctx.cfg.core_prelude && !st.ctx.cfg.explicit_std
+                    && !module.is_empty() && trees[i].is_tok(Tok::Extern)
+                    && trees.get(i + 1).is_some_and(|t| t.is_tok(Tok::Crate))
+                    && matches!(tok_at(trees, i + 2).map(|t| t.tok), Some(Tok::Ident(s, _)) if st.ctx.interner.get(s) == "std")
+                    && trees.get(i + 3).is_some_and(|t| t.is_tok(Tok::Semi))
+                    && !cfg_off
+                {
+                    st.local_std_modules.push(module.clone());
+                }
+                let disabled = cfg_off;
                 // Any other tree here is the node the pending
                 // attributes attach to, so they are spent: a `#[cfg]`
                 // on a plain item must not leak onto a macro
@@ -2259,6 +2281,10 @@ impl<'a> Expander<'a> {
                     && matches!(tok_at(trees, i + 1).map(|t| t.tok), Some(Tok::Ident(_, _)))
                     && matches!(trees.get(i + 2), Some(Tt::Delim(Delim::Brace, _, _)))
                 {
+                    if disabled {
+                        i += 3;
+                        continue;
+                    }
                     let sym = tok_at(trees, i + 1).and_then(|t| seg_sym(t.tok, st.ctx.interner));
                     let Tt::Delim(_, inner, _) = &trees[i + 2] else { unreachable!() };
                     let inner = inner.clone();
@@ -2274,6 +2300,10 @@ impl<'a> Expander<'a> {
                     continue;
                 }
                 if at_module_list && let Some((public, content, end)) = use_span_at(trees, i) {
+                    if disabled {
+                        i = end;
+                        continue;
+                    }
                     for (segs, leading, alias) in collect_use_sites(&trees[content..end - 1], &[], st.ctx.interner) {
                         uses.push((module.clone(), segs, leading, alias, public));
                     }
@@ -2309,7 +2339,7 @@ impl<'a> Expander<'a> {
             if let Some(idx) = seeded.or_else(|| self.resolve_for_use(segs, *leading, module)) {
                 self.module_imports.insert((module.clone(), *alias), idx);
             } else if self.ctx.interner.get(*alias) != "_"
-                && let Some(canon) = self.std_builtin_macro(segs)
+                && let Some(canon) = self.std_builtin_macro(segs, *leading, module)
             {
                 self.module_builtin_alias.insert((module.clone(), *alias), canon);
             }
@@ -2784,7 +2814,7 @@ impl<'a> Expander<'a> {
         }
         let texts: Vec<&str> = segs.iter().map(|s| s.text.as_str()).collect();
         if self.shadowed_crates.contains(&segs[0].sym) || (texts[0] == "alloc" && !self.alloc_extern)
-            || (texts[0] == "std" && self.ctx.cfg.core_prelude && !self.ctx.cfg.explicit_std)
+            || (texts[0] == "std" && !self.std_in_scope(&self.module, leading_colon))
         {
             return false;
         }
@@ -4175,8 +4205,7 @@ impl<'a> Expander<'a> {
             if let Some((segs, leading_colon, group_idx)) = path_call_at(&trees, i, self.ctx.interner)
                 && self.lookup_macro(&segs, leading_colon).is_none()
                 && !(segs.len() == 1 && !leading_colon && self.plain_call_ambiguous(&segs[0]))
-                && self.builtin_call_path(&segs, leading_colon)
-                && builtin::is_passthrough(segs.last().map_or("", |s| &s.text))
+                && let Some(builtin_name) = self.parser_builtin(&segs, leading_colon)
             {
                 let (delim, inner, group_span) = match &trees[group_idx] {
                     Tt::Delim(d, inner, span) => (*d, inner.clone(), *span),
@@ -4198,9 +4227,12 @@ impl<'a> Expander<'a> {
                 {
                     t.span = start.to(t.span);
                 }
+                if let Tt::Tok(t) = &mut name_tt && let Tok::Ident(_, raw) = t.tok {
+                    t.tok = Tok::Ident(builtin_name, raw);
+                }
                 out.push(name_tt);
                 out.push(take(&mut trees, group_idx - 1));
-                let fmt_name = segs.last().map_or("", |s| s.text.as_str());
+                let fmt_name = self.ctx.interner.get(builtin_name);
                 let written_lit = is_str_lit_arg(&inner);
                 // A passthrough builtin counts depth as rustc's expansion
                 // of it does (see `builtin::rustc_depth`).
@@ -4778,12 +4810,29 @@ impl<'a> Expander<'a> {
         Some(end)
     }
 
+    // An imported parser macro is already resolved. Re-expanding its
+    // canonical name in a core-only prelude can recurse or lose the binding.
+    fn parser_builtin(&self, segs: &[Seg], leading_colon: bool) -> Option<Sym> {
+        if self.ctx.cfg.core_prelude && !leading_colon && let [seg] = segs
+            && let Some(canonical) = self.builtin_alias_of(seg.sym)
+        {
+            return builtin::is_passthrough(self.ctx.interner.get(canonical)).then_some(canonical);
+        }
+        let name = segs.last()?;
+        (self.builtin_call_path(segs, leading_colon) && builtin::is_passthrough(&name.text)).then_some(name.sym)
+    }
+
+    fn std_in_scope(&self, module: &[Sym], leading_colon: bool) -> bool {
+        !self.ctx.cfg.core_prelude || self.ctx.cfg.explicit_std
+            || (!leading_colon && self.local_std_modules.iter().any(|m| m == module))
+    }
+
     /// The canonical builtin macro a `use` path names, when the
     /// path is an exact canonical std macro path lust expands by
     /// that name (`std::vec`, `core::panic`).
-    fn std_builtin_macro(&self, segs: &[Seg]) -> Option<Sym> {
+    fn std_builtin_macro(&self, segs: &[Seg], leading_colon: bool, module: &[Sym]) -> Option<Sym> {
         let path: Vec<&str> = segs.iter().map(|s| s.text.as_str()).collect();
-        if self.ctx.cfg.core_prelude && !self.ctx.cfg.explicit_std && path.first() == Some(&"std") {
+        if path.first() == Some(&"std") && !self.std_in_scope(module, leading_colon) {
             return None;
         }
         if crate::ty::lang::std_path_kind(&path) != Some(crate::ty::lang::StdPathKind::Macro) {
@@ -4931,7 +4980,7 @@ impl<'a> Expander<'a> {
                 self.by_path.insert((self.module.clone(), alias), idx);
             }
         } else if self.ctx.interner.get(alias) != "_"
-            && let Some(canon) = self.std_builtin_macro(segs)
+            && let Some(canon) = self.std_builtin_macro(segs, leading_colon, &module)
         {
             self.builtin_imports.push((alias, canon));
         }
@@ -5356,7 +5405,9 @@ fn collect_use_sites(trees: &[Tt], prefix: &[Seg], interner: &Interner) -> Vec<(
                 for k in 0..=group.len() {
                     if k == group.len() || matches!(&group[k], Tt::Tok(t) if t.tok == Tok::Comma) {
                         if start < k {
-                            out.extend(collect_use_sites(&group[start..k], &segs, interner));
+                            for (path, absolute, alias) in collect_use_sites(&group[start..k], &segs, interner) {
+                                out.push((path, leading_colon || absolute, alias));
+                            }
                         }
                         start = k + 1;
                     }

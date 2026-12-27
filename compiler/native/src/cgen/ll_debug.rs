@@ -119,13 +119,11 @@ impl DebugFn {
                 if matches!(function.body.tys.kind(base), TyKind::Dyn(..)) {
                     return self.trait_pointer(function, ty);
                 }
-                let name = ty_name(function.p, &function.body.tys, ty);
-                let id = self.reserve_type(ty, &name);
-                let target = self.ty(function, base)?;
-                let size = debug_layout(function, ty)?.size * 8;
-                self.entries[id] =
-                    format!("!DIDerivedType(tag: DW_TAG_pointer_type, name: {}, baseType: !%{target}, size: {size})", quote(&name));
-                return Ok(id);
+                return self.thin_pointer(function, ty, base);
+            }
+            TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::Boxed(_)) => {
+                let base = function.body.tys.adt_first_ty_arg(ty).ok_or("missing boxed pointee")?;
+                return self.thin_pointer(function, ty, base);
             }
             TyKind::Unit => basic_type("()", 0, "DW_ATE_unsigned"),
             TyKind::Never => basic_type("!", 0, "DW_ATE_unsigned"),
@@ -343,6 +341,16 @@ impl DebugFn {
             members.push(self.field(id, name, base, field.size, field.align.min(shape.align), offset));
         }
         self.structure(id, &name, &shape, &members);
+        Ok(id)
+    }
+
+    fn thin_pointer(&mut self, function: &FnGen<'_, '_>, ty: Ty, base: Ty) -> Result<usize, String> {
+        let name = ty_name(function.p, &function.body.tys, ty);
+        let id = self.reserve_type(ty, &name);
+        let target = self.ty(function, base)?;
+        let size = debug_layout(function, ty)?.size * 8;
+        self.entries[id] =
+            format!("!DIDerivedType(tag: DW_TAG_pointer_type, name: {}, baseType: !%{target}, size: {size})", quote(&name));
         Ok(id)
     }
 

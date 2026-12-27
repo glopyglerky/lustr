@@ -89,68 +89,119 @@ fn scalar(o: &Operand) -> Option<u32> {
     }
 }
 
-// Under the hypothesis that the parameter equals zero, this comparison
-// determines exactly one edge. Take both edges for every other condition.
-fn when_zero(block: &crate::ir::BlockData, divisor: u32) -> Option<usize> {
+// Split on one unchanged parameter. The hypothesis is "false" for a
+// boolean or "zero" for an integer. A test whose value is unknown keeps
+// both successors, including any paths admitted by a conservative join.
+fn under_guard(
+    block: &crate::ir::BlockData, parameter: u32, zero: bool, incoming: Option<(u32, bool)>,
+) -> Option<usize> {
     let Terminator::If(test, yes, no) = &block.term else { return None };
-    let test = scalar(test)?;
+    let branch = |when_zero| Some(super::nonzero::target(yes.0 as usize, no.0 as usize, zero, when_zero));
+    let mut test = scalar(test)?;
+    if test == parameter { return branch(false); }
     for stmt in block.stmts.iter().rev() {
         match &stmt.kind {
             StmtKind::Assign(place, value) if place.local == test => {
-                let Rvalue::Bin(op, a, b) = value else { return None };
-                let zero = |o: &Operand| matches!(o, Operand::Const(Const::Int(0, _)));
-                if !(scalar(a) == Some(divisor) && zero(b) || zero(a) && scalar(b) == Some(divisor)) {
-                    return None;
+                match value {
+                    Rvalue::Use(o) => {
+                        test = scalar(o)?;
+                        if test == parameter { return branch(false); }
+                    }
+                    Rvalue::Un(UnOp::Not, o) if scalar(o) == Some(parameter) => return branch(true),
+                    Rvalue::Bin(op @ (BinOp::Eq | BinOp::Ne), a, b) => {
+                        let constant = if scalar(a) == Some(parameter) { b }
+                            else if scalar(b) == Some(parameter) { a }
+                            else { return None };
+                        let equals_zero = match constant {
+                            Operand::Const(Const::Int(0, _) | Const::Bool(false)) => true,
+                            Operand::Const(Const::Bool(true)) => false,
+                            _ => return None,
+                        };
+                        return branch(matches!(op, BinOp::Eq) == equals_zero);
+                    }
+                    _ => return None,
                 }
-                return match op {
-                    BinOp::Eq => Some(yes.0 as usize),
-                    BinOp::Ne => Some(no.0 as usize),
-                    _ => None,
-                };
             }
             StmtKind::StorageDead(id) | StmtKind::Drop(id) if *id == test => return None,
             _ => {}
         }
     }
-    None
+    let (id, value) = incoming?;
+    if id != test { return None; }
+    Some(if value { yes.0 as usize } else { no.0 as usize })
+}
+
+// References and projections are rejected before this pass. Calls and
+// assignments are the remaining ways to replace an input's value.
+fn stable(body: &Body<'_>, parameter: u32) -> bool {
+    parameter > 0 && (parameter as usize) <= body.arg_count && body.blocks.iter().all(|block| {
+        !matches!(&block.term, Terminator::Call { dest, .. } if dest.local == parameter)
+            && !block.stmts.iter().any(|s| matches!(&s.kind, StmtKind::Assign(p, _) if p.local == parameter))
+    })
+}
+
+struct Cut {
+    edges: Vec<(usize, usize)>,
+    possible: Vec<bool>,
+}
+
+// Track the tested boolean on an incoming edge. This covers the join
+// that lowering introduces for && and ||. A second incompatible input
+// discards the fact and schedules the block again with both paths open.
+fn reach(body: &Body<'_>, graph: &[Vec<usize>], parameter: u32, zero: bool) -> Cut {
+    let mut edges = Vec::new();
+    let mut incoming = vec![None; graph.len()];
+    let mut possible = vec![false; graph.len()];
+    possible[0] = true;
+    let mut pending = vec![0usize];
+    while let Some(i) = pending.pop() {
+        let block = &body.blocks[i];
+        let selected = under_guard(block, parameter, zero, incoming[i]);
+        for &to in &graph[i] {
+            if selected.is_some_and(|target| to != target) { continue; }
+            edges.push((i, to));
+            let fact = match &block.term {
+                Terminator::If(test, yes, no) if yes.0 != no.0 => scalar(test).map(|id| (id, yes.0 as usize == to)),
+                _ => None,
+            };
+            if !possible[to] {
+                possible[to] = true;
+                incoming[to] = fact;
+                pending.push(to);
+            } else if incoming[to].is_some() && incoming[to] != fact {
+                incoming[to] = None;
+                pending.push(to);
+            }
+        }
+    }
+    Cut { edges, possible }
 }
 
 fn prove_nonzero(body: &Body<'_>, graph: &[Vec<usize>], divisor: u32, sites: &[usize]) -> bool {
-    // A parameter cannot change through an alias in scalar IR. Refuse
-    // any direct write, even on a path that might be infeasible.
-    if divisor == 0 || divisor as usize > body.arg_count {
-        return false;
-    }
     let Some(decl) = body.locals.get(divisor as usize) else { return false };
     // Signed MIN / -1 and MIN % -1 also panic, so nonzero is insufficient.
-    if !matches!(body.tys.kind(decl.ty), TyKind::Int(t) if !t.signed()) {
+    if !matches!(body.tys.kind(decl.ty), TyKind::Int(t) if !t.signed()) || !stable(body, divisor) {
         return false;
     }
-    let mut edges = Vec::new();
-    let mut successors = Vec::with_capacity(graph.len());
-    for (i, block) in body.blocks.iter().enumerate() {
-        if matches!(&block.term, Terminator::Call { dest, .. } if dest.local == divisor)
-            || block.stmts.iter().any(|s| matches!(&s.kind, StmtKind::Assign(p, _) if p.local == divisor))
-        {
-            return false;
+    let cut = reach(body, graph, divisor, true);
+    super::nonzero::separates(&cut.edges, &cut.possible, sites)
+}
+
+fn excludes_panics(body: &Body<'_>, graph: &[Vec<usize>], failures: &[usize]) -> bool {
+    if failures.is_empty() { return true; }
+    for id in 1..=body.arg_count {
+        let Some(decl) = body.locals.get(id) else { return false };
+        let Ok(parameter) = u32::try_from(id) else { return false };
+        if !matches!(body.tys.kind(decl.ty), TyKind::Int(_) | TyKind::Bool) || !stable(body, parameter) {
+            continue;
         }
-        let at = edges.len();
-        let selected = when_zero(block, divisor);
-        for &to in &graph[i] {
-            if selected.is_none_or(|target| to == target) {
-                edges.push((i, to));
-            }
+        let zero = reach(body, graph, parameter, true);
+        let other = reach(body, graph, parameter, false);
+        if super::nonzero::covers(&zero.edges, &zero.possible, &other.edges, &other.possible, failures) {
+            return true;
         }
-        successors.push(at..edges.len());
     }
-    let mut possible = vec![false; graph.len()];
-    let mut pending = vec![0usize];
-    while let Some(i) = pending.pop() {
-        if possible[i] { continue; }
-        possible[i] = true;
-        pending.extend(edges[successors[i].clone()].iter().map(|&(_, to)| to));
-    }
-    super::nonzero::separates(&edges, &possible, sites)
+    false
 }
 
 fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> {
@@ -160,6 +211,7 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
     if body.blocks.is_empty() { return Err("missing control flow"); }
     let mut edges = vec![Vec::new(); body.blocks.len()];
     let mut calls = BTreeSet::new();
+    let mut failures = Vec::new();
     let mut divisors = BTreeMap::<u32, Vec<usize>>::new();
     // Start at the actual entry. Lowering also emits disconnected
     // cleanup blocks ending in Unreachable, even after scalar operations.
@@ -217,12 +269,15 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
                 }
                 next.push(to.0 as usize);
             }
-            Terminator::Panic(_) => return Err("panic is outside the pure contract"),
+            Terminator::Panic(_) => failures.push(i),
             _ => return Err("unproved control flow"),
         }
         pending.extend(next.iter().copied());
     }
     if !ranked(&edges) { return Err("control flow requires a termination proof"); }
+    if !excludes_panics(body, &edges, &failures) {
+        return Err("an assertion or panic is reachable or lacks a proof");
+    }
     for (divisor, sites) in divisors {
         if !prove_nonzero(body, &edges, divisor, &sites) {
             return Err("division or remainder needs a nonzero and overflow proof on every path");

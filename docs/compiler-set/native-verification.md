@@ -25,7 +25,9 @@ export CARGO_ENCODED_RUSTFLAGS=--lustr-verify=pure
 For project-wide evidence, use the [blueFe workspace runner](https://github.com/glopyglerky/blueFe/blob/main/docs/bluefe/verified-workspaces.md).
 It checks that every selected target produced evidence in both phases,
 checks the source and output hashes, and joins each dependency to an earlier
-proved artifact. No Rust SDK comparison is needed to use the command.
+proved artifact. It follows ordinary dependencies outside the workspace,
+rejects ambiguous or duplicate evidence, and checks the same target roots,
+package manifests and lockfile across both phases. No Rust SDK comparison is needed to use the command.
 
 An accepted example uses a guard to rule out division by zero.
 
@@ -49,18 +51,40 @@ input or that the quotient meets a product requirement.
 * **Types and effects.** The [effect pass](../../compiler/native/src/driver/purity.rs)
   reads native IR after normal semantic checking. It accepts local primitive
   values, comparisons, bitwise operations, selected wrapping integer methods,
-  branches, returns and verified calls. Printing, explicit panic, unknown
-  operations, unsupported ownership and drop obligations stop certification.
+  branches, returns and verified calls. Printing, unproved panic paths,
+  unknown operations, unsupported ownership and drop obligations stop
+  certification.
   Unwind cleanup can be skipped only for an operation whose totality is
   discharged. Every normally reachable successor must be represented.
 * **Arithmetic.** Unsigned division and remainder require a nonzero constant
   or an immutable-in-the-IR parameter proved nonzero at every use. Under the
   zero hypothesis, a direct equality or inequality against zero fixes the
-  branch. Every other branch remains possible. A proposed set of reachable
+  branch. An unknown condition admits both successors. A proposed set of reachable
   blocks has to contain the entry, be closed under the resulting edges and
   exclude each division site. Writes to the parameter invalidate this
   argument. Signed division needs an additional overflow argument and is
   refused. The current guard inference is intentionally incomplete.
+* **Assertions.** For a body with panic sites, the checker looks for one
+  unchanged boolean or integer argument that separates every failure from
+  the entry. It checks both false and true, or both zero and nonzero. On
+  a short-circuit path it can track the boolean tested on the incoming
+  edge. A second incoming edge that disagrees discards the fact and
+  reopens the block. Both sets of possible paths must exclude every panic.
+  The proof therefore covers the guard in the following example even
+  for callers that pass false. Replacing `assert!(allowed)` with
+  `assert!(!allowed)` makes the proof fail.
+
+  ```rust
+  fn dispatch(allowed: bool, ready: bool) {
+      if allowed && ready {
+          assert!(allowed);
+      }
+  }
+  ```
+
+  This does not infer an authorization policy. An assertion can state
+  part of that policy, and a stronger property can require facts outside
+  this proof language. A rejection may indicate insufficient proof.
 * **Termination.** The compiler constructs a ranking and then checks strict
   descent on each edge of the normal control-flow graph and local call
   graph. Recursion and reachable loops need stronger witnesses. A decreasing
@@ -123,9 +147,11 @@ python3 -B tools/verification/abi/verify.py --kit "$PACKAGE/toolchain"
 
 The [decision record](evidence/native-verification-20261227/decisions.json)
 covers the publication transitions, the rank validator and a path-length
-bound, plus the zero-reachability validator and a theorem excluding any
-zero path to a guarded site. Removing the closure check, allowing equal
-ranks, or returning success after a failed sync each broke the proof.
+bound, branch selection, reachability under a zero hypothesis, and
+exclusion of failure paths under both input conditions. Removing the
+closure check, allowing equal ranks, reversing the branch, skipping the
+second input condition or reporting success after a failed sync each
+broke the proof.
 Filesystem controls inject every rename and sync failure for batches with
 zero through two sidecars. Verus and Z3 run during qualification. Ordinary
 compiler requests execute the verified Rust decision code directly.

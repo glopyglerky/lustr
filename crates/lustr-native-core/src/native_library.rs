@@ -297,8 +297,9 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
             .map_or(Resolution::Other, |(_, _, linkage)| Resolution::ImportedFunction(linkage.id)),
         check::Res::Bin { ld:0,rd:0 } => {
             let scalar = |expr| match checked.tys.kind(checked.ty(expr)) {
-                crate::ty::TyKind::Bool | crate::ty::TyKind::Char => true,
-                crate::ty::TyKind::Int(int) => int.bits() <= 64,
+                // Operand resolution also feeds metadata-only checks. The
+                // linked ABI is validated separately before object generation.
+                crate::ty::TyKind::Bool | crate::ty::TyKind::Char | crate::ty::TyKind::Int(_) => true,
                 _ => false,
             };
             match p.ast.exprs.get(checked.expr_base as usize + offset) {

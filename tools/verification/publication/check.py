@@ -77,9 +77,15 @@ def ranking_proof(source):
 
 
 def nonzero_proof(source):
-    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', source) or source.count("fn ") != 1:
+    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', source) or source.count("fn ") != 3:
         raise ValueError("unexpected nonzero checker inventory")
     annotations = {
+        "-> usize\n// proof: target": """-> (result: usize)
+        ensures result == (if zero { if true_when_zero { yes } else { no } }
+                           else { if true_when_zero { no } else { yes } }),""",
+        "-> bool\n// proof: covers": """-> (result: bool)
+        ensures result ==> (zero_seen.len() == other_seen.len() &&
+            separated(zero_edges, zero_seen, sites) && separated(other_edges, other_seen, sites)),""",
         "-> bool\n// proof: separates": """-> (result: bool)
         ensures result ==> separated(edges, possible, sites),""",
         "// proof: closure": """invariant
@@ -122,6 +128,11 @@ def prove(root, output):
     if proof.count("ranks[i] <= ranks[to]") != 1:
         raise ValueError("ranking control missing")
     weak = proof.replace("ranks[i] <= ranks[to]", "ranks[i] < ranks[to]")
+    omitted = "&& separates(other_edges, other_seen, sites)"
+    if proof.count(omitted) != 1:
+        raise ValueError("input coverage control missing")
+    one_sided = proof.replace(omitted, "")
+    reversed_test = proof.replace("if zero == true_when_zero", "if zero != true_when_zero")
     fault = "if success { Decision::Durable } else { Decision::DurabilityUnknown }"
     if proof.count(fault) != 1:
         raise ValueError("missing durability control")
@@ -130,7 +141,9 @@ def prove(root, output):
     env.update(RUSTUP_TOOLCHAIN=TOOLCHAIN, VERUS_Z3_PATH=str(root / "z3"))
     with tempfile.TemporaryDirectory(prefix="publication-proof-") as tmp:
         for name, text, expected, phrase in [
-            ("order", proof, 0, "10 verified, 0 errors"),
+            ("order", proof, 0, "13 verified, 0 errors"),
+            ("one_sided", one_sided, 1, "postcondition not satisfied"),
+            ("reversed_test", reversed_test, 1, "postcondition not satisfied"),
             ("open_cut", open_cut, 1, "invariant not satisfied"),
             ("equal_ranks", weak, 1, "invariant not satisfied"),
             ("false_success", faulty, 1, "postcondition not satisfied"),
@@ -144,7 +157,9 @@ def prove(root, output):
                 raise RuntimeError(messages)
     record = dict(schema="lustr-publication-proof-v1", source_sha256=digest(source.encode()),
                   proof_sha256=digest(proof.encode()), checker_manifest_sha256=digest(pins.encode()),
-                  toolchain=TOOLCHAIN, verified=["first", "advance", "validates", "path_bound", "separates", "no_zero_path"], false_success_rejected=True,
+                  toolchain=TOOLCHAIN, verified=["first", "advance", "validates", "path_bound", "separates", "no_zero_path",
+                                                  "target", "covers", "no_failure_path"], false_success_rejected=True,
+                  one_sided_rejected=True, reversed_test_rejected=True,
                   nonzero_source_sha256=digest(nonzero.encode()), open_cut_rejected=True,
                   rank_source_sha256=digest(ranking.encode()), equal_ranks_rejected=True,
                   filesystem_verified=False, full_compiler_verified=False)

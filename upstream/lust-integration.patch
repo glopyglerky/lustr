@@ -529,7 +529,7 @@ index 0000000000000000000000000000000000000000..5695f52885df8aa2d0ccb0b375445110
 +compiler correct, qualify every host, or admit an installable release. Frozen
 +baselines retain their original Unicode disagreement and Rust 1.99 oracle.
 diff --git a/build.rs b/build.rs
-index 302f9cb99f823cf7dac098971267b8e99e997188..0c4d76a236a06abf0e8baf0de9bcc7696634748e 100644
+index 302f9cb99f823cf7dac098971267b8e99e997188..c0b39ab326efaf5a7edf3995a41b18bdfd1c70b9 100644
 --- a/build.rs
 +++ b/build.rs
 @@ -76,6 +76,12 @@ fn main() {
@@ -545,7 +545,7 @@ index 302f9cb99f823cf7dac098971267b8e99e997188..0c4d76a236a06abf0e8baf0de9bcc769
      println!("cargo:rustc-env=LUST_TCC_LIB_PATH={}", lib.join("tcc").display());
      println!("cargo:rustc-env=LUST_TCC_BIN={}", tcc.join("bin/tcc").display());
      println!("cargo:rerun-if-env-changed=LUST_TCC_HOME");
-@@ -93,11 +99,65 @@ fn main() {
+@@ -93,11 +99,66 @@ fn main() {
      // Build hash: compiler sources, the shipped library sources (built into
      // the binary by src/stdload.rs, S5), the manifest, and the tcc tree.
      let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -582,6 +582,7 @@ index 302f9cb99f823cf7dac098971267b8e99e997188..0c4d76a236a06abf0e8baf0de9bcc769
 +        "../../crates/lustr-native-core/src/public_metadata_query.rs",
 +        "../../crates/lustr-native-core/src/unit_object.rs",
 +        "../../crates/lustr-native-core/src/unit_publication.rs",
++        "../../crates/lustr-native-core/src/publication_order.rs",
 +        "../../upstream/metadata-artifact-tools.json",
 +        "../../docs/compiler-set/evidence/metadata-sdk-receipt-20261120/receipt.json"] {
 +        let path=root.join(relative);
@@ -5796,10 +5797,10 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..a3534d6e6f636d19a0ca06065791b774
      #[test]
 diff --git a/src/cgen/ll_debug.rs b/src/cgen/ll_debug.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a045b5beb82a94148d7b6437cedcc2c516243d8e
+index 0000000000000000000000000000000000000000..a69bf9c1cc2d21c032c7f52b96653bfcff5dd3d6
 --- /dev/null
 +++ b/src/cgen/ll_debug.rs
-@@ -0,0 +1,842 @@
+@@ -0,0 +1,850 @@
 +// Rust source debug records for the LLVM emitter. The native checker and
 +// lowerer supply bindings and types; LLVM resolves instruction and frame
 +// locations to the addresses in the emitted object.
@@ -5921,13 +5922,11 @@ index 0000000000000000000000000000000000000000..a045b5beb82a94148d7b6437cedcc2c5
 +                if matches!(function.body.tys.kind(base), TyKind::Dyn(..)) {
 +                    return self.trait_pointer(function, ty);
 +                }
-+                let name = ty_name(function.p, &function.body.tys, ty);
-+                let id = self.reserve_type(ty, &name);
-+                let target = self.ty(function, base)?;
-+                let size = debug_layout(function, ty)?.size * 8;
-+                self.entries[id] =
-+                    format!("!DIDerivedType(tag: DW_TAG_pointer_type, name: {}, baseType: !%{target}, size: {size})", quote(&name));
-+                return Ok(id);
++                return self.thin_pointer(function, ty, base);
++            }
++            TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::Boxed(_)) => {
++                let base = function.body.tys.adt_first_ty_arg(ty).ok_or("missing boxed pointee")?;
++                return self.thin_pointer(function, ty, base);
 +            }
 +            TyKind::Unit => basic_type("()", 0, "DW_ATE_unsigned"),
 +            TyKind::Never => basic_type("!", 0, "DW_ATE_unsigned"),
@@ -6145,6 +6144,16 @@ index 0000000000000000000000000000000000000000..a045b5beb82a94148d7b6437cedcc2c5
 +            members.push(self.field(id, name, base, field.size, field.align.min(shape.align), offset));
 +        }
 +        self.structure(id, &name, &shape, &members);
++        Ok(id)
++    }
++
++    fn thin_pointer(&mut self, function: &FnGen<'_, '_>, ty: Ty, base: Ty) -> Result<usize, String> {
++        let name = ty_name(function.p, &function.body.tys, ty);
++        let id = self.reserve_type(ty, &name);
++        let target = self.ty(function, base)?;
++        let size = debug_layout(function, ty)?.size * 8;
++        self.entries[id] =
++            format!("!DIDerivedType(tag: DW_TAG_pointer_type, name: {}, baseType: !%{target}, size: {size})", quote(&name));
 +        Ok(id)
 +    }
 +
@@ -15376,13 +15385,13 @@ index 30aaf66ad48a596b97d2b4b92b9cce4b35cfa5a2..01df94e574338ad8a822704f3c166fae
 +}
 diff --git a/src/driver/nonzero.rs b/src/driver/nonzero.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3d682e6dc2f070e94dcfe05a970fe6cc6e137a11
+index 0000000000000000000000000000000000000000..b18c8b7d868850beb2c6fcde945d742c001db058
 --- /dev/null
 +++ b/src/driver/nonzero.rs
-@@ -0,0 +1,35 @@
-+//! Validate a proposed over-approximation of the blocks reachable when a
-+//! divisor is zero. Every possible path starts at block 0, stays in the
-+//! set, and avoids every site requiring a nonzero divisor.
+@@ -0,0 +1,53 @@
++//! Validate a proposed over-approximation of reachable blocks for one
++//! input condition. Each checked set contains the entry, is closed under
++//! the selected successors and excludes every listed failure site.
 +
 +pub(super) fn separates(edges: &[(usize, usize)], possible: &[bool], sites: &[usize]) -> bool
 +// proof: separates
@@ -15414,6 +15423,24 @@ index 0000000000000000000000000000000000000000..3d682e6dc2f070e94dcfe05a970fe6cc
 +        j += 1;
 +    }
 +    true
++}
++
++pub(super) fn target(yes: usize, no: usize, zero: bool, true_when_zero: bool) -> usize
++// proof: target
++{
++    if zero == true_when_zero { yes } else { no }
++}
++
++pub(super) fn covers(
++    zero_edges: &[(usize, usize)], zero_seen: &[bool],
++    other_edges: &[(usize, usize)], other_seen: &[bool],
++    sites: &[usize],
++) -> bool
++// proof: covers
++{
++    zero_seen.len() == other_seen.len()
++        && separates(zero_edges, zero_seen, sites)
++        && separates(other_edges, other_seen, sites)
 +}
 diff --git a/src/driver/patch.rs b/src/driver/patch.rs
 index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61de63caa6 100644
@@ -15713,10 +15740,10 @@ index a42971cf10bbbdd13511f51c07aef68556044221..6834588e6a057559fb127d6fbcbf0a61
      /// as collect does (before mono, so no concrete vtable is asked for).
 diff --git a/src/driver/purity.rs b/src/driver/purity.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..52a103b549badb2ead9e989e99814b7f00105902
+index 0000000000000000000000000000000000000000..6d8b5de05464900c4076673b75feca572b0c4213
 --- /dev/null
 +++ b/src/driver/purity.rs
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,334 @@
 +//! An opt-in proof over the checked, borrow-checked IR. The only effects
 +//! admitted by this contract are local scalar operations and calls whose
 +//! callees have the same contract. Every normal path must terminate.
@@ -15808,68 +15835,119 @@ index 0000000000000000000000000000000000000000..52a103b549badb2ead9e989e99814b7f
 +    }
 +}
 +
-+// Under the hypothesis that the parameter equals zero, this comparison
-+// determines exactly one edge. Take both edges for every other condition.
-+fn when_zero(block: &crate::ir::BlockData, divisor: u32) -> Option<usize> {
++// Split on one unchanged parameter. The hypothesis is "false" for a
++// boolean or "zero" for an integer. A test whose value is unknown keeps
++// both successors, including any paths admitted by a conservative join.
++fn under_guard(
++    block: &crate::ir::BlockData, parameter: u32, zero: bool, incoming: Option<(u32, bool)>,
++) -> Option<usize> {
 +    let Terminator::If(test, yes, no) = &block.term else { return None };
-+    let test = scalar(test)?;
++    let branch = |when_zero| Some(super::nonzero::target(yes.0 as usize, no.0 as usize, zero, when_zero));
++    let mut test = scalar(test)?;
++    if test == parameter { return branch(false); }
 +    for stmt in block.stmts.iter().rev() {
 +        match &stmt.kind {
 +            StmtKind::Assign(place, value) if place.local == test => {
-+                let Rvalue::Bin(op, a, b) = value else { return None };
-+                let zero = |o: &Operand| matches!(o, Operand::Const(Const::Int(0, _)));
-+                if !(scalar(a) == Some(divisor) && zero(b) || zero(a) && scalar(b) == Some(divisor)) {
-+                    return None;
++                match value {
++                    Rvalue::Use(o) => {
++                        test = scalar(o)?;
++                        if test == parameter { return branch(false); }
++                    }
++                    Rvalue::Un(UnOp::Not, o) if scalar(o) == Some(parameter) => return branch(true),
++                    Rvalue::Bin(op @ (BinOp::Eq | BinOp::Ne), a, b) => {
++                        let constant = if scalar(a) == Some(parameter) { b }
++                            else if scalar(b) == Some(parameter) { a }
++                            else { return None };
++                        let equals_zero = match constant {
++                            Operand::Const(Const::Int(0, _) | Const::Bool(false)) => true,
++                            Operand::Const(Const::Bool(true)) => false,
++                            _ => return None,
++                        };
++                        return branch(matches!(op, BinOp::Eq) == equals_zero);
++                    }
++                    _ => return None,
 +                }
-+                return match op {
-+                    BinOp::Eq => Some(yes.0 as usize),
-+                    BinOp::Ne => Some(no.0 as usize),
-+                    _ => None,
-+                };
 +            }
 +            StmtKind::StorageDead(id) | StmtKind::Drop(id) if *id == test => return None,
 +            _ => {}
 +        }
 +    }
-+    None
++    let (id, value) = incoming?;
++    if id != test { return None; }
++    Some(if value { yes.0 as usize } else { no.0 as usize })
++}
++
++// References and projections are rejected before this pass. Calls and
++// assignments are the remaining ways to replace an input's value.
++fn stable(body: &Body<'_>, parameter: u32) -> bool {
++    parameter > 0 && (parameter as usize) <= body.arg_count && body.blocks.iter().all(|block| {
++        !matches!(&block.term, Terminator::Call { dest, .. } if dest.local == parameter)
++            && !block.stmts.iter().any(|s| matches!(&s.kind, StmtKind::Assign(p, _) if p.local == parameter))
++    })
++}
++
++struct Cut {
++    edges: Vec<(usize, usize)>,
++    possible: Vec<bool>,
++}
++
++// Track the tested boolean on an incoming edge. This covers the join
++// that lowering introduces for && and ||. A second incompatible input
++// discards the fact and schedules the block again with both paths open.
++fn reach(body: &Body<'_>, graph: &[Vec<usize>], parameter: u32, zero: bool) -> Cut {
++    let mut edges = Vec::new();
++    let mut incoming = vec![None; graph.len()];
++    let mut possible = vec![false; graph.len()];
++    possible[0] = true;
++    let mut pending = vec![0usize];
++    while let Some(i) = pending.pop() {
++        let block = &body.blocks[i];
++        let selected = under_guard(block, parameter, zero, incoming[i]);
++        for &to in &graph[i] {
++            if selected.is_some_and(|target| to != target) { continue; }
++            edges.push((i, to));
++            let fact = match &block.term {
++                Terminator::If(test, yes, no) if yes.0 != no.0 => scalar(test).map(|id| (id, yes.0 as usize == to)),
++                _ => None,
++            };
++            if !possible[to] {
++                possible[to] = true;
++                incoming[to] = fact;
++                pending.push(to);
++            } else if incoming[to].is_some() && incoming[to] != fact {
++                incoming[to] = None;
++                pending.push(to);
++            }
++        }
++    }
++    Cut { edges, possible }
 +}
 +
 +fn prove_nonzero(body: &Body<'_>, graph: &[Vec<usize>], divisor: u32, sites: &[usize]) -> bool {
-+    // A parameter cannot change through an alias in scalar IR. Refuse
-+    // any direct write, even on a path that might be infeasible.
-+    if divisor == 0 || divisor as usize > body.arg_count {
-+        return false;
-+    }
 +    let Some(decl) = body.locals.get(divisor as usize) else { return false };
 +    // Signed MIN / -1 and MIN % -1 also panic, so nonzero is insufficient.
-+    if !matches!(body.tys.kind(decl.ty), TyKind::Int(t) if !t.signed()) {
++    if !matches!(body.tys.kind(decl.ty), TyKind::Int(t) if !t.signed()) || !stable(body, divisor) {
 +        return false;
 +    }
-+    let mut edges = Vec::new();
-+    let mut successors = Vec::with_capacity(graph.len());
-+    for (i, block) in body.blocks.iter().enumerate() {
-+        if matches!(&block.term, Terminator::Call { dest, .. } if dest.local == divisor)
-+            || block.stmts.iter().any(|s| matches!(&s.kind, StmtKind::Assign(p, _) if p.local == divisor))
-+        {
-+            return false;
++    let cut = reach(body, graph, divisor, true);
++    super::nonzero::separates(&cut.edges, &cut.possible, sites)
++}
++
++fn excludes_panics(body: &Body<'_>, graph: &[Vec<usize>], failures: &[usize]) -> bool {
++    if failures.is_empty() { return true; }
++    for id in 1..=body.arg_count {
++        let Some(decl) = body.locals.get(id) else { return false };
++        let Ok(parameter) = u32::try_from(id) else { return false };
++        if !matches!(body.tys.kind(decl.ty), TyKind::Int(_) | TyKind::Bool) || !stable(body, parameter) {
++            continue;
 +        }
-+        let at = edges.len();
-+        let selected = when_zero(block, divisor);
-+        for &to in &graph[i] {
-+            if selected.is_none_or(|target| to == target) {
-+                edges.push((i, to));
-+            }
++        let zero = reach(body, graph, parameter, true);
++        let other = reach(body, graph, parameter, false);
++        if super::nonzero::covers(&zero.edges, &zero.possible, &other.edges, &other.possible, failures) {
++            return true;
 +        }
-+        successors.push(at..edges.len());
 +    }
-+    let mut possible = vec![false; graph.len()];
-+    let mut pending = vec![0usize];
-+    while let Some(i) = pending.pop() {
-+        if possible[i] { continue; }
-+        possible[i] = true;
-+        pending.extend(edges[successors[i].clone()].iter().map(|&(_, to)| to));
-+    }
-+    super::nonzero::separates(&edges, &possible, sites)
++    false
 +}
 +
 +fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> {
@@ -15879,6 +15957,7 @@ index 0000000000000000000000000000000000000000..52a103b549badb2ead9e989e99814b7f
 +    if body.blocks.is_empty() { return Err("missing control flow"); }
 +    let mut edges = vec![Vec::new(); body.blocks.len()];
 +    let mut calls = BTreeSet::new();
++    let mut failures = Vec::new();
 +    let mut divisors = BTreeMap::<u32, Vec<usize>>::new();
 +    // Start at the actual entry. Lowering also emits disconnected
 +    // cleanup blocks ending in Unreachable, even after scalar operations.
@@ -15936,12 +16015,15 @@ index 0000000000000000000000000000000000000000..52a103b549badb2ead9e989e99814b7f
 +                }
 +                next.push(to.0 as usize);
 +            }
-+            Terminator::Panic(_) => return Err("panic is outside the pure contract"),
++            Terminator::Panic(_) => failures.push(i),
 +            _ => return Err("unproved control flow"),
 +        }
 +        pending.extend(next.iter().copied());
 +    }
 +    if !ranked(&edges) { return Err("control flow requires a termination proof"); }
++    if !excludes_panics(body, &edges, &failures) {
++        return Err("an assertion or panic is reachable or lacks a proof");
++    }
 +    for (divisor, sites) in divisors {
 +        if !prove_nonzero(body, &edges, divisor, &sites) {
 +            return Err("division or remainder needs a nonzero and overflow proof on every path");
@@ -16943,7 +17025,7 @@ index eca21eee99e20a7497754158516c42a8ed50ef06..1bcfa9836f71eff0998f871c3165447e
                      Some(Tok::Plus) => {
                          out.pop();
 diff --git a/src/expand/mod.rs b/src/expand/mod.rs
-index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a5106a3b4702 100644
+index 618adcd9383382846b7ac027b4f257a55c3d1d37..55bf5fe1bfc3c9da868993c5d8de124b626f5797 100644
 --- a/src/expand/mod.rs
 +++ b/src/expand/mod.rs
 @@ -226,7 +226,8 @@ pub fn hash_token(h: &mut impl Hasher, tok: &Token, strings: &[String]) {
@@ -17165,7 +17247,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
      cur_src: String,
      /// The file id of the tokens being expanded (the first input token's),
      /// so `assert_msg` can tell a macro body in this file from one in
-@@ -1244,8 +1283,8 @@ pub struct Expander<'a> {
+@@ -1244,9 +1283,11 @@ pub struct Expander<'a> {
      /// this file binds to something other than the crate
      /// (`crate_name_facts`): paths through them refuse.
      shadowed_crates: Vec<Sym>,
@@ -17174,9 +17256,12 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
 +    /// The crate root brings `alloc` into the extern prelude. For no_std
 +    /// this is the resolver's cfg-selected fact, also visible in child files.
      alloc_extern: bool,
++    /// Module-local extern items do not enter the crate's extern prelude.
++    local_std_modules: Vec<Vec<Sym>>,
      /// Hash of files and env vars read by builtins during this run
      /// (it feeds cache keys, ARCH 6.5).
-@@ -1377,6 +1416,8 @@ impl<'a> Expander<'a> {
+     deps_hash: u64,
+@@ -1377,10 +1418,13 @@ impl<'a> Expander<'a> {
              module: ctx.module_path.clone(),
              cur_file: ctx.file_path.clone(),
              cur_real: ctx.real_path.clone(),
@@ -17185,7 +17270,12 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
              cur_src: ctx.src.to_string(),
              root_file: None,
              shadowed_crates: Vec::new(),
-@@ -1425,7 +1466,7 @@ impl<'a> Expander<'a> {
+             alloc_extern: false,
++            local_std_modules: Vec::new(),
+             deps_hash: 0,
+             deps: Vec::new(),
+             recursion_limit: DEFAULT_RECURSION_LIMIT,
+@@ -1425,7 +1469,7 @@ impl<'a> Expander<'a> {
  
      /// An identifier tree for `name` at `span`.
      pub fn ident_tree(&mut self, name: &str, span: Span) -> Tt {
@@ -17194,7 +17284,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
      }
  
      /// Folds one dependency read into the running deps hash.
-@@ -1457,6 +1498,7 @@ impl<'a> Expander<'a> {
+@@ -1457,6 +1501,7 @@ impl<'a> Expander<'a> {
  
      /// The current file as `file!` shows it, recorded as a `Dep::Shown`.
      pub fn read_dep_shown(&mut self) -> String {
@@ -17202,7 +17292,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
          let path = self.cur_file.clone();
          let shown = self.ctx.client.shown(&path);
          self.fold_dep("shown", shown.as_bytes());
-@@ -1489,7 +1531,9 @@ impl<'a> Expander<'a> {
+@@ -1489,7 +1534,9 @@ impl<'a> Expander<'a> {
          let upto = lo.min(src.len());
          let line = src[..upto].iter().filter(|&&b| b == b'\n').count() as u32 + 1;
          let line_start = src[..upto].iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
@@ -17213,7 +17303,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
          (line, col)
      }
  
-@@ -1552,7 +1596,7 @@ pub fn splice_placeholders(trees: Vec<Tt>, name: &str, replacement: &[Tt], inter
+@@ -1552,7 +1599,7 @@ pub fn splice_placeholders(trees: Vec<Tt>, name: &str, replacement: &[Tt], inter
      let mut out = Vec::new();
      for tree in trees {
          match tree {
@@ -17222,7 +17312,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
              Tt::Delim(d, inner, span) => out.push(Tt::Delim(d, splice_placeholders(inner, name, replacement, interner), span)),
              other => out.push(other),
          }
-@@ -1707,7 +1751,7 @@ impl SeedReach {
+@@ -1707,7 +1754,7 @@ impl SeedReach {
          let mut always = Vec::new();
          for (i, seed) in seeds.iter().enumerate() {
              for w in seed.tokens.windows(3) {
@@ -17231,7 +17321,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
                      && m == macro_rules
                  {
                      let text = interner.get(n);
-@@ -1727,7 +1771,7 @@ pub fn stream_idents(toks: &[Token], interner: &Interner) -> Option<Vec<Sym>> {
+@@ -1727,7 +1774,7 @@ pub fn stream_idents(toks: &[Token], interner: &Interner) -> Option<Vec<Sym>> {
      let include = interner.intern("include");
      let mut out: Vec<Sym> = Vec::new();
      for t in toks {
@@ -17240,7 +17330,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
              if s == include {
                  return None;
              }
-@@ -1756,7 +1800,7 @@ pub fn reach_seeds<'s>(lists: [&SeedReach; 2], own: &[Token], sources: impl Into
+@@ -1756,7 +1803,7 @@ pub fn reach_seeds<'s>(lists: [&SeedReach; 2], own: &[Token], sources: impl Into
      let mut seen: FxMap<Sym, ()> = FxMap::default();
      let mut todo: Vec<Sym> = Vec::new();
      for t in own {
@@ -17249,7 +17339,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
              if s == include {
                  return every();
              }
-@@ -1795,7 +1839,11 @@ fn expand_macros(lexed: Lexed, ctx: &ExpandCtx, seeds: &[MacroSeed], extra: &[Ma
+@@ -1795,7 +1842,11 @@ fn expand_macros(lexed: Lexed, ctx: &ExpandCtx, seeds: &[MacroSeed], extra: &[Ma
      if let Some(d) = delimiter_error(&lexed.tokens) {
          return Err(d);
      }
@@ -17262,7 +17352,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
          return Ok((lexed, Vec::new()));
      }
      let (trees, _) = build_trees(&lexed.tokens);
-@@ -1804,6 +1852,11 @@ fn expand_macros(lexed: Lexed, ctx: &ExpandCtx, seeds: &[MacroSeed], extra: &[Ma
+@@ -1804,6 +1855,11 @@ fn expand_macros(lexed: Lexed, ctx: &ExpandCtx, seeds: &[MacroSeed], extra: &[Ma
      st.root_file = lexed.tokens.first().map(|t| t.span.file);
      st.own_file = Some(eof.span.file);
      (st.shadowed_crates, st.alloc_extern) = crate_name_facts(&lexed.tokens, ctx, ctx.module_path.is_empty());
@@ -17274,7 +17364,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
      // Only the seeds this file can reach (`reach_seeds`): a seed adds its strings to the
      // expander's table, so each one seeded would also be in the output.
      let lists = [&SeedReach::new(seeds, ctx.interner), &SeedReach::new(extra, ctx.interner)];
-@@ -1815,6 +1868,9 @@ fn expand_macros(lexed: Lexed, ctx: &ExpandCtx, seeds: &[MacroSeed], extra: &[Ma
+@@ -1815,6 +1871,9 @@ fn expand_macros(lexed: Lexed, ctx: &ExpandCtx, seeds: &[MacroSeed], extra: &[Ma
          st.seed_macro(&extra[i])?;
      }
      let tts: Vec<Tt> = trees.iter().map(tt_from_tree).collect();
@@ -17284,7 +17374,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
      // Only the crate root's `#![recursion_limit]` counts, as in rustc,
      // where a module's copy is an unused attribute.
      let limit = if ctx.module_path.is_empty() { scan_recursion_limit(&tts, &st.strings, ctx.interner)? } else { None };
-@@ -1950,7 +2006,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
+@@ -1950,7 +2009,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
      fn place_tok(tok: Tok) -> bool {
          matches!(
              tok,
@@ -17293,7 +17383,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
                  | Tok::SelfUpper
                  | Tok::SelfLower
                  | Tok::Crate
-@@ -1962,7 +2018,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
+@@ -1962,7 +2021,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
                  | Tok::Lt
                  | Tok::Gt
                  | Tok::Comma
@@ -17302,7 +17392,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
          )
      }
      // A call or index shape: place tokens, then one trailing group.
-@@ -1974,7 +2030,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
+@@ -1974,7 +2033,7 @@ fn atomic_shaped(trees: &[Tt]) -> bool {
          return true;
      }
      trees.iter().all(|t| match t {
@@ -17311,7 +17401,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
          Tt::Delim(Delim::Bracket, _, _) => true,
          _ => false,
      })
-@@ -2037,7 +2093,7 @@ fn flatten_final(trees: &[Tt], out: &mut Vec<Token>) {
+@@ -2037,7 +2096,7 @@ fn flatten_final(trees: &[Tt], out: &mut Vec<Token>) {
  impl builtin::CfgRead for Expander<'_> {
      fn ident_text(&self, tok: Tok) -> Option<String> {
          match tok {
@@ -17320,7 +17410,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
              _ => seg_text(tok, self.ctx.interner),
          }
      }
-@@ -2050,6 +2106,85 @@ impl builtin::CfgRead for Expander<'_> {
+@@ -2050,6 +2109,85 @@ impl builtin::CfgRead for Expander<'_> {
  }
  
  impl<'a> Expander<'a> {
@@ -17406,7 +17496,51 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
      /// Finds macro definitions and module-level `use` items anywhere in
      /// the file before the main walk. Path forms (`crate::name!`) and
      /// imports apply to a whole module, not from a text point, so uses
-@@ -2121,7 +2256,7 @@ impl<'a> Expander<'a> {
+@@ -2068,7 +2206,7 @@ impl<'a> Expander<'a> {
+                         exported = true;
+                     }
+                     if attr.path == "cfg" {
+-                        cfg_off = !builtin::eval_cfg(&attr.inner, &st.ctx.cfg, st, attr.span)?;
++                        cfg_off |= !builtin::eval_cfg(&attr.inner, &st.ctx.cfg, st, attr.span)?;
+                     }
+                     if attr.path == "cfg_attr" {
+                         // `cfg_attr(cond, macro_export)` exports under
+@@ -2084,7 +2222,7 @@ impl<'a> Expander<'a> {
+                                 Some("macro_export") => exported = true,
+                                 Some("cfg") => {
+                                     if let Some(Tt::Delim(_, group, _)) = rest.get(1) {
+-                                        cfg_off = !builtin::eval_cfg(group, &st.ctx.cfg, st, attr.span)?;
++                                        cfg_off |= !builtin::eval_cfg(group, &st.ctx.cfg, st, attr.span)?;
+                                     }
+                                 }
+                                 _ => {}
+@@ -2114,6 +2252,25 @@ impl<'a> Expander<'a> {
+                     i = def.end;
+                     continue;
+                 }
++                if cfg_off && at_module_list && trees[i].is_tok(Tok::Pub) {
++                    i += 1;
++                    if matches!(trees.get(i), Some(Tt::Delim(Delim::Paren, _, _))) {
++                        i += 1;
++                    }
++                    continue;
++                }
++                // Resolve imports independently of declaration order. A local
++                // extern item admits relative std paths in this module only.
++                if at_module_list && st.ctx.cfg.core_prelude && !st.ctx.cfg.explicit_std
++                    && !module.is_empty() && trees[i].is_tok(Tok::Extern)
++                    && trees.get(i + 1).is_some_and(|t| t.is_tok(Tok::Crate))
++                    && matches!(tok_at(trees, i + 2).map(|t| t.tok), Some(Tok::Ident(s, _)) if st.ctx.interner.get(s) == "std")
++                    && trees.get(i + 3).is_some_and(|t| t.is_tok(Tok::Semi))
++                    && !cfg_off
++                {
++                    st.local_std_modules.push(module.clone());
++                }
++                let disabled = cfg_off;
+                 // Any other tree here is the node the pending
+                 // attributes attach to, so they are spent: a `#[cfg]`
+                 // on a plain item must not leak onto a macro
+@@ -2121,9 +2278,13 @@ impl<'a> Expander<'a> {
                  exported = false;
                  cfg_off = false;
                  if tok_at(trees, i).map(|t| t.tok) == Some(Tok::Mod)
@@ -17414,8 +17548,34 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
 +                    && matches!(tok_at(trees, i + 1).map(|t| t.tok), Some(Tok::Ident(_, _)))
                      && matches!(trees.get(i + 2), Some(Tt::Delim(Delim::Brace, _, _)))
                  {
++                    if disabled {
++                        i += 3;
++                        continue;
++                    }
                      let sym = tok_at(trees, i + 1).and_then(|t| seg_sym(t.tok, st.ctx.interner));
-@@ -2408,7 +2543,7 @@ impl<'a> Expander<'a> {
+                     let Tt::Delim(_, inner, _) = &trees[i + 2] else { unreachable!() };
+                     let inner = inner.clone();
+@@ -2139,6 +2300,10 @@ impl<'a> Expander<'a> {
+                     continue;
+                 }
+                 if at_module_list && let Some((public, content, end)) = use_span_at(trees, i) {
++                    if disabled {
++                        i = end;
++                        continue;
++                    }
+                     for (segs, leading, alias) in collect_use_sites(&trees[content..end - 1], &[], st.ctx.interner) {
+                         uses.push((module.clone(), segs, leading, alias, public));
+                     }
+@@ -2174,7 +2339,7 @@ impl<'a> Expander<'a> {
+             if let Some(idx) = seeded.or_else(|| self.resolve_for_use(segs, *leading, module)) {
+                 self.module_imports.insert((module.clone(), *alias), idx);
+             } else if self.ctx.interner.get(*alias) != "_"
+-                && let Some(canon) = self.std_builtin_macro(segs)
++                && let Some(canon) = self.std_builtin_macro(segs, *leading, module)
+             {
+                 self.module_builtin_alias.insert((module.clone(), *alias), canon);
+             }
+@@ -2408,7 +2573,7 @@ impl<'a> Expander<'a> {
          let gdepth = globs.iter().map(|&(_, d, _)| d).max();
          let module_idx = self.module_imports.get(&(self.module.clone(), name)).copied();
          let exported_idx = if self.module.is_empty() { self.exported.get(&name).copied() } else { None };
@@ -17424,7 +17584,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
          let def_expn = |i: u32| self.def_expn.get(i as usize).copied().unwrap_or(0);
          // rustc reads textual scope first: a textual definition is the
          // answer whenever there is one, and a different macro a `use` or
-@@ -2531,7 +2666,7 @@ impl<'a> Expander<'a> {
+@@ -2531,7 +2696,7 @@ impl<'a> Expander<'a> {
                      // input is in the prescan's root table before its
                      // expansion runs: the call found X itself, and X may
                      // not shadow the std macro from outside its expansion.
@@ -17433,7 +17593,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
                          return Err(Diag::new(
                              "L0507",
                              c.span,
-@@ -2645,15 +2780,21 @@ impl<'a> Expander<'a> {
+@@ -2645,15 +2810,21 @@ impl<'a> Expander<'a> {
      /// extern crate `println` (E0433).
      fn builtin_call_path(&self, segs: &[Seg], leading_colon: bool) -> bool {
          if segs.len() == 1 {
@@ -17443,7 +17603,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
          let texts: Vec<&str> = segs.iter().map(|s| s.text.as_str()).collect();
 -        if self.shadowed_crates.contains(&segs[0].sym) || (texts[0] == "alloc" && !self.alloc_extern) {
 +        if self.shadowed_crates.contains(&segs[0].sym) || (texts[0] == "alloc" && !self.alloc_extern)
-+            || (texts[0] == "std" && self.ctx.cfg.core_prelude && !self.ctx.cfg.explicit_std)
++            || (texts[0] == "std" && !self.std_in_scope(&self.module, leading_colon))
 +        {
              return false;
          }
@@ -17457,7 +17617,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
      /// Resolves a macro call path to a definition index. This is the
      /// single macro lookup entry point: today it reads this single
      /// file's textual scope, imports, and path tables. S7's frozen
-@@ -3021,7 +3162,7 @@ pub fn macro_rules_at(trees: &[Tt], i: usize, interner: &Interner) -> Option<Def
+@@ -3021,7 +3192,7 @@ pub fn macro_rules_at(trees: &[Tt], i: usize, interner: &Interner) -> Option<Def
          return None;
      }
      let name_tok = tok_at(trees, i + 2)?;
@@ -17466,7 +17626,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
      match trees.get(i + 3) {
          Some(Tt::Delim(d, _, group_span)) => {
              let mut end = i + 4;
-@@ -3140,7 +3281,7 @@ fn starts_item(trees: &[Tt], interner: &Interner) -> bool {
+@@ -3140,7 +3311,7 @@ fn starts_item(trees: &[Tt], interner: &Interner) -> bool {
              }
              Some(Tok::Const) => {
                  // `const fn` is a qualified fn; `const NAME` is the item.
@@ -17475,7 +17635,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
                      return true;
                  }
                  i += 1;
-@@ -3475,7 +3616,7 @@ fn ends_operand(out: &[Tt]) -> bool {
+@@ -3475,7 +3646,7 @@ fn ends_operand(out: &[Tt]) -> bool {
          Some(Tt::Delim(d, _, _)) => *d != Delim::Brace,
          Some(Tt::Frag(k, _, _)) => matches!(k, FragKind::Expr | FragKind::Expr2021 | FragKind::Path | FragKind::Literal | FragKind::Ty),
          Some(Tt::Tok(t)) => match t.tok {
@@ -17484,7 +17644,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
              | Tok::Int(..)
              | Tok::Float(_)
              | Tok::Str(..)
-@@ -3520,7 +3661,7 @@ fn decl_params(out: &[Tt]) -> bool {
+@@ -3520,7 +3691,7 @@ fn decl_params(out: &[Tt]) -> bool {
          let Some(open) = open else { return false };
          e = open;
      }
@@ -17493,7 +17653,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
  }
  
  /// True when the top level of `trees[s..]` has `tok`.
-@@ -3611,10 +3752,10 @@ fn generics_open(out: &[Tt], interner: &Interner) -> bool {
+@@ -3611,10 +3782,10 @@ fn generics_open(out: &[Tt], interner: &Interner) -> bool {
      let n = out.len();
      match tok_at(out, n.wrapping_sub(1)).map(|t| t.tok) {
          Some(Tok::Impl | Tok::For) => true,
@@ -17506,7 +17666,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
              _ => false,
          },
          _ => false,
-@@ -3655,7 +3796,7 @@ fn block_like_start(trees: &[Tt], s: usize) -> bool {
+@@ -3655,7 +3826,7 @@ fn block_like_start(trees: &[Tt], s: usize) -> bool {
          Some(Tt::Tok(t)) => match t.tok {
              Tok::If | Tok::Match | Tok::Loop | Tok::While | Tok::For => true,
              Tok::Unsafe | Tok::Const => brace_at(s + 1),
@@ -17515,7 +17675,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
              _ => false,
          },
          _ => false,
-@@ -3675,7 +3816,7 @@ fn block_like_end(trees: &[Tt], s: usize) -> Option<usize> {
+@@ -3675,7 +3846,7 @@ fn block_like_end(trees: &[Tt], s: usize) -> Option<usize> {
      }
      match tok_at(trees, s)?.tok {
          Tok::Unsafe | Tok::Const | Tok::Loop => brace_at(s + 1).then_some(s + 2),
@@ -17524,7 +17684,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
          Tok::Match | Tok::While => Some(body_brace(trees, s + 1)? + 1),
          Tok::For => {
              // The pattern runs to the first top-level `in`.
-@@ -3717,7 +3858,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
+@@ -3717,7 +3888,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
                      j = (j + 1..trees.len()).find(|&k| trees[k].is_tok(Tok::Eq))? + 1;
                      operand = true;
                  }
@@ -17533,7 +17693,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
                      if operand && block_like_start(trees, j) =>
                  {
                      j = block_like_end(trees, j)?;
-@@ -3732,7 +3873,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
+@@ -3732,7 +3903,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
                      j = generics_end(trees, j + 1, trees.len())?;
                      operand = false;
                  }
@@ -17542,7 +17702,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
                  | Tok::Reserved(_)
                  | Tok::Int(..)
                  | Tok::Float(_)
-@@ -3740,7 +3881,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
+@@ -3740,7 +3911,7 @@ fn body_brace(trees: &[Tt], mut j: usize) -> Option<usize> {
                  | Tok::ByteStr(_)
                  | Tok::ByteChar(_)
                  | Tok::Char(..)
@@ -17551,7 +17711,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
                  | Tok::True
                  | Tok::False
                  | Tok::SelfLower
-@@ -3802,7 +3943,7 @@ fn expr_stmt_has_top_op(trees: &[Tt], s: usize, e: usize, mut operand: bool) ->
+@@ -3802,7 +3973,7 @@ fn expr_stmt_has_top_op(trees: &[Tt], s: usize, e: usize, mut operand: bool) ->
              Tt::Delim(..) | Tt::Frag(..) => operand = false,
              Tt::Tok(t) => match t.tok {
                  Tok::Return | Tok::Break | Tok::Pipe | Tok::OrOr | Tok::Move | Tok::Async | Tok::Static if operand => return false,
@@ -17560,7 +17720,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
                      if operand && block_like_start(trees, j) =>
                  {
                      let Some(end) = block_like_end(trees, j) else { return true };
-@@ -3954,7 +4095,7 @@ impl<'a> Expander<'a> {
+@@ -3954,7 +4125,7 @@ impl<'a> Expander<'a> {
              }
              // An inline module: its body is its own macro scope and path.
              if tok_at(&trees, i).map(|t| t.tok) == Some(Tok::Mod)
@@ -17569,7 +17729,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
                  && matches!(trees.get(i + 2), Some(Tt::Delim(Delim::Brace, _, _)))
              {
                  let (name_sym, name_ok) = match tok_at(&trees, i + 1) {
-@@ -4006,7 +4147,7 @@ impl<'a> Expander<'a> {
+@@ -4006,7 +4177,7 @@ impl<'a> Expander<'a> {
              // the worklist passes it written definitions only.
              if item_list
                  && tok_at(&trees, i).map(|t| t.tok) == Some(Tok::Mod)
@@ -17578,17 +17738,73 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
                  && tok_at(&trees, i + 2).map(|t| t.tok) == Some(Tok::Semi)
                  && let Some(span) = self.expanded_textual_span()
              {
-@@ -4642,6 +4783,9 @@ impl<'a> Expander<'a> {
+@@ -4034,8 +4205,7 @@ impl<'a> Expander<'a> {
+             if let Some((segs, leading_colon, group_idx)) = path_call_at(&trees, i, self.ctx.interner)
+                 && self.lookup_macro(&segs, leading_colon).is_none()
+                 && !(segs.len() == 1 && !leading_colon && self.plain_call_ambiguous(&segs[0]))
+-                && self.builtin_call_path(&segs, leading_colon)
+-                && builtin::is_passthrough(segs.last().map_or("", |s| &s.text))
++                && let Some(builtin_name) = self.parser_builtin(&segs, leading_colon)
+             {
+                 let (delim, inner, group_span) = match &trees[group_idx] {
+                     Tt::Delim(d, inner, span) => (*d, inner.clone(), *span),
+@@ -4057,9 +4227,12 @@ impl<'a> Expander<'a> {
+                 {
+                     t.span = start.to(t.span);
+                 }
++                if let Tt::Tok(t) = &mut name_tt && let Tok::Ident(_, raw) = t.tok {
++                    t.tok = Tok::Ident(builtin_name, raw);
++                }
+                 out.push(name_tt);
+                 out.push(take(&mut trees, group_idx - 1));
+-                let fmt_name = segs.last().map_or("", |s| s.text.as_str());
++                let fmt_name = self.ctx.interner.get(builtin_name);
+                 let written_lit = is_str_lit_arg(&inner);
+                 // A passthrough builtin counts depth as rustc's expansion
+                 // of it does (see `builtin::rustc_depth`).
+@@ -4637,11 +4810,31 @@ impl<'a> Expander<'a> {
+         Some(end)
+     }
+ 
++    // An imported parser macro is already resolved. Re-expanding its
++    // canonical name in a core-only prelude can recurse or lose the binding.
++    fn parser_builtin(&self, segs: &[Seg], leading_colon: bool) -> Option<Sym> {
++        if self.ctx.cfg.core_prelude && !leading_colon && let [seg] = segs
++            && let Some(canonical) = self.builtin_alias_of(seg.sym)
++        {
++            return builtin::is_passthrough(self.ctx.interner.get(canonical)).then_some(canonical);
++        }
++        let name = segs.last()?;
++        (self.builtin_call_path(segs, leading_colon) && builtin::is_passthrough(&name.text)).then_some(name.sym)
++    }
++
++    fn std_in_scope(&self, module: &[Sym], leading_colon: bool) -> bool {
++        !self.ctx.cfg.core_prelude || self.ctx.cfg.explicit_std
++            || (!leading_colon && self.local_std_modules.iter().any(|m| m == module))
++    }
++
+     /// The canonical builtin macro a `use` path names, when the
+     /// path is an exact canonical std macro path lust expands by
      /// that name (`std::vec`, `core::panic`).
-     fn std_builtin_macro(&self, segs: &[Seg]) -> Option<Sym> {
+-    fn std_builtin_macro(&self, segs: &[Seg]) -> Option<Sym> {
++    fn std_builtin_macro(&self, segs: &[Seg], leading_colon: bool, module: &[Sym]) -> Option<Sym> {
          let path: Vec<&str> = segs.iter().map(|s| s.text.as_str()).collect();
-+        if self.ctx.cfg.core_prelude && !self.ctx.cfg.explicit_std && path.first() == Some(&"std") {
++        if path.first() == Some(&"std") && !self.std_in_scope(module, leading_colon) {
 +            return None;
 +        }
          if crate::ty::lang::std_path_kind(&path) != Some(crate::ty::lang::StdPathKind::Macro) {
              return None;
          }
-@@ -4832,6 +4976,23 @@ impl<'a> Expander<'a> {
+@@ -4787,7 +4980,7 @@ impl<'a> Expander<'a> {
+                 self.by_path.insert((self.module.clone(), alias), idx);
+             }
+         } else if self.ctx.interner.get(alias) != "_"
+-            && let Some(canon) = self.std_builtin_macro(segs)
++            && let Some(canon) = self.std_builtin_macro(segs, leading_colon, &module)
+         {
+             self.builtin_imports.push((alias, canon));
+         }
+@@ -4832,6 +5025,23 @@ impl<'a> Expander<'a> {
              let def = self.defs[idx as usize].clone();
              return self.transcribe_call(&def, call, depth);
          }
@@ -17612,7 +17828,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
          // A plain name bound by a std macro import rename expands
          // exactly as the canonical builtin name.
          let alias = if call.segs.len() == 1 && !call.leading_colon { self.builtin_alias_of(call.segs[0].sym) } else { None };
-@@ -4839,7 +5000,7 @@ impl<'a> Expander<'a> {
+@@ -4839,7 +5049,7 @@ impl<'a> Expander<'a> {
              Some(canon) => self.ctx.interner.get(canon).to_string(),
              None => call.name_text().to_string(),
          };
@@ -17621,7 +17837,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
              // A builtin counts depth as rustc's expansion of it does (see
              // `builtin::rustc_depth`): its arguments expand `args` levels
              // down, so a token builtin's own one-level-down expansions
-@@ -4866,9 +5027,9 @@ impl<'a> Expander<'a> {
+@@ -4866,9 +5076,9 @@ impl<'a> Expander<'a> {
                  // the parser owns only the plain builtin spellings.
                  if let Some(canon) = alias
                      && let Some(Tt::Tok(tok)) = out.first_mut()
@@ -17633,7 +17849,18 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
                  }
                  let written_lit = is_str_lit_arg(&call.inner);
                  let msg = if name == "assert" { builtin::assert_message(self, &call.inner, call.span)? } else { Vec::new() };
-@@ -5229,6 +5390,16 @@ fn collect_use_sites(trees: &[Tt], prefix: &[Seg], interner: &Interner) -> Vec<(
+@@ -5195,7 +5405,9 @@ fn collect_use_sites(trees: &[Tt], prefix: &[Seg], interner: &Interner) -> Vec<(
+                 for k in 0..=group.len() {
+                     if k == group.len() || matches!(&group[k], Tt::Tok(t) if t.tok == Tok::Comma) {
+                         if start < k {
+-                            out.extend(collect_use_sites(&group[start..k], &segs, interner));
++                            for (path, absolute, alias) in collect_use_sites(&group[start..k], &segs, interner) {
++                                out.push((path, leading_colon || absolute, alias));
++                            }
+                         }
+                         start = k + 1;
+                     }
+@@ -5229,6 +5441,16 @@ fn collect_use_sites(trees: &[Tt], prefix: &[Seg], interner: &Interner) -> Vec<(
      out
  }
  
@@ -17650,7 +17877,7 @@ index 618adcd9383382846b7ac027b4f257a55c3d1d37..716bca6d87abadf81589c2372584a510
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -5319,7 +5490,7 @@ mod tests {
+@@ -5319,7 +5541,7 @@ mod tests {
          let ctx = ExpandCtx::for_file(&interner, &known, std::path::Path::new("test.rs"), src, false);
          let out = expand_lexed(lexed, &ctx).expect("expansion");
          let tmps: Vec<CtxtId> =

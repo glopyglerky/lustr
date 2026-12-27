@@ -1,6 +1,6 @@
-//! Validate a proposed over-approximation of the blocks reachable when a
-//! divisor is zero. Every possible path starts at block 0, stays in the
-//! set, and avoids every site requiring a nonzero divisor.
+//! Validate a proposed over-approximation of reachable blocks for one
+//! input condition. Each checked set contains the entry, is closed under
+//! the selected successors and excludes every listed failure site.
 
 pub(super) fn separates(edges: &[(usize, usize)], possible: &[bool], sites: &[usize]) -> bool
 // proof: separates
@@ -32,4 +32,22 @@ pub(super) fn separates(edges: &[(usize, usize)], possible: &[bool], sites: &[us
         j += 1;
     }
     true
+}
+
+pub(super) fn target(yes: usize, no: usize, zero: bool, true_when_zero: bool) -> usize
+// proof: target
+{
+    if zero == true_when_zero { yes } else { no }
+}
+
+pub(super) fn covers(
+    zero_edges: &[(usize, usize)], zero_seen: &[bool],
+    other_edges: &[(usize, usize)], other_seen: &[bool],
+    sites: &[usize],
+) -> bool
+// proof: covers
+{
+    zero_seen.len() == other_seen.len()
+        && separates(zero_edges, zero_seen, sites)
+        && separates(other_edges, other_seen, sites)
 }
