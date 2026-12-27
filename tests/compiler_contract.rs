@@ -6068,3 +6068,55 @@ fn main() {
     f.source("src/main.rs", &main.replace("Pair<u32, bool>", "Pair<bool, u32>"));
     assert_eq!(f.succeeds("repair", native().args(run)).stdout, b"42 false\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_async_captures_imported_method_receiver_between_polls() {
+    let f = Fixture::new("async-method");
+    f.source("Cargo.toml", "[package]\nname=\"replies\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
+    let provider = r#"#![no_std]
+pub struct Message<T> { pub body: T }
+pub struct Counter { pub value: u32 }
+impl Counter {
+    pub fn advance(self, delta: u32) -> u32 { self.value.wrapping_add(delta) }
+}
+"#;
+    f.source("src/lib.rs", provider);
+    f.source("src/main.rs", r#"use std::{future::{poll_fn, Future}, task::{Context, Poll, Waker}};
+fn delay(n: u32) -> impl Future<Output = u32> {
+    let mut waiting = true;
+    poll_fn(move |cx| {
+        if waiting {
+            waiting = false;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(n)
+        }
+    })
+}
+async fn read() -> u32 {
+    let first: u32 = delay(40).await;
+    let message: replies::Message<replies::Counter> =
+        replies::Message { body: replies::Counter { value: first } };
+    let delta: u32 = delay(2).await;
+    message.body.advance(delta)
+}
+fn main() {
+    let mut future = Box::pin(read());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(future.as_mut().poll(&mut cx).is_pending());
+    assert!(future.as_mut().poll(&mut cx).is_pending());
+    let Poll::Ready(value) = future.as_mut().poll(&mut cx) else { unreachable!() };
+    println!("{value}");
+}
+"#);
+    let run = |label: &str| {
+        f.succeeds(label, f.native_cargo().env_remove("CARGO_PROFILE_DEV_DEBUG")
+            .args(["run", "--offline", "--quiet"])).stdout
+    };
+    assert_eq!(run("add"), b"42\n");
+    f.source("src/lib.rs", &provider.replace("wrapping_add", "wrapping_sub"));
+    assert_eq!(run("subtract"), b"38\n");
+}

@@ -1094,7 +1094,10 @@ impl FnGen<'_, '_> {
         let body = match (rp, large) {
             (Pass::Scalar(..), _) => format!("return {call};"),
             (Pass::Bits(n), _) => format!("{} rb = {call}; {rt} r; memcpy(&r, &rb, {n}); return r;", bits_types(n).1),
-            (Pass::Pair, _) => format!("ll_pair rb = {call}; {rt} r; memcpy(&r, &rb, 16); return r;"),
+            // A debug Cargo group can emit LLVM even when ll::on(p) is
+            // false. Its split C return still requires writing through out.
+            (Pass::Pair, true) => format!("ll_pair rb = {call}; memcpy(out, &rb, 16);"),
+            (Pass::Pair, false) => format!("ll_pair rb = {call}; {rt} r; memcpy(&r, &rb, 16); return r;"),
             (Pass::Mem, true) => format!("{call};"),
             (Pass::Skip, true) => format!("(void)out; {call};"),
             _ => format!("{rt} r; {call}; return r;"),

@@ -18,7 +18,7 @@ FILES=[
  "compiler/native/src/driver/imports.rs","compiler/native/src/resolve/worklist.rs","compiler/native/src/resolve/imports.rs",
  "compiler/native/src/driver/purity.rs","compiler/native/src/driver/ranking.rs","compiler/native/src/driver/nonzero.rs",
  "compiler/native/src/driver/graph.rs","compiler/native/src/check/generics.rs",
- "compiler/native/src/check/mod.rs","compiler/native/src/driver/patch.rs","compiler/native/src/stdmods.rs","compiler/native/src/stdload.rs",
+ "compiler/native/src/check/mod.rs","compiler/native/src/check/closure.rs","compiler/native/src/driver/patch.rs","compiler/native/src/stdmods.rs","compiler/native/src/stdload.rs",
  "compiler/native/library/core/src/pin.rs","compiler/native/library/core/src/future.rs","compiler/native/library/core/src/task.rs",
  "compiler/native/src/check/prog_shift.rs","compiler/native/src/check/delta_audit.rs",
  "compiler/native/src/borrowck/regions/supers.rs",

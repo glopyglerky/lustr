@@ -1752,6 +1752,8 @@ impl<'p> Ctx<'p> {
                     | Res::Any { derefs, autoref, .. } => {
                         self.cap_receiver(*recv, derefs, autoref, w);
                     }
+                    // Imported scalar methods consume the nominal receiver.
+                    Res::NativeFn(_) => self.cap_receiver(*recv, 0, Autoref::None, w),
                     // `cmp`, `partial_cmp`, `lt`, and kin take `&self`.
                     Res::PrimCmp { derefs, .. } => self.cap_receiver(*recv, derefs, Autoref::Ref, w),
                     // `Ordering`'s `then_with`, `then`, `reverse`, and `is_*`
