@@ -6734,3 +6734,62 @@ pub fn share(d: u32) -> u32 { if d != 0 { 4294967295 / d } else { 0 } }
         assert_ne!(std::fs::read(&proofs).unwrap(), accepted);
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_const_projections_evaluate_in_both_readers_after_edits() {
+    let f = Fixture::new("const-projections");
+    f.source("Cargo.toml", "[package]\nname=\"client\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n[dependencies]\nbank={path=\"model\",package=\"model\"}\n");
+    f.source("model/Cargo.toml", "[package]\nname=\"model\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let model = r#"#![no_std]
+pub const fn observed(n: u64) -> u64 { n }
+pub const fn select(_a: u64, _b: u64) -> u64 { _b }
+"#;
+    let consumer = r#"const LIMIT: u64 = bank::observed(bank::select(41, 42));
+fn main() {
+    let live = bank::select(7, 9);
+    println!("{LIMIT} {live}");
+}
+"#;
+    let main = f.source("src/main.rs", consumer);
+    let binary = f.root.join("target/debug/client");
+    let publish = |label: &str, source: &str, expected: &[u8]| {
+        f.source("model/src/lib.rs", source);
+        f.compare_library_readers(label, "model", "bank", &main, &binary, expected);
+    };
+    f.source("src/main.rs", "const VALUE: u64 = bank::observed(42);\nfn main() { println!(\"{VALUE}\"); }\n");
+    publish("const-only", model, b"42\n");
+    for op in ["check", "build"] {
+        let err = std::fs::read_to_string(f.root.join(format!("const-only-{op}.stderr"))).unwrap();
+        assert!(!err.contains("unused dependency"), "{err}");
+    }
+    f.source("src/main.rs", consumer);
+    publish("second", model, b"42 9\n");
+    let first = model.replace("{ _b }", "{ _a }");
+    publish("first", &first, b"41 7\n");
+    let previous = std::fs::read(&binary).unwrap();
+    for (label, provider, client) in [
+        ("ordinary", first.replace("const fn select", "fn select"), consumer.to_owned()),
+        ("wrong-argument", first.clone(), consumer.replace("41, 42", "41, true")),
+        ("unused-error", first.clone(), consumer.replace("41, 42", "41, 1 / 0")),
+    ] {
+        f.source("model/src/lib.rs", &provider);
+        f.source("src/main.rs", &client);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"),
+                f.native_cargo().env("LUST_DAEMON_IDLE", "120").args([op, "--offline"]));
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{label}-{op}: {errors}");
+            let code = match label {
+                "ordinary" => "L0631",
+                "wrong-argument" => "L0110",
+                _ => "L0630",
+            };
+            assert!(errors.contains(code) && errors.contains("client"), "{errors}");
+            assert_eq!(std::fs::read(&binary).unwrap(), previous);
+        }
+    }
+    f.source("src/main.rs", consumer);
+    publish("repair", model, b"42 9\n");
+}

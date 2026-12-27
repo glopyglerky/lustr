@@ -2947,6 +2947,7 @@ impl PreparedRequest<'_> {
                 && !program.std_source_span(item.span)
         }) { return None; }
         let mut used = program.resolved.as_ref()?.executable_import_uses.clone()?;
+        used.extend(program.const_imports.iter().copied());
         let caches = &self.session.caches;
         for &slot in &self.session.front.fn_slot {
             if let Some(Some(reads)) = caches.slot_reads.get(slot as usize) {

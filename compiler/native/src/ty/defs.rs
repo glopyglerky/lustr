@@ -85,6 +85,7 @@ pub enum SigData {
 /// The provider owns format, ABI, generation and code-closure qualification.
 #[derive(Clone, Debug)]
 pub struct NativeLinkage {
+    pub const_parameter: Option<usize>,
     pub id: crate::def::DiskDefId,
     pub symbol: String,
 }

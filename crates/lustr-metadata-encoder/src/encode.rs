@@ -314,7 +314,17 @@ pub(crate) fn encode(
             cx.opaque.emit_usize(0); // Binder bound vars
             cx.opaque.emit_usize(0); // GenericArgs
         });
-        cx.table("constness").set(index, &[1]); // Original table NotConst.
+        if let Some((slot, value, ret)) = function.const_parameter {
+            // Const { always: false } is the zero/default table entry.
+            cx.fact("const_conditions", index, |cx| {
+                cx.opaque.emit_u8(0); // no parent
+                cx.opaque.emit_usize(0);
+            });
+            cx.fact("promoted_mir", index, |cx| cx.opaque.emit_usize(0));
+            cx.fact("mir_for_ctfe", index, |cx| const_body(cx, def_index, function, slot, value, ret));
+        } else {
+            cx.table("constness").set(index, &[1]); // NotConst
+        }
         cx.array_fact("fn_arg_idents", index, &function.parameters, |cx, param| {
             cx.opaque.emit_u8(1); // Some(Ident)
             cx.symbol(&param.name); cx.span(param.span);
@@ -695,4 +705,72 @@ mod path_tests {
             assert_eq!(original.finish::<Words>().0, adapted.finish::<Words>().0, "{path}");
         }
     }
+}
+
+/// Encode a scalar argument projection from the completed definition.
+/// Pinned rustc_middle::mir::Body, Runtime(PostCleanup). The compiler
+/// checks that there is exactly one direct parameter use and no other
+/// operation in the source block. This is independent of the runtime ABI.
+fn const_body(cx: &mut Context, def: u32, f: &crate::Function, slot: usize, value: Span, ret: Span) {
+    let location = |cx: &mut Context, span| {
+        cx.span(span);
+        cx.opaque.emit_u32(0); // outermost SourceScope
+    };
+    let place = |cx: &mut Context, local: usize| {
+        cx.opaque.emit_usize(local);
+        cx.opaque.emit_usize(0); // no projections
+    };
+    cx.opaque.emit_usize(1); // basic blocks
+    cx.opaque.emit_usize(1); // statements
+    location(cx, value);
+    cx.opaque.emit_u8(0); // StatementKind::Assign
+    place(cx, 0);
+    cx.opaque.emit_u8(0); // Rvalue::Use
+    cx.opaque.emit_u8(0); // Operand::Copy
+    place(cx, slot + 1);
+    cx.opaque.emit_u8(0); // no retag
+    cx.opaque.emit_u8(0); // no statement debug records
+    cx.opaque.emit_u8(0); // no trailing records
+    cx.opaque.emit_u8(1); // Some(terminator)
+    location(cx, Span { lo: f.span.hi, hi: f.span.hi });
+    cx.opaque.emit_u8(4); // TerminatorKind::Return
+    cx.opaque.emit_u8(0); // not a cleanup
+    cx.opaque.emit_u8(2); // MirPhase::Runtime
+    cx.opaque.emit_u8(1); // RuntimePhase::PostCleanup
+    cx.opaque.emit_usize(2); // phase pass count
+    cx.opaque.emit_u8(0); // InstanceKind::Item
+    cx.def(def);
+    cx.opaque.emit_u8(0); // not a promoted body
+    cx.opaque.emit_usize(1); // scopes
+    cx.span(f.span);
+    cx.opaque.emit_raw_bytes(&[0, 0, 0]); // no parent or inlining
+    cx.opaque.emit_u8(0); // no coroutine
+    cx.opaque.emit_usize(1 + f.parameters.len());
+    let local = |cx: &mut Context, mutable, ty: crate::ScalarType, span| {
+        cx.opaque.emit_u8(u8::from(mutable));
+        cx.opaque.emit_raw_bytes(ty.metadata_tags());
+        cx.opaque.emit_u8(0); // no user type projection
+        location(cx, span);
+    };
+    local(cx, true, f.result, ret);
+    for p in &f.parameters { local(cx, false, p.ty, p.span); }
+    cx.opaque.emit_usize(0); // canonical user annotations
+    cx.opaque.emit_usize(f.parameters.len());
+    cx.opaque.emit_u8(0); // no spread argument
+    cx.opaque.emit_usize(f.parameters.len());
+    for (i, p) in f.parameters.iter().enumerate() {
+        cx.symbol(&p.name);
+        location(cx, p.span);
+        cx.opaque.emit_u8(0); // no composite fragment
+        cx.opaque.emit_u8(0); // VarDebugInfoContents::Place
+        place(cx, i + 1);
+        cx.opaque.emit_u8(1);
+        cx.opaque.emit_u16((i + 1) as u16);
+    }
+    cx.span(f.span);
+    cx.opaque.emit_u8(1); // required constants known
+    cx.opaque.emit_usize(0);
+    cx.opaque.emit_u8(0); // no mentioned items
+    cx.opaque.emit_u8(0); // monomorphic
+    cx.opaque.emit_raw_bytes(&[0, 0, 0, 0]); // no injection, error or coverage
 }

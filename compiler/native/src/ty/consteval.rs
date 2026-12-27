@@ -142,6 +142,8 @@ pub type TypedValue = (ConstValue, Ty);
 pub enum CallTarget {
     /// A `const fn` or tuple variant constructor the evaluator may run.
     ConstFn(ConstFnBody),
+    /// Validated cross-crate CTFE body consisting of a scalar copy and return.
+    ScalarProjection { params: Vec<Ty>, slot: usize },
     VariantCtor {
         adt: AdtId,
         variant: u32,
@@ -3741,6 +3743,19 @@ impl Evaluator {
                 }
             }
             CallTarget::ConstFn(body) => self.run_const_fn(cx, env, body, None, args, span, expected),
+            CallTarget::ScalarProjection { params, slot } => {
+                if args.len() != params.len() { return Err(outside(span, "this call (wrong number of arguments)")); }
+                // Even an unused argument may fail constant evaluation.
+                let mut result = None;
+                for (i, (&arg, &ty)) in args.iter().zip(&params).enumerate() {
+                    let (value, actual) = self.value_moved(cx, env, arg, Some(ty))?;
+                    if !const_ty_compatible(cx.tys_ref(), actual, ty) {
+                        return Err(const_ty_mismatch(cx.ast().expr_span(arg), "this call argument"));
+                    }
+                    if i == slot { result = Some((value, ty)); }
+                }
+                result.ok_or_else(|| outside(span, "this constant argument projection"))
+            }
             CallTarget::NonConst => Err(nonconst(span, "this function")),
             CallTarget::Unknown if let Some(it) = self.nonzero_new_ty(cx, callee, args, expected) => {
                 // `NonZeroU32::new(n)` and kin are const fns (std 1.47):

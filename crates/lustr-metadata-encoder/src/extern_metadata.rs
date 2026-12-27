@@ -203,6 +203,7 @@ impl Table {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ScalarFunction<'a> {
+    pub const_parameter: Option<usize>,
     pub impl_ordinal: u32,
     pub name: &'a str,
     pub parameters: Vec<crate::ScalarType>,
@@ -960,8 +961,8 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Re
         (generics.byte()? == 0 && clauses.byte()? == 0).then_some(())?;
         krate.identity.stable_id
     };
-    (krate.value::<1>("constness", index)? == [1]
-        && generics.take(6)? == [0; 6] && clauses.byte()? == 0).then_some(())?;
+    let constness = krate.value::<1>("constness", index)?;
+    (generics.take(6)? == [0; 6] && clauses.byte()? == 0).then_some(())?;
     let mut codegen = krate.record("codegen_fn_attrs", index)?;
     // Both the default and InlineAttr::Never use the existing out-of-line call.
     (codegen.byte()? == 0 && matches!(codegen.byte()?, 0 | 3)
@@ -984,7 +985,59 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Re
     (signature.take(2)? == [66, 255]).then_some(())?;
     let path_hash = u64::from_le_bytes(krate.value("def_path_hashes", index)?);
     (path_hash == crate::identity::function_path_hash(parent_hash, function_name)).then_some(())?;
-    Some(Some(ScalarFunction { impl_ordinal, name: function_name, parameters, result, path_hash }))
+    let const_parameter = match constness {
+        [1] if krate.position("mir_for_ctfe", index)? == 0 => None,
+        [0] if receiver.is_none() => Some(read_const_parameter(krate, index, &parameters, result)?),
+        _ => return None,
+    };
+    Some(Some(ScalarFunction { const_parameter, impl_ordinal, name: function_name, parameters, result, path_hash }))
+}
+
+/// Admit only a complete post-cleanup body whose single statement copies
+/// a scalar argument into the return place. Never infer const semantics
+/// from the function signature, symbol or constness flag alone.
+fn read_const_parameter(
+    krate: &IndexedCrate<'_>, index: usize, params: &[crate::ScalarType], result: crate::ScalarType,
+) -> Option<usize> {
+    fn source(r: &mut Read<'_>) -> Option<()> {
+        r.skip_span()?;
+        (r.leb()? == 0).then_some(())
+    }
+    fn place(r: &mut Read<'_>) -> Option<usize> {
+        let local = r.leb()?;
+        (r.leb()? == 0).then_some(local)
+    }
+    (krate.record("const_conditions", index)?.take(2)? == [0, 0]
+        && krate.record("promoted_mir", index)?.leb()? == 0
+        && krate.position("trivial_const", index)? == 0).then_some(())?;
+    let mut r = krate.record("mir_for_ctfe", index)?;
+    (r.leb()? == 1 && r.leb()? == 1).then_some(())?; // one block and one statement
+    source(&mut r)?;
+    (r.byte()? == 0 && place(&mut r)? == 0 && r.take(2)? == [0, 0]).then_some(())?;
+    let arg = place(&mut r)?.checked_sub(1)?;
+    (params.get(arg) == Some(&result) && r.take(4)? == [0, 0, 0, 1]).then_some(())?;
+    source(&mut r)?;
+    (r.take(4)? == [4, 0, 2, 1] && r.leb()? == 2 // Return, Runtime(PostCleanup)
+        && r.byte()? == 0 && r.local_def()? == index && r.byte()? == 0 && r.leb()? == 1).then_some(())?;
+    r.skip_span()?;
+    (r.take(4)? == [0; 4] && r.leb()? == params.len() + 1).then_some(())?;
+    for (i, &kind) in core::iter::once(&result).chain(params).enumerate() {
+        (r.byte()? == u8::from(i == 0) && r.scalar_type()? == kind && r.byte()? == 0).then_some(())?;
+        source(&mut r)?;
+    }
+    (r.leb()? == 0 && r.leb()? == params.len() && r.byte()? == 0 && r.leb()? == params.len()).then_some(())?;
+    let (at, count) = krate.array("fn_arg_idents", index)?;
+    (count == params.len()).then_some(())?;
+    let mut names = Read::new(krate.data, at);
+    for i in 1..=params.len() {
+        (names.byte()? == 1 && names.symbol()? == r.symbol()?).then_some(())?;
+        names.skip_span()?;
+        source(&mut r)?;
+        (r.take(2)? == [0, 0] && place(&mut r)? == i && r.byte()? == 1
+            && r.take(2)? == (i as u16).to_le_bytes()).then_some(())?;
+    }
+    r.skip_span()?;
+    (r.take(8)? == [1, 0, 0, 0, 0, 0, 0, 0]).then_some(arg)
 }
 
 fn read_function_doc_comments(krate: &IndexedCrate<'_>, index: usize) -> Option<()> {

@@ -4005,6 +4005,7 @@ impl<'p> Ctx<'p> {
 
     fn check_native_const_call(&mut self, r: Res, span: Span) {
         if matches!(r, Res::NativeFn(_) | Res::Indirect)
+            && !matches!(r, Res::NativeFn(def) if self.p.native_fn(def).is_some_and(|(_, _, link)| link.const_parameter.is_some()))
             && (self.const_context
                 || (self.closure_rets.is_empty() && (self.f.loc.is_const_init() || self.f.is_const)))
         {
@@ -25656,7 +25657,7 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
                     if let Some(def) = p.native_import(last) {
                         let _ = self.cx.binding(Namespace::Value, last);
                         let _ = p.sig_of(&mut self.cx.out.reads, def);
-                        return CallTarget::NonConst;
+                        return p.native_const_target(def);
                     }
                     self.cx.binding_fn(last)
                 }

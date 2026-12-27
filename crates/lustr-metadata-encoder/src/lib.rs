@@ -275,6 +275,9 @@ pub struct Function {
     pub public: bool,
     pub docs: Vec<DocComment>,
     pub inline_never: bool,
+    /// A checked scalar parameter projection. Keep value and type spans
+    /// separate for the assignment and the return-place declaration.
+    pub const_parameter: Option<(usize, Span, Span)>,
     pub parameters: Vec<Parameter>,
     pub result: ScalarType,
     pub calls: Vec<NativeId>,
@@ -511,6 +514,17 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     let mut last_span_end = 0;
     for function in input.functions {
         let text = |span: Span| input.source.get(span.lo as usize..span.hi as usize);
+        if let Some((slot, value, result)) = function.const_parameter {
+            if function.receiver.is_some() || !function.calls.is_empty()
+                || function.parameters.len() > 64
+                || function.parameters.get(slot).is_none_or(|param| param.ty != function.result
+                    || text(value) != Some(param.name.as_str()))
+                || result.lo <= function.name_span.hi || result.lo >= result.hi || result.hi > value.lo
+                || text(result).is_none() || value.hi >= function.span.hi
+            {
+                return Err(failure("constant parameter projection differs from its signature or source"));
+            }
+        }
         if let Some((owner, span)) = &function.receiver {
             let Some(record) = input.records.iter().find(|r| r.definition.name == *owner) else {
                 return Err(failure("inherent method has no nominal owner"));

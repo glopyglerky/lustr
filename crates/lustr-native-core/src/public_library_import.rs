@@ -169,6 +169,7 @@ impl Import {
             .functions
             .iter()
             .map(|function| ScalarFunction {
+                const_parameter: function.const_parameter,
                 name: function.name.into(),
                 hash: def::DefPathHash(function.path_hash),
                 parameters: function.parameters.iter().copied().map(native_scalar_type).collect(),
@@ -187,6 +188,7 @@ impl Import {
             name: record.name.into(),
             hash: def::DefPathHash(record.path_hash),
             methods: record.methods.iter().map(|method| ScalarFunction {
+                const_parameter: None,
                 name: method.name.into(),
                 hash: def::DefPathHash(method.path_hash),
                 parameters: method.parameters.iter().copied().map(native_scalar_type).collect(),
@@ -461,6 +463,7 @@ impl driver::imports::Definitions for Import {
             let ret = program.tys.intern(function.result.kind());
             data.sig = ty::SigData::Fn { params: params.clone(), ret };
             data.native_linkage = Some(Box::new(ty::defs::NativeLinkage {
+                const_parameter: function.const_parameter,
                 id: def::DiskDefId { krate: self.facts.stable, hash: function.hash },
                 symbol: function.symbol.clone(),
             }));
@@ -511,6 +514,7 @@ impl driver::imports::Definitions for Import {
                 || program.tys.kind(ret) != function.result.kind()
                 || linkage.id.krate != self.facts.stable
                 || linkage.id.hash != function.hash
+                || linkage.const_parameter != function.const_parameter
                 || linkage.symbol != function.symbol
             {
                 return Err("checked extern signature or linkage changed".into());

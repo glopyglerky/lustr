@@ -384,6 +384,8 @@ pub(crate) struct Function {
     visibility: Visibility,
     docs: Vec<DocComment>,
     inline_never: bool,
+    /// Zero-based formal returned by a checked const body, value and return type spans.
+    pub(crate) const_parameter: Option<(usize, diag::Span, diag::Span)>,
     parameters: Vec<Parameter>,
     result: ScalarType,
     calls: BTreeSet<def::DiskDefId>,
@@ -578,11 +580,10 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
             return Err(Error::Failed("native body/declaration joining is not one-to-one"));
         }
         if function.is_test
-            || function.qual != ast::FnQual::default()
+            || function.qual != (ast::FnQual { is_const: info.is_const, ..Default::default() })
             || function.variadic
             || !function.generics.params.is_empty()
             || !function.where_clause.preds.is_empty()
-            || info.is_const
             || p.gx.fn_class.get(id.0 as usize) != Some(&check::generics::FnClass::Plain)
         {
             return Err(Error::Unintegrated("function attributes, qualifiers, generics or predicates"));
@@ -642,6 +643,23 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
         if reads.locals.values().any(|&used_or_ignored| !used_or_ignored) {
             return Err(Error::Unintegrated("unused local lint diagnostics"));
         }
+        let const_parameter = if info.is_const {
+            let unsupported = Error::Unintegrated("constant body requires unrepresented CTFE MIR");
+            let block = syntax.block(body.body());
+            let value = block.tail.ok_or(unsupported)?;
+            let Some(ExpressionResolution::Parameter(slot)) = body.expression(value) else {
+                return Err(Error::Unintegrated("constant body is not a direct argument return"));
+            };
+            if receiver.is_some() || !block.stmts.is_empty() || !block.tail_attrs.is_empty()
+                || !matches!(syntax.expr(value), ast::Expr::Path(path) if path.len() == 1 && !path[0].has_args())
+                || parameters.get(slot).is_none_or(|param| param.ty != result)
+            {
+                return Err(Error::Unintegrated("constant body requires additional CTFE operations"));
+            }
+            Some((slot, syntax.expr_span(value), syntax.ty_span(function.ret.unwrap())))
+        } else {
+            None
+        };
         let calls = reads.calls;
         if body.lowered_calls() != Some(&calls) {
             return Err(Error::Unintegrated("checked and lowered body call graphs do not have the same represented edges"));
@@ -661,6 +679,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
             visibility,
             docs,
             inline_never,
+            const_parameter,
             parameters,
             result,
             calls,

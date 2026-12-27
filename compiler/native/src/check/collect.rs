@@ -401,6 +401,8 @@ pub struct Program {
     /// Imported metadata's actual stable identities, indexed by this shared
     /// request's crate handles. Nominal reads must not hash a session index.
     pub imported_crates: HashMap<CrateId, StableCrateHash>,
+    /// Constant initializers have no runtime function slot or call edge.
+    pub(crate) const_imports: std::collections::BTreeSet<CrateId>,
     /// Imported inherent methods are keyed by nominal identity. They
     /// have linkage but no local body or root value namespace binding.
     pub imported_methods: HashMap<(DefId, Sym), DefId>,
@@ -572,8 +574,19 @@ impl Program {
             _ => None,
         }
     }
+    /// Only an installed scalar projection has a cross-crate const body.
+    pub fn native_const_target(&self, def: DefId) -> crate::ty::consteval::CallTarget {
+        use crate::ty::consteval::CallTarget;
+        if let Some((params, result, linkage)) = self.native_fn(def)
+            && let Some(slot) = linkage.const_parameter
+            && params.get(slot) == Some(&result)
+        {
+            return CallTarget::ScalarProjection { params: params.to_vec(), slot };
+        }
+        CallTarget::NonConst
+    }
+
     /// A genuine independent function binding before signature installation.
-    /// No cross-crate const body is represented by the provider interface.
     pub fn native_import(&self, name: Sym) -> Option<DefId> {
         let tables = self.resolved.as_ref()?;
         let def = *tables.flat[crate::resolve::imports::ns_index(crate::driver::graph::Namespace::Value)].get(&name)?;
@@ -3568,6 +3581,7 @@ fn collect_with_definitions_inner(
         krate: crate_ids.local,
         stable_crate: crate_ids.stable,
         imported_crates: HashMap::default(),
+        const_imports: Default::default(),
         imported_methods: HashMap::default(),
         fn_defs: Vec::new(),
         def_by_hash: Default::default(),
@@ -8510,7 +8524,10 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
                 // module fn: the call names no fn here.
                 Some(_) => return CallTarget::Unknown,
                 None => {
-                    if self.p.native_import(last).is_some() { return CallTarget::NonConst; }
+                    if let Some(def) = self.p.native_import(last) {
+                        self.p.const_imports.insert(def.krate);
+                        return self.p.native_const_target(def);
+                    }
                     self.p.fn_names.get(&last).copied()
                 }
             }

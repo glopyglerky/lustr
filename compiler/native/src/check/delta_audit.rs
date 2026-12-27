@@ -78,6 +78,7 @@ pub fn digest(p: &Program) -> Vec<(&'static str, u64)> {
         krate: _,                    // same
         stable_crate: _,             // same
         imported_methods: _,
+        const_imports: _,
         imported_crates: _,          // imported requests cannot enter delta reuse
         fn_defs,                     // same (the fn's hash stands)
         def_by_hash,                 // same

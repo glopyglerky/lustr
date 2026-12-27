@@ -96,6 +96,7 @@ impl ScalarType {
 
 #[derive(PartialEq, Eq)]
 pub struct ScalarFunction {
+    pub const_parameter: Option<usize>,
     pub name: String,
     pub hash: def::DefPathHash,
     pub parameters: Vec<ScalarType>,

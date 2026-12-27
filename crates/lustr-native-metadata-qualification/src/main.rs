@@ -205,6 +205,7 @@ fn compile(source: &Path, root: &Path, receipt: &Path, sysroot: &Path, report: &
                 block: doc.block,
             }).collect(),
             inline_never: function.inline_never(),
+            const_parameter: function.const_parameter.map(|(slot, value, ret)| (slot, span(value), span(ret))),
             parameters: function
                 .parameters()
                 .iter()

@@ -162,7 +162,7 @@ mod tests {
         };
         let leaf = |name, id| ScalarCrate {
             name, stable_id: id, svh: [id as u8; 16], filename_suffix: "-hash", requires_abort: false, records: Vec::new(),
-            functions: alloc::vec![ScalarFunction { impl_ordinal: 0, name: "run", path_hash: id + 100,
+            functions: alloc::vec![ScalarFunction { const_parameter: None, impl_ordinal: 0, name: "run", path_hash: id + 100,
                 parameters: alloc::vec![crate::ScalarType::Integer(IntegerType::U64)], result: crate::ScalarType::Integer(IntegerType::U64) }], dependencies: Vec::new(),
         };
         let first = sdk.with_scalar_leaf(&leaf("left", 10)).unwrap();
