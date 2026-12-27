@@ -6216,10 +6216,10 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..95ce4a3a98ddc0338b65073da3353b38
      #[test]
 diff --git a/src/cgen/ll_debug.rs b/src/cgen/ll_debug.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6f48cf4de4f583b56da639902d8a4c997437568d
+index 0000000000000000000000000000000000000000..ef9c491ce89a3c030cdc81ed4c670a91c7d03a05
 --- /dev/null
 +++ b/src/cgen/ll_debug.rs
-@@ -0,0 +1,923 @@
+@@ -0,0 +1,990 @@
 +// Rust source debug records for the LLVM emitter. The native checker and
 +// lowerer supply bindings and types; LLVM resolves instruction and frame
 +// locations to the addresses in the emitted object.
@@ -6349,6 +6349,51 @@ index 0000000000000000000000000000000000000000..6f48cf4de4f583b56da639902d8a4c99
 +            }
 +            TyKind::Unit => basic_type("()", 0, "DW_ATE_unsigned"),
 +            TyKind::Never => basic_type("!", 0, "DW_ATE_unsigned"),
++            TyKind::FnDef(def, args) => {
++                // An item passed as F: FnOnce carries its identity in its type.
++                // Only a coercion to FnPtr introduces an address in storage.
++                use crate::ty::{ConstKind, GenericArg};
++                let tys = &function.body.tys;
++                let args = tys.args(args);
++                let variant = match args.first() {
++                    Some(GenericArg::Const(c)) => match tys.const_kind(*c) {
++                        ConstKind::Int(v) => usize::try_from(v).ok(),
++                        _ => None,
++                    },
++                    _ => None,
++                };
++                let b = tys.builtins();
++                let mut item = if def == b.option && variant == Some(1) {
++                    "Option::Some".to_owned()
++                } else if def == b.result && variant == Some(0) {
++                    "Result::Ok".to_owned()
++                } else if def == b.result && variant == Some(1) {
++                    "Result::Err".to_owned()
++                } else if let Some(id) = function.p.adt_by_def(def) {
++                    let adt = function.p.adt(id);
++                    let mut path = function.p.display_path(adt.name);
++                    if adt.is_enum {
++                        let v = variant.and_then(|i| adt.variants.get(i)).ok_or("missing debug constructor variant")?;
++                        path.push_str("::");
++                        path.push_str(function.p.interner.get(v.name));
++                    }
++                    path
++                } else if let Some(id) = function.p.local_def(def.hash).filter(|&id| function.p.def_id(id) == def) {
++                    function.p.display_path(function.p.fn_info(id).name)
++                } else {
++                    format!("item#{:016x}", def.hash.0)
++                };
++                let parameters = args.iter().filter_map(|arg| arg.as_ty())
++                    .map(|t| item_parameter_name(function, t)).collect::<Vec<_>>();
++                if !parameters.is_empty() {
++                    item.push_str(&format!("::<{}>", parameters.join(", ")));
++                }
++                let shape = debug_layout(function, ty)?;
++                if shape.size != 0 || shape.align != 1 {
++                    return Err("unexpected native function item layout".into());
++                }
++                return self.aggregate(function, ty, format!("fn item {{{item}}}"), &[], shape);
++            }
 +            TyKind::FnPtr(signature) => {
 +                let signature = function.body.tys.sig(signature).value;
 +                let shape = debug_layout(function, ty)?;
@@ -7096,6 +7141,28 @@ index 0000000000000000000000000000000000000000..6f48cf4de4f583b56da639902d8a4c99
 +        }
 +    }
 +    incoming
++}
++
++// The diagnostic display of a user ADT omits its arguments. Keep them
++// here so Some::<Quantity<u32>> and Some::<Quantity<u64>> remain distinct.
++fn item_parameter_name(function: &FnGen<'_, '_>, ty: Ty) -> String {
++    use crate::ty::{ConstKind, GenericArg};
++    let tys = &function.body.tys;
++    let mut name = ty_name(function.p, tys, ty);
++    if let TyKind::Adt(_, args) = tys.kind(ty) && tys.local_adt(ty).is_some() {
++        let args = tys.args(args).iter().filter_map(|arg| match *arg {
++            GenericArg::Ty(t) => Some(item_parameter_name(function, t)),
++            GenericArg::Const(c) => Some(match tys.const_kind(c) {
++                ConstKind::Int(v) => v.to_string(),
++                _ => "_".into(),
++            }),
++            GenericArg::Lifetime(_) => None,
++        }).collect::<Vec<_>>();
++        if !args.is_empty() {
++            name.push_str(&format!("<{}>", args.join(", ")));
++        }
++    }
++    name
 +}
 +
 +fn debug_layout(function: &FnGen<'_, '_>, ty: Ty) -> Result<Layout, String> {

@@ -694,6 +694,48 @@ fn native_file_tests_preserve_single_execution() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, Clang and ELF tools"]
+fn native_debug_distinguishes_zero_sized_function_items_from_pointers() {
+    let f = Fixture::new("debug-fn-item");
+    f.source("Cargo.toml", "[package]\nname = \"debug-fn-item\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    let source = r#"
+struct Quantity<T>(T);
+fn reserve<T, F: FnOnce(T) -> Option<T>>(value: T, acquire: F) -> T {
+    acquire(value).unwrap()
+}
+fn increase(n: u32) -> u32 { n + 1 }
+fn apply<F: FnOnce(u32) -> u32>(f: F, n: u32) -> u32 { f(n) }
+fn main() {
+    let quantity = reserve(Quantity(40u32), Some);
+    let other = reserve(Quantity(1u64), Some);
+    assert_eq!(other.0, 1u64);
+    let pointer: fn(u32) -> u32 = increase;
+    let value = apply(increase, quantity.0);
+    println!("{}", apply(pointer, value));
+}
+"#;
+    for (label, input, expected) in [("initial", "40u32", b"42\n"), ("edit", "61u32", b"63\n")] {
+        let second = if label == "initial" { "u64" } else { "u16" };
+        f.source("src/main.rs", &source.replace("40u32", input).replace("u64", second));
+        let output = f.succeeds(label, f.native_cargo().args(["run", "--offline", "--quiet"]).env_remove("CARGO_PROFILE_DEV_DEBUG"));
+        assert_eq!(output.stdout, expected);
+        let info = f.succeeds(&format!("{label}-dwarf"), Command::new("readelf").arg("--debug-dump=info")
+            .arg(f.root.join("target/debug/debug-fn-item")));
+        let dwarf = String::from_utf8_lossy(&info.stdout);
+        let second = format!("fn item {{Option::Some::<Quantity<{second}>>}}");
+        for item in ["fn item {Option::Some::<Quantity<u32>>}", &second, "fn item {increase}"] {
+            let record = dwarf.split("DW_TAG_structure_type").skip(1)
+                .map(|block| block.split("DW_TAG_").next().unwrap())
+                .find(|block| block.contains(item)).unwrap_or_else(|| panic!("missing function item {item}"));
+            assert!(record.lines().any(|line| line.contains("DW_AT_byte_size") && line.ends_with(": 0")), "{record}");
+        }
+        assert!(dwarf.contains("DW_TAG_pointer_type") && dwarf.contains("DW_TAG_subroutine_type"));
+        assert!(dwarf.contains("): pointer"));
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, Clang and ELF tools"]
 fn native_debug_records_iterator_storage_after_cargo_edits() {
     let f = Fixture::new("debug-iter");
     f.source("Cargo.toml", "[package]\nname = \"debug-iter\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
