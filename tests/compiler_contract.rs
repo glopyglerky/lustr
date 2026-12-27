@@ -4665,23 +4665,42 @@ fn cargo_retains_only_proven_local_impl_facts_across_client_edits() {
     let check = |name: &str, n: u64| {
         f.source("src/main.rs", &format!("fn main() {{ println!(\"{{}}\", schema::mask({n})); }}\n"));
         let observed = f.root.join(format!("{name}.jsonl"));
-        f.succeeds(name, f.command("cargo").args(["check", "--offline", "-p", "reader"])
+        let cargo = f.succeeds(name, f.command("cargo").args(["check", "--offline", "-p", "reader", "--message-format=json"])
             .env("LUST_DAEMON_IDLE", "30").env("LUSTR_WORK_PATH", &observed));
-        std::fs::read_to_string(observed).unwrap().lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>()
+        let metadata = cargo.stdout.split(|&b| b == b'\n').find_map(|line| {
+            let row: serde_json::Value = serde_json::from_slice(line).ok()?;
+            if row["reason"] != "compiler-artifact" || row["target"]["name"] != "schema" {
+                return None;
+            }
+            row["filenames"].as_array()?.iter().filter_map(|v| v.as_str())
+                .find(|name| name.ends_with(".rmeta")).map(|name| std::fs::read(name).unwrap())
+        }).expect("schema check metadata");
+        let events = std::fs::read_to_string(observed).unwrap().lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>();
+        (events, metadata)
     };
     let reader = |events: &[serde_json::Value]| events.iter().filter(|e| e["role"] == "metadata-reader").count();
-    let first = check("prime", 1);
+    let (first, original) = check("prime", 1);
     assert_eq!(reader(&first), 1, "{first:?}");
-    let next = check("edit", 2);
+    let (next, unchanged) = check("edit", 2);
+    assert_eq!(unchanged, original);
     assert_eq!(reader(&next), 0, "{next:?}");
     assert!(next.iter().any(|e| e["event"] == "metadata-reuse"), "{next:?}");
     assert!(next.iter().any(|e| e["event"] == "rust-driver" && e["role"] == "cargo-unit"));
     f.source("schema/src/lib.rs", &provider.replace("42", "43"));
-    let changed = check("provider-change", 3);
+    // A non-inline body change can leave the entire check artifact
+    // byte-identical. Compare Cargo's actual inputs independently of
+    // the reader's decision, then force a new local trait and impl.
+    let (body, edited) = check("provider-change", 3);
+    assert_eq!(reader(&body), usize::from(edited != original), "{body:?}");
+    assert_eq!(body.iter().any(|e| e["event"] == "metadata-reuse"), edited == original, "{body:?}");
+    f.source("schema/src/lib.rs", &provider.replace("Read", "Load"));
+    let (changed, impl_edit) = check("impl-change", 4);
+    assert!(impl_edit != edited && impl_edit != original);
+    assert!(!changed.iter().any(|e| e["event"] == "metadata-reuse"), "{changed:?}");
     assert_eq!(reader(&changed), 1, "{changed:?}");
     f.source("schema/src/lib.rs", "#![no_std]\npub fn mask(x: u64) -> u64 { x ^ 43 }\n");
-    let native = check("native", 4);
+    let (native, _) = check("native", 5);
     assert!(native.iter().any(|e| e["crate"] == "reader"));
     assert!(native.iter().all(|e| e["event"] == "native"), "{native:?}");
 }
