@@ -1,0 +1,102 @@
+{
+  "filesystem_cache_cleared": false,
+  "fresh_workspaces": true,
+  "medians_ms": {
+    "lustr": 797.0705345,
+    "sdk": 450.937833
+  },
+  "new_workers": true,
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "0f31cb1c23cb8262b89f8886c5ba0d01bc92067963552ff968b9a5e1884f87f8",
+      "bin/lust-core": "85117100666aa525b0fa5a1d57b669cf57c1147c4a14d4872b426d38f76fdf04",
+      "bin/lustr": "6565eb9a2defca9ed48c366fe29b41612b75652f6cc8e8378ae972afc195af03",
+      "lib/liblustr_native_core.so": "7df86fdf5322cd2574a997693036f146164dfdb7c54f5f074e7714ff6cc9aa75"
+    },
+    "source_commit": "89c0f9e8c67daa9354d54b2ae705128d9fe08d87",
+    "source_tree": "9b999e133a886616f4b17f9244d626cc145de99f"
+  },
+  "profile": "default test",
+  "rows": [
+    {
+      "elapsed_ns": 399423585,
+      "lane": "sdk",
+      "pair": 0,
+      "tests": 18
+    },
+    {
+      "elapsed_ns": 608467475,
+      "lane": "lustr",
+      "pair": 0,
+      "tests": 18
+    },
+    {
+      "elapsed_ns": 766112218,
+      "lane": "lustr",
+      "pair": 1,
+      "tests": 18
+    },
+    {
+      "elapsed_ns": 435316501,
+      "lane": "sdk",
+      "pair": 1,
+      "tests": 18
+    },
+    {
+      "elapsed_ns": 406187640,
+      "lane": "sdk",
+      "pair": 2,
+      "tests": 18
+    },
+    {
+      "elapsed_ns": 731515495,
+      "lane": "lustr",
+      "pair": 2,
+      "tests": 18
+    },
+    {
+      "elapsed_ns": 877226801,
+      "lane": "lustr",
+      "pair": 3,
+      "tests": 18
+    },
+    {
+      "elapsed_ns": 515913534,
+      "lane": "sdk",
+      "pair": 3,
+      "tests": 18
+    },
+    {
+      "elapsed_ns": 466559165,
+      "lane": "sdk",
+      "pair": 4,
+      "tests": 18
+    },
+    {
+      "elapsed_ns": 828028851,
+      "lane": "lustr",
+      "pair": 4,
+      "tests": 18
+    },
+    {
+      "elapsed_ns": 938955311,
+      "lane": "lustr",
+      "pair": 5,
+      "tests": 18
+    },
+    {
+      "elapsed_ns": 576416758,
+      "lane": "sdk",
+      "pair": 5,
+      "tests": 18
+    }
+  ],
+  "schema": "private-library-cold-test-build-v1",
+  "sdk_over_lustr": 0.5893972080958619,
+  "sdk_sha256": "ca9d833d09469a534ca1449e71ca9961608409cdb257df96cf8035338fac28de",
+  "source_published": false
+}

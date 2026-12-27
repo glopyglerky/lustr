@@ -1,0 +1,61 @@
+{
+  "packages": {
+    "after": {
+      "rust_driver": false,
+      "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+      "schema": "lustr-build-v1",
+      "sha256": {
+        "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+        "bin/lust": "0f31cb1c23cb8262b89f8886c5ba0d01bc92067963552ff968b9a5e1884f87f8",
+        "bin/lust-core": "85117100666aa525b0fa5a1d57b669cf57c1147c4a14d4872b426d38f76fdf04",
+        "bin/lustr": "6565eb9a2defca9ed48c366fe29b41612b75652f6cc8e8378ae972afc195af03",
+        "lib/liblustr_native_core.so": "7df86fdf5322cd2574a997693036f146164dfdb7c54f5f074e7714ff6cc9aa75"
+      },
+      "source_commit": "89c0f9e8c67daa9354d54b2ae705128d9fe08d87",
+      "source_tree": "9b999e133a886616f4b17f9244d626cc145de99f"
+    },
+    "before": {
+      "rust_driver": false,
+      "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+      "schema": "lustr-build-v1",
+      "sha256": {
+        "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+        "bin/lust": "058a7cea98c297f15a09c65f829f3cc45099ca905269f72e7dc90517ae6ba291",
+        "bin/lust-core": "04597cbe24ea19a24059a891bb033cc2833cb89fcfee985feebc95906ca66398",
+        "bin/lustr": "d424a8ac5cc4c3e17fc45f92d0927dfbd2f8cc7c97e2a426df45edd336f390f9",
+        "lib/liblustr_native_core.so": "f6b6380acfaa23f15f63a270a44922e33ec8f0ff1f266db641ed8bd3e2bb08ec"
+      },
+      "source_commit": "82bc6373062611f75f768f24b01590394fc98074",
+      "source_tree": "c030d6a54ded61e7268b9ebf2b30c5b79ab1e657"
+    }
+  },
+  "performance_qualified": false,
+  "results": {
+    "build": {
+      "before_over_after": 1.0217599684135148,
+      "median_ms": {
+        "after": 76.2691325,
+        "before": 76.743742
+      },
+      "pairs": 48,
+      "ratio_95": [
+        1.003461722598039,
+        1.040853980126223
+      ]
+    },
+    "check": {
+      "before_over_after": 1.3447136918635385,
+      "median_ms": {
+        "after": 17.022532499999997,
+        "before": 22.884063
+      },
+      "pairs": 48,
+      "ratio_95": [
+        1.2971211550131339,
+        1.395653525571849
+      ]
+    }
+  },
+  "rows_sha256": "a5b9af9d15ff8670f1910fa704b889bef650129bccfa9569e64da3747694566d",
+  "script_sha256": "004319397115bef69db68a16db1b804b493d0310ed381dc95db7bbbce0067912"
+}

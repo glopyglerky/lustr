@@ -202,6 +202,165 @@ report carries their uncompressed SHA-256 digest. Cargo no-ops did no
 compiler work. Provider type changes invalidated consumers. Rejected edits
 preserved the previous binary and repairs were compiled and executed.
 
+## Native async and records
+
+The [driver-free package](evidence/native-verification-20261227/async-89c0f9e8.json)
+was built from [89c0f9e8](https://github.com/glopyglerky/lustr/commit/89c0f9e8c67daa9354d54b2ae705128d9fe08d87).
+The native parser builds typed lazy closure environments for free async
+functions and blocks. Every function argument is captured, including unused
+arguments. A future can forward a tail await or wait on an initial child
+before continuing. A leading `let value = child().await` passes the
+child's typed output to the original pattern and annotation. Discarding
+that output with `let _` drops it at the end of the statement. A pending
+poll retains the child and the continuation. Cancellation drops
+the owned captures without running the remainder. In a larger expression
+the compiler accepts an inline await only for the concrete `Ready<T>`
+type. The [future](../../compiler/native/library/core/src/future.rs),
+[pin](../../compiler/native/library/core/src/pin.rs) and
+[task](../../compiler/native/library/core/src/task.rs) modules adapt
+the [pinned Rust core](https://github.com/rust-lang/rust/tree/5b7b37aefcb5b2fba3c2392bc9065b9e4602d494/library/core/src)
+to the existing closure, borrow, move and drop machinery. The implementation
+has a no-op waker and an internal resume method. It lacks the general
+pinned receiver ABI, user-defined Rust futures, self-referential frames,
+arbitrary suspension points, async methods and an executor. Polling a
+completed `Ready` reports the pinned core panic location. Re-poll panics
+inside generated frames still lack the original async source position.
+
+An edit inside an async function reparses the entire function when its
+outline and module context allow the existing item update. A plain body
+splice would miss the hidden frame type and capture bindings. The edit
+test compares cold and warm diagnostics, a repair and a change from a
+binding to a tail await. It verifies one rescanned item at each step
+and compares the final binaries' output. Semantic checks still follow
+the changed frame's dependents.
+
+The [contract suite](../../tests/compiler_contract.rs) exercises the first
+poll, two pending polls, cancellation before and after polling, a nested
+async call, a rejected field access and type changes across edits. The
+native library producer and reader now support public named records in
+the crate root with public scalar fields. They check field identity,
+order, visibility and type. Two same-shaped records from different
+dependencies remain distinct. Separate SDK consumers check the emitted
+metadata and the linked library.
+
+[Strict blueFe pairing](https://github.com/glopyglerky/blueFe/blob/27a236f1d640166beea5e0ac72886a3bfc23eff4/docs/bluefe/native-lustr-status.md)
+combines those paths. A provider exports a record. Its async consumer
+must compile, then fail on both check and build after a field changes
+from `u32` to `bool`. Repair reorders the fields and restores the
+original types. The repaired provider also changes its return value.
+The unchanged consumer has to print 42 before the invalid edit and
+43 after repair. An independent SDK compiles the same source in its
+own workspace. The SDK also bootstraps the compiler. No SDK compiler
+participates in the native workload.
+
+The [pairing log](evidence/native-verification-20261227/pairing-89c0f9e8.jsonl.gz)
+includes the strict fixture, projection, library and timed consumer edits.
+The separate [proof log](evidence/native-verification-20261227/verified-89c0f9e8.jsonl.gz)
+covers 15 checks and 15 builds in each of two workspaces. The stalled
+countdown has a terminating call at zero. The native checker rejects
+it because a positive input would stall. The SDK accepts that edit.
+Both compile the repair. Process IDs are omitted from these logs.
+
+To reproduce the public checks with a fresh optimized native-only package,
+set `bluefe` to the companion checkout at `27a236f1`, `sdk` to the pinned
+SDK and `work` to the constructor's parent output directory. Start in a
+clean Lustr checkout at the compiler revision.
+
+```sh
+p="$work/native/toolchain"
+python3 "$bluefe/tools/bluefe-lustr-pairing.py" --native-only --require-independent \
+  --lustr-source "$PWD" --lustr-revision "$(git rev-parse HEAD)" --sdk "$sdk" \
+  --toolchain "$p" --output "$work/pairing" --record-edits 24
+python3 "$bluefe/tools/bluefe-lustr-verification.py" --sdk "$sdk" \
+  --toolchain "$p" --output "$work/proofs"
+python3 tools/verification/abi/verify.py --kit "$p"
+```
+
+### Async edit speed
+
+A [paired experiment](evidence/native-verification-20261227/async-edit.json)
+compared the [previous compiler](evidence/native-verification-20261227/async-82bc6373.json)
+with the change that retains resolved modules during async edits.
+Both optimized packages use the same Cargo binary and exclude the Rust
+driver. The [previous pairing log](evidence/native-verification-20261227/pairing-82bc6373.jsonl.gz)
+records the separate correctness run.
+
+| Warm Cargo edit | Median at `82bc6373` | Median at `89c0f9e8` | Total time before / after | 95% interval |
+| --- | ---: | ---: | ---: | ---: |
+| Check | 22.88 ms | 17.02 ms | 1.345× | 1.297–1.396× |
+| Build | 76.74 ms | 76.27 ms | 1.022× | 1.003–1.041× |
+
+After priming each workspace, the two packages processed 48 matching
+edits per command, alternating which ran first. Each edit rebuilt only
+the consumer. Every build had to produce the expected changed output.
+The [196 requests](evidence/native-verification-20261227/async-edit.jsonl.gz)
+include the four primes excluded from timing. The intervals use 20,000
+bootstrap samples drawn from 24 blocks of two pairs, keeping both orders
+together. The SDK comparison in the README ran separately under different
+host load. Compare timings within each experiment.
+
+To replay, use the [benchmark script](evidence/native-verification-20261227/async-edit.py)
+in this documentation checkout with blueFe at `27a236f1`. Set `before`
+and `after` to the output directories of optimized native-only builds at
+`82bc6373062611f75f768f24b01590394fc98074` and
+`89c0f9e8c67daa9354d54b2ae705128d9fe08d87` respectively.
+
+```sh
+python3 docs/compiler-set/evidence/native-verification-20261227/async-edit.py \
+  --bluefe "$bluefe" --before "$before/toolchain" --after "$after/toolchain" \
+  --output "$work/async-edit"
+```
+
+### Platform tests and library limits
+
+The default and release test builds of the unchanged private platform
+library ran the same 18 tests as the independent SDK. Both used the
+installed Lustr entry with driver dispatch denied. The compiler registered only
+test items, handled function-local standard library imports and generated
+debug records for the native thread and synchronization storage.
+The release profile initially failed with either ThinLTO or symbol
+stripping. The final run kept both settings. A process trace showed
+Clang compiling generated units as ThinLTO bitcode and LLD linking with
+`--strip-all`. The ELF executable had no static symbol table.
+This path supports optimized Linux x86-64 GNU Cargo executables and
+test binaries without external crate inputs. The native test runtime
+is a prebuilt archive. Cross-crate ThinLTO and fat LTO remain open.
+
+The [cold test build comparison](evidence/native-verification-20261227/test-build-89c0f9e8.json)
+timed six pairs in alternating order. Median time was 797.07 ms for
+Lustr and 450.94 ms for the SDK (0.59× by the ratio of medians).
+Each run used a fresh copy of the same sources and manifests, an empty
+target directory and a new worker and cache for Lustr. The operating
+system file cache was left intact. Both used the same Cargo binary and
+default test profile. Only `cargo test --lib --frozen --no-run --message-format=json`
+was timed. Each resulting executable passed the same 18 named tests
+outside the timer. The private workload is unavailable for public replay.
+
+Library check and build still stop on unsupported declaration metadata.
+Even a record with an inherent method lies outside the new metadata path.
+The test executable does not publish a general `.rmeta` or `.rlib` for
+downstream clients. The pure proof contract does not extend to these
+async frames, synchronization primitives, resource invariants or the
+backend. The private source and test names are excluded from the public
+evidence. The earlier optimized timing records remain tied to their own
+revisions.
+
+### Installed package coverage
+
+At `89c0f9e8` the [test record](evidence/native-verification-20261227/async-89c0f9e8.json)
+reports 442 native tests and 109 default public tests passing. The two
+installed test runs covered all 87 cases normally marked ignored. The
+focused run passed 20. The remaining run passed 45 and failed 22.
+These are harness counts. Some cases return early without optional tools.
+
+The failure names are in `test_results.wider.failed`. They include
+unimplemented host procedural macros, unsafe and foreign calls, metadata
+for generic libraries, transitive archives and additional targets. Some
+tests also require the compatibility driver or a specific split of work.
+For example, `ordinary_cargo_compiles_a_native_function_with_rust_async_code`
+printed the expected 42, then found 20 native symbols where the mixed
+build expects one. That failure remains in the total.
+
 ## Machine-checked arguments
 
 The [proof harness](../../tools/verification/publication/check.py) inserts
@@ -325,20 +484,25 @@ one includes parity. Keep the runs separate because host contention varied.
 | `43efa54a` | 1.01× (0.95–1.07) | 0.99× (0.92–1.06) | 7.01× | 10.58× |
 | `8e9e0121` | 1.38× (1.10–1.72) | 1.09× (0.99–1.21) | 4.73× | 9.45× |
 | `f252e12b` | 1.01× (0.97–1.06) | 1.03× (0.998–1.063) | 6.83× | 11.45× |
+| `89c0f9e8` | 1.004× (0.954–1.060) | 0.952× (0.916–0.989) | 6.54× | 10.95× |
 
-The last run's paired 95% intervals for the difference in time per
+At `89c0f9e8`, Lustr minus Lust ranged from −0.27 to +0.22 ms for
+checks and +0.08 to +0.68 ms for builds in the paired 95% intervals.
+The edited build was slower than Lust in this sample.
+
+At `f252e12b`, the paired 95% intervals for the difference in time per
 request (Lustr minus Lust) were −0.26 to +0.13 ms for checks and −0.43
 to +0.01 ms for builds. Both include zero. The intervals are conditional
 on this workload, its caches and this host.
 
 The first revision proves guarded unsigned division. The second adds signed
 guards and independent assertions. The first two refused incremental
-`panic=abort` binary links in the installed bool and char control. The last
+`panic=abort` binary links in the installed bool and char control. The third
 accepts that Cargo profile and exercises both cache settings. This failure
-was outside the timed default-profile workloads. All three still failed the
-strict independent async gate.
+was outside the timed default-profile workloads. The first three failed the
+strict independent async gate. The fourth passed.
 
-In an independent test of a different, unmodified project, the final
+In an independent test of a different, unmodified project, the `f252e12b`
 package could not encode non-scalar or generated library declarations.
 Its test build stopped at an async block. A reduced source projection
 does not qualify that project. No timing below uses a failed compilation.
@@ -353,6 +517,7 @@ traces stay private. The public measurements can be inspected independently.
 | `43efa54a` | 36.51 / 64.86 ms | 1.81× | 159.88 / 134.45 ms | 0.93× |
 | `8e9e0121` | 39.14 / 66.63 ms | 1.77× | 133.22 / 125.78 ms | 0.97× |
 | `f252e12b` | 30.10 / 53.01 ms | 1.75× | 90.63 / 96.43 ms | 1.05× |
+| `89c0f9e8` | 31.74 / 54.66 ms | 1.73× | 97.27 / 99.55 ms | 1.03× |
 
 The last run compared the same binary with linker startup overlap
 disabled. Total build time with overlap disabled divided by time with
@@ -372,3 +537,4 @@ one establishes a general cost for verification.
 | `43efa54a` | [Package](evidence/retained-cargo-20261226/optimized-43efa54a.json) · [Direct](evidence/retained-cargo-20261226/direct-43efa54a.jsonl.gz) · [Cargo](evidence/retained-cargo-20261226/commands-43efa54a.jsonl.gz) | [Two modes](evidence/native-verification-20261227/overhead-43efa54a.json) · [Records](evidence/native-verification-20261227/overhead-43efa54a.jsonl.gz) | [Graph](evidence/native-verification-20261227/workspace-43efa54a-release.json) · [Cargo](evidence/native-verification-20261227/cargo-43efa54a-release.jsonl.gz) · [Guards](evidence/native-verification-20261227/guarded-library-43efa54a-release.json) · [ABI](evidence/native-verification-20261227/abi-43efa54a-release.json) · [Trace](evidence/native-verification-20261227/campaign-43efa54a.json) |
 | `8e9e0121` | [Package](evidence/retained-cargo-20261226/optimized-8e9e0121.json) · [Direct](evidence/retained-cargo-20261226/direct-8e9e0121.jsonl.gz) · [Cargo](evidence/retained-cargo-20261226/commands-8e9e0121.jsonl.gz) | [Two modes](evidence/native-verification-20261227/overhead-8e9e0121.json) · [Records](evidence/native-verification-20261227/overhead-8e9e0121.jsonl.gz) | [Graph](evidence/native-verification-20261227/workspace-8e9e0121-release.json) · [Cargo](evidence/native-verification-20261227/cargo-8e9e0121-release.jsonl.gz) · [Guards](evidence/native-verification-20261227/guarded-library-8e9e0121-release.json) · [ABI](evidence/native-verification-20261227/abi-8e9e0121-release.json) · [Trace](evidence/native-verification-20261227/campaign-8e9e0121.json) |
 | `f252e12b` | [Package](evidence/retained-cargo-20261226/optimized-f252e12b.json) · [Direct](evidence/retained-cargo-20261226/direct-f252e12b.jsonl.gz) · [Cargo](evidence/retained-cargo-20261226/commands-f252e12b.jsonl.gz) | [Two modes](evidence/native-verification-20261227/overhead-f252e12b.json) · [Records](evidence/native-verification-20261227/overhead-f252e12b.jsonl.gz) | [Graph](evidence/native-verification-20261227/workspace-f252e12b-release.json) · [Cargo](evidence/native-verification-20261227/cargo-f252e12b-release.jsonl.gz) · [Guards](evidence/native-verification-20261227/guarded-library-f252e12b-release.json) · [ABI](evidence/native-verification-20261227/abi-f252e12b-release.json) · [Trace](evidence/native-verification-20261227/campaign-f252e12b.json) |
+| `89c0f9e8` | [Package](evidence/retained-cargo-20261226/optimized-89c0f9e8.json) · [Direct](evidence/retained-cargo-20261226/direct-89c0f9e8.jsonl.gz) · [Cargo](evidence/retained-cargo-20261226/commands-89c0f9e8.jsonl.gz) | [Three modes](evidence/native-verification-20261227/compare-89c0f9e8.json) · [Records](evidence/native-verification-20261227/compare-89c0f9e8.jsonl.gz) | [Async and records](evidence/native-verification-20261227/async-89c0f9e8.json) · [ABI](evidence/native-verification-20261227/abi-89c0f9e8-release.json) · [Trace](evidence/native-verification-20261227/campaign-89c0f9e8.json) |

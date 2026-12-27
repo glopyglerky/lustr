@@ -2,6 +2,10 @@
 
 Base `3a8d2c63`. This is a development record. Previous qualification and performance results apply to their original sources.
 
+The [December 27 follow-up](native-verification.md#native-async-and-records)
+records native async execution, named record imports, profile checks and
+the outstanding limits on full libraries.
+
 ## Dependency repair
 
 The native and metadata SDK manifests required incompatible exact versions of serde_json and sha2. The native root now uses the same object 0.41 typed ELF API, serde_json and sha2 as the shared artifact code. Both roots use the same pinned Unicode normalization as the declared Rust source. The macro components keep the versions in their checked-in locks and the donor’s dependency graph. The reviewed metadata dependency set removes generic-array and version_check. No new package names or compiler services are added.

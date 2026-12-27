@@ -25,6 +25,16 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 27 update at `89c0f9e8` with blueFe `27a236f1`. P1/P2/P3/P6 added
+driver-free future polling and cancellation, public named records with
+scalar fields, native tests with scoped imports, and optimized ThinLTO
+links for executable requests without external crate inputs. P4/P5 proved
+the guarded countdown decision and its descent argument. P9 now reparses
+one eligible async function on a body edit. The [current record](native-verification.md#native-async-and-records)
+supersedes the earlier strict async refusal. Full provider metadata,
+general async suspension, arbitrary loops, resources, macro execution,
+backend correctness and overall speed remain open.
+
 P1/P2 accept Cargo's absolute incremental cache directory when linking
 ordinary native binaries with `panic=abort`. The native session already
 owns reuse in that mode. The bool and char consumer now tests both
@@ -389,6 +399,15 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 27, `next` at `89c0f9e8`. The unchanged platform test target passes
+in both profiles. Keep the [declared metadata boundary](native-verification.md#platform-tests-and-library-limits)
+until the producer and both consumers handle the same definitions.
+The next provider case adds an inherent method to a public record.
+Carry the receiver, impl owner, definition identity, body and symbol through
+retained collection, metadata, resolution and linking. Check edits, wrong
+receivers, SDK consumption and unchanged downstream executables after an
+error. This remains a prerequisite for the broader platform library.
 
 December 26, source `1393a578` on `next`. Latest scope and original timeout
 are in the [implementation record](retained-cargo-20261226.md#debug-compilation-and-local-projections-at-1393a578).

@@ -1,0 +1,242 @@
+{
+  "bluefe": {
+    "async_status": "passed",
+    "bluefe_commit": "27a236f1d640166beea5e0ac72886a3bfc23eff4",
+    "bluefe_dirty": false,
+    "bluefe_rust_source": "5767825cb4234bf1bfd01ed4786ff33a53464208",
+    "compatibility": true,
+    "full_rust_coverage": false,
+    "independent_library": true,
+    "independent_mixed": true,
+    "independent_native": true,
+    "independent_projection": true,
+    "independent_records": true,
+    "installed_sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "0f31cb1c23cb8262b89f8886c5ba0d01bc92067963552ff968b9a5e1884f87f8",
+      "bin/lust-core": "85117100666aa525b0fa5a1d57b669cf57c1147c4a14d4872b426d38f76fdf04",
+      "bin/lustr": "6565eb9a2defca9ed48c366fe29b41612b75652f6cc8e8378ae972afc195af03",
+      "lib/liblustr_native_core.so": "7df86fdf5322cd2574a997693036f146164dfdb7c54f5f074e7714ff6cc9aa75"
+    },
+    "native_only": true,
+    "pairing_script_sha256": "004319397115bef69db68a16db1b804b493d0310ed381dc95db7bbbce0067912",
+    "performance_qualified": false,
+    "record_edits": {
+      "build": {
+        "median_ms": {
+          "native": 194.3744255,
+          "sdk": 219.423236
+        },
+        "pairs": 24,
+        "sdk_over_native": 1.1073673590002433
+      },
+      "check": {
+        "median_ms": {
+          "native": 37.9036705,
+          "sdk": 91.8639435
+        },
+        "pairs": 24,
+        "sdk_over_native": 2.1790690679133338
+      }
+    },
+    "rust_driver_installed": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "bluefe-lustr-pairing-v1",
+    "sdk_sha256": {
+      "cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "driver": "ace7e2aa6ae11ca4c9b1edaf70701fc9390de38dd86bcf16bb8f22d5e658bd72",
+      "llvm": "5b12901d3a06a2eca8eae8e0781f678a6b2213740e2754f90dc22aef3f23dc21",
+      "rustc": "ca9d833d09469a534ca1449e71ca9961608409cdb257df96cf8035338fac28de"
+    },
+    "source_commit": "89c0f9e8c67daa9354d54b2ae705128d9fe08d87",
+    "source_tree": "9b999e133a886616f4b17f9244d626cc145de99f",
+    "strict_mixed_build": true
+  },
+  "capabilities": "test-capabilities: 73 probes, 149 lines, 0 failed",
+  "decision_checker_sha256": "4f78d5d767e3c4198438652d6e89052daa5d01dad11f1456fb34fa8edccf7e0c",
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "0f31cb1c23cb8262b89f8886c5ba0d01bc92067963552ff968b9a5e1884f87f8",
+      "bin/lust-core": "85117100666aa525b0fa5a1d57b669cf57c1147c4a14d4872b426d38f76fdf04",
+      "bin/lustr": "6565eb9a2defca9ed48c366fe29b41612b75652f6cc8e8378ae972afc195af03",
+      "lib/liblustr_native_core.so": "7df86fdf5322cd2574a997693036f146164dfdb7c54f5f074e7714ff6cc9aa75"
+    },
+    "source_commit": "89c0f9e8c67daa9354d54b2ae705128d9fe08d87",
+    "source_tree": "9b999e133a886616f4b17f9244d626cc145de99f"
+  },
+  "paired_requests": {
+    "filename": "pairing-89c0f9e8.jsonl.gz",
+    "requests": 136,
+    "uncompressed_sha256": "af4f350c9d2cdbcf0e3219f30a4fec47617f76a455517a08386bcdd015ba246d"
+  },
+  "private_library": {
+    "debug_tests": 18,
+    "driver_denied": true,
+    "elf_symtab_present": false,
+    "identical_test_names": true,
+    "lld_strip_all": true,
+    "profile": "workspace release",
+    "provider_build": "refused",
+    "provider_check": "refused",
+    "reason": "non-scalar or generated metadata",
+    "release_tests": 18,
+    "sdk_tests": 18,
+    "source_published": false,
+    "thin_lto_units": 33
+  },
+  "schema": "lustr-native-async-qualification-v1",
+  "test_results": {
+    "all": {
+      "failed": [],
+      "passed": 109
+    },
+    "contract": {
+      "failed": [],
+      "passed": 20
+    },
+    "native": {
+      "failed": [],
+      "passed": 442
+    },
+    "wider": {
+      "failed": [
+        "cargo_builds_a_host_proc_macro_with_the_pinned_compiler",
+        "cargo_compiles_foreign_functions_attributes_strings_and_callbacks",
+        "cargo_freestanding_executable_combines_native_objects_and_rust",
+        "cargo_generic_library_uses_rust_metadata_and_lust_scalar_code",
+        "cargo_libraries_with_unrepresented_native_metadata_keep_default_profiles",
+        "cargo_library_accepts_an_explicit_rust_archive",
+        "cargo_preserves_unions_crate_policies_and_target_features",
+        "cargo_retains_only_proven_local_impl_facts_across_client_edits",
+        "cargo_runs_proc_macro_unit_tests_with_the_matching_rust_runtime",
+        "cargo_static_library_combines_native_objects_with_rust_async_code",
+        "installed_rust_driver_handles_ordinary_cargo_options_outside_the_native_adapter",
+        "installed_rust_reports_the_requested_non_host_target",
+        "mixed_cargo_keeps_native_integer_signatures_across_rust_async_calls",
+        "mixed_cargo_link_reuse_tracks_transitive_rust_archives",
+        "mixed_native_function_retains_original_rust_type_alias",
+        "ordinary_cargo_checks_unsafe_in_the_pinned_rust_compiler",
+        "ordinary_cargo_compiles_a_native_function_with_rust_async_code",
+        "ordinary_cargo_resolves_transitive_rust_metadata",
+        "ordinary_cargo_retains_native_conditional_bodies_in_a_mixed_program",
+        "ordinary_cargo_runs_mixed_procedural_macros_once",
+        "ordinary_cargo_uses_the_rust_context_for_unrepresented_dependencies",
+        "rust_attribute_named_test_can_change_the_mixed_crate_namespace"
+      ],
+      "passed": 45
+    }
+  },
+  "test_scope": "Counts are harness results. Some tests exit early when optional components are absent. The two installed test partitions cover all 87 ignored cases.",
+  "verified_requests": {
+    "filename": "verified-89c0f9e8.jsonl.gz",
+    "requests": 60,
+    "uncompressed_sha256": "98ef28fe9083b839116de7ffe9177945a05570d9b7c5a3e422a50ad0df4b96c8"
+  },
+  "verus_rejected_mutants": 8,
+  "verus_verified": 20,
+  "workspace": {
+    "backend_verified": false,
+    "cargo_lock_sha256": "37c228632b2b43c5b2144f8408c0c47b7862c26ed0faff5ed1f81063652bc968",
+    "compiler_sha256": "85117100666aa525b0fa5a1d57b669cf57c1147c4a14d4872b426d38f76fdf04",
+    "contract": "scalar-ir-total-pure",
+    "graph_targets": 2,
+    "phases": {
+      "build": {
+        "elapsed_ns": 536650438,
+        "proofs": [
+          {
+            "artifact_sha256": [
+              "8b226e2c2b75ebdc44a85f5a02cee8bab01337b6958f04552df4c1cbb032f2e9",
+              "7d5799c8c724ad502388c0a42305e1352fe42a111c7949a4ec0a6da8cfb7bf23"
+            ],
+            "backend_verified": false,
+            "blocks": 1,
+            "checked": 1,
+            "crate": "policy",
+            "dependencies": [],
+            "functions": 1,
+            "inputs_sha256": "f71a60df1b1b4f9b0ce2529474d908802d5e14f86a944b18faaa2e10a887dd5c",
+            "mode": "build",
+            "root_source_sha256": "a3c94fbffa17ae0996e002a15bf345265fe08a3518cd0899aa6d17ce0d500512",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure",
+            "source_files": 1
+          },
+          {
+            "artifact_sha256": [
+              "5fe7dfc9cd0482a12ff20d7bb2fd7d37a73948d068eafb9296396d12e7ab9ecf"
+            ],
+            "backend_verified": false,
+            "blocks": 2,
+            "checked": 1,
+            "crate": "unit",
+            "dependencies": [
+              {
+                "archive_sha256": "8b226e2c2b75ebdc44a85f5a02cee8bab01337b6958f04552df4c1cbb032f2e9",
+                "metadata_input_sha256": "7d5799c8c724ad502388c0a42305e1352fe42a111c7949a4ec0a6da8cfb7bf23"
+              }
+            ],
+            "functions": 1,
+            "inputs_sha256": "a4ff5cfbe7e51397075d26b32c57122728f6e706e73b7ea77812c2a3500d970c",
+            "mode": "build",
+            "root_source_sha256": "83939307defcd555df38b5ccd87739d0c4f75ba105b1463104880a0a46002c53",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure",
+            "source_files": 1
+          }
+        ]
+      },
+      "check": {
+        "elapsed_ns": 140414666,
+        "proofs": [
+          {
+            "artifact_sha256": [
+              "6855dca6e22f0a98c46494d502167224dd7a6600e5014a3b7528f6f1e7a2607e"
+            ],
+            "backend_verified": false,
+            "blocks": 1,
+            "checked": 1,
+            "crate": "policy",
+            "dependencies": [],
+            "functions": 1,
+            "inputs_sha256": "f71a60df1b1b4f9b0ce2529474d908802d5e14f86a944b18faaa2e10a887dd5c",
+            "mode": "check",
+            "root_source_sha256": "a3c94fbffa17ae0996e002a15bf345265fe08a3518cd0899aa6d17ce0d500512",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure",
+            "source_files": 1
+          },
+          {
+            "artifact_sha256": [
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            ],
+            "backend_verified": false,
+            "blocks": 2,
+            "checked": 1,
+            "crate": "unit",
+            "dependencies": [
+              {
+                "archive_sha256": null,
+                "metadata_input_sha256": "6855dca6e22f0a98c46494d502167224dd7a6600e5014a3b7528f6f1e7a2607e"
+              }
+            ],
+            "functions": 1,
+            "inputs_sha256": "a4ff5cfbe7e51397075d26b32c57122728f6e706e73b7ea77812c2a3500d970c",
+            "mode": "check",
+            "root_source_sha256": "83939307defcd555df38b5ccd87739d0c4f75ba105b1463104880a0a46002c53",
+            "schema": "lustr-purity-v1",
+            "scope": "scalar-ir-total-pure",
+            "source_files": 1
+          }
+        ]
+      }
+    },
+    "schema": "bluefe-verified-workspace-v1",
+    "tests_included": false,
+    "workspace_targets": 2
+  }
+}

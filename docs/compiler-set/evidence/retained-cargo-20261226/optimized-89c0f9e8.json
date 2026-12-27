@@ -1,0 +1,238 @@
+{
+  "workload": "512 chained u64 operations, default Cargo development profile, incremental compilation, native driver denial, separate caches",
+  "timing": "diagnostic only, shared host",
+  "source_commits": {
+    "before": "fdb254f1f03fea64eecdfe5be62c68fe6beb67d0",
+    "after": "89c0f9e8c67daa9354d54b2ae705128d9fe08d87"
+  },
+  "sha256": "30b49b52997b761cb727d42917233ce2a074022ea639814793e47ca15d438266",
+  "measurements": {
+    "check": {
+      "before": {
+        "median_ms": 11.716,
+        "mean_ms": 11.861,
+        "sum_ms": 284.653,
+        "max_ms": 13.465,
+        "n": 24,
+        "reference_over_after": 0.987,
+        "won_by_after": 12
+      },
+      "after": {
+        "median_ms": 11.705,
+        "mean_ms": 12.018,
+        "sum_ms": 288.436,
+        "max_ms": 14.867,
+        "n": 24
+      },
+      "sdk": {
+        "median_ms": 39.435,
+        "mean_ms": 39.964,
+        "sum_ms": 959.145,
+        "max_ms": 45.303,
+        "n": 24,
+        "reference_over_after": 3.325,
+        "won_by_after": 24
+      }
+    },
+    "build": {
+      "before": {
+        "median_ms": 115.349,
+        "mean_ms": 116.304,
+        "sum_ms": 2791.289,
+        "max_ms": 126.965,
+        "n": 24,
+        "reference_over_after": 1.822,
+        "won_by_after": 24
+      },
+      "after": {
+        "median_ms": 63.7,
+        "mean_ms": 63.85,
+        "sum_ms": 1532.403,
+        "max_ms": 73.565,
+        "n": 24
+      },
+      "sdk": {
+        "median_ms": 98.033,
+        "mean_ms": 98.758,
+        "sum_ms": 2370.187,
+        "max_ms": 105.041,
+        "n": 24,
+        "reference_over_after": 1.547,
+        "won_by_after": 24
+      }
+    }
+  },
+  "requests": 174,
+  "direct": {
+    "build-body": {
+      "lust": {
+        "added_ms95": [
+          0.08454184722222319,
+          0.6800748472222217
+        ],
+        "maximum": 18.428914,
+        "mean": 7.439107333333333,
+        "median": 6.821694,
+        "p95": 12.541444,
+        "ratio95": [
+          0.916348890697505,
+          0.9888910638946977
+        ],
+        "reference_over_lustr": 0.95206898770869
+      },
+      "lustr": {
+        "maximum": 23.39532,
+        "mean": 7.813622152777778,
+        "median": 7.173339,
+        "p95": 12.802658
+      },
+      "rust": {
+        "added_ms95": [
+          -83.92357377083333,
+          -72.46103954166668
+        ],
+        "maximum": 150.818211,
+        "mean": 85.55371832638889,
+        "median": 78.06689850000001,
+        "p95": 129.736705,
+        "ratio95": [
+          10.556699463533702,
+          11.354265867271563
+        ],
+        "reference_over_lustr": 10.949303236524454
+      }
+    },
+    "build-noop": {
+      "lust": {
+        "added_ms95": [
+          -1.2130482083333334,
+          -0.06710666666666674
+        ],
+        "maximum": 44.812535,
+        "mean": 6.119527979166667,
+        "median": 5.1020275,
+        "p95": 10.1155,
+        "ratio95": [
+          1.0118243683171253,
+          1.2183883143451966
+        ],
+        "reference_over_lustr": 1.107706784865362
+      },
+      "lustr": {
+        "maximum": 16.580648,
+        "mean": 5.524501666666667,
+        "median": 4.945303,
+        "p95": 9.737353
+      },
+      "rust": {
+        "added_ms95": [
+          -70.82800590972222,
+          -60.16164606249999
+        ],
+        "maximum": 184.16435,
+        "mean": 70.51979230555555,
+        "median": 64.09791200000001,
+        "p95": 109.717552,
+        "ratio95": [
+          12.217561133109134,
+          13.375438547704828
+        ],
+        "reference_over_lustr": 12.76491465846643
+      }
+    },
+    "check-body": {
+      "lust": {
+        "added_ms95": [
+          -0.26936016666666673,
+          0.2174601111111111
+        ],
+        "maximum": 14.041013,
+        "mean": 4.6161251875,
+        "median": 4.337242,
+        "p95": 6.620577,
+        "ratio95": [
+          0.9538766365343896,
+          1.060226605546955
+        ],
+        "reference_over_lustr": 1.0043645817748628
+      },
+      "lustr": {
+        "maximum": 7.666463,
+        "mean": 4.596065284722222,
+        "median": 4.3157445,
+        "p95": 6.088745
+      },
+      "rust": {
+        "added_ms95": [
+          -25.774036701388884,
+          -25.17186340972222
+        ],
+        "maximum": 34.166341,
+        "mean": 30.068263555555557,
+        "median": 29.813051,
+        "p95": 32.857693,
+        "ratio95": [
+          6.274774486666657,
+          6.822552286448435
+        ],
+        "reference_over_lustr": 6.542175032958181
+      }
+    },
+    "check-noop": {
+      "lust": {
+        "added_ms95": [
+          -0.4069961527777777,
+          0.05720147222222257
+        ],
+        "maximum": 10.814258,
+        "mean": 3.9211271666666665,
+        "median": 3.6616755000000003,
+        "p95": 6.281196,
+        "ratio95": [
+          0.9849813964841281,
+          1.1095326118941033
+        ],
+        "reference_over_lustr": 1.0447316402381486
+      },
+      "lustr": {
+        "maximum": 6.428568,
+        "mean": 3.753238645833333,
+        "median": 3.47834,
+        "p95": 5.60092
+      },
+      "rust": {
+        "added_ms95": [
+          -21.868702715277777,
+          -21.535213451388888
+        ],
+        "maximum": 30.035833,
+        "mean": 25.455260645833334,
+        "median": 25.2429645,
+        "p95": 27.740829,
+        "ratio95": [
+          6.530860233193279,
+          7.045545111737751
+        ],
+        "reference_over_lustr": 6.782212123413083
+      }
+    }
+  },
+  "direct_sha256": "162bf6955b1abb9ae9056468906b5f54555117492c44b02fe8df6e351083f952",
+  "receipt": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "0f31cb1c23cb8262b89f8886c5ba0d01bc92067963552ff968b9a5e1884f87f8",
+      "bin/lust-core": "85117100666aa525b0fa5a1d57b669cf57c1147c4a14d4872b426d38f76fdf04",
+      "bin/lustr": "6565eb9a2defca9ed48c366fe29b41612b75652f6cc8e8378ae972afc195af03",
+      "lib/liblustr_native_core.so": "7df86fdf5322cd2574a997693036f146164dfdb7c54f5f074e7714ff6cc9aa75"
+    },
+    "source_commit": "89c0f9e8c67daa9354d54b2ae705128d9fe08d87",
+    "source_tree": "9b999e133a886616f4b17f9244d626cc145de99f"
+  },
+  "direct_edits_per_operation": 144,
+  "direct_blocks": 24,
+  "direct_requests": 1746
+}
