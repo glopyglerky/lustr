@@ -171,15 +171,19 @@ impl Import {
             .map(|function| ScalarFunction {
                 const_body: function.const_body.as_ref().map(|body| {
                     use crate::{ast::BinOp as B, ty::defs::ScalarBody};
-                    use lustr_metadata_encoder::{PredicateOp as P, ScalarBody as Imported};
+                    use lustr_metadata_encoder::{ScalarOp as P, ScalarBody as Imported};
                     match body {
                         Imported::Argument(slot) => ScalarBody::Argument(*slot),
-                        Imported::Predicate(ops) => ScalarBody::Predicate(ops.iter().map(|&(op, a, b)| {
+                        Imported::Expression(ops) => ScalarBody::Expression(ops.iter().map(|&step| {
+                            let (op, a, b) = match step {
+                                lustr_metadata_encoder::ScalarStep::HalfU64(a) => return crate::ty::defs::ScalarStep::HalfU64(a),
+                                lustr_metadata_encoder::ScalarStep::Binary(op, a, b) => (op, a, b),
+                            };
                             let op = match op {
-                                P::Eq => B::Eq, P::Ne => B::Ne, P::Le => B::Le, P::Lt => B::Lt,
+                                P::Sub => B::Sub, P::Eq => B::Eq, P::Ne => B::Ne, P::Le => B::Le, P::Lt => B::Lt,
                                 P::Ge => B::Ge, P::Gt => B::Gt, P::BitAnd => B::BitAnd, P::BitOr => B::BitOr,
                             };
-                            (op, a, b)
+                            crate::ty::defs::ScalarStep::Binary(op, a, b)
                         }).collect()),
                     }
                 }),

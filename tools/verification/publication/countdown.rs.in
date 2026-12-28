@@ -18,6 +18,22 @@ verus! {
         test == (edge == 0)
     }
 
+    // The runtime and constant emitters compute n - (n >> 1). Relate that
+    // expression and the guarded difference to widened arithmetic without
+    // assuming that adding one or doubling an input fits in a machine word.
+    spec fn ceil_half(n: int) -> int { n - n / 2 }
+
+    proof fn guarded_partition(n: u64, a: u64, b: u64)
+        ensures
+            0 <= ceil_half(n as int) <= n,
+            (n >> 1) as int == (n as int) / 2,
+            ceil_half(n as int) == (n as int + 1) / 2,
+            (a <= n && b <= n as int - a && b <= ceil_half(n as int))
+                == (a as int + b <= n && 2 * (b as int) <= n as int + 1),
+    {
+        assert(n >> 1 == n / 2) by (bit_vector);
+    }
+
     spec fn sufficient(op: &BinOp, reversed: bool, short: usize) -> bool {
         matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) &&
         short < 2 &&

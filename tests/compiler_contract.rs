@@ -6870,3 +6870,74 @@ fn main() {
     }
     publish("repaired", model, b"true false\n");
 }
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_const_partition_uses_guarded_debits_and_rounded_halves() {
+    let f = Fixture::new("constant-partition");
+    f.source("Cargo.toml", "[package]\nname=\"client\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n[dependencies]\napi={path=\"model\",package=\"model\"}\n");
+    f.source("model/Cargo.toml", "[package]\nname=\"model\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let model = r#"pub const fn fits(limit: u64, used: u64, reserved: u64) -> bool {
+    used <= limit && reserved <= limit - used && reserved <= limit.div_ceil(2)
+}
+"#;
+    let consumer = r#"const FULL: bool = api::fits(u64::MAX, 9223372036854775807, 9223372036854775808);
+const EMPTY: bool = api::fits(0, 0, 0);
+const OVER: bool = api::fits(0, u64::MAX, 1);
+const LARGE: bool = api::fits(u64::MAX, 0, 9223372036854775809);
+const HALF: bool = api::fits(5, 1, 3);
+fn main() {
+    assert_eq!(EMPTY, api::fits(0, 0, 0));
+    assert!(!OVER && !LARGE);
+    assert_eq!(FULL, api::fits(u64::MAX, 9223372036854775807, 9223372036854775808));
+    assert_eq!(HALF, api::fits(5, 1, 3));
+    assert!(!api::fits(0, u64::MAX, 1));
+    assert!(!api::fits(5, 3, 3));
+    println!("{FULL} {HALF} {EMPTY}");
+}
+"#;
+    let main = f.source("src/main.rs", consumer);
+    let binary = f.root.join("target/debug/client");
+    let publish = |label: &str, src: &str, expected: &[u8]| {
+        f.source("model/src/lib.rs", src);
+        f.compare_library_readers(label, "model", "api", &main, &binary, expected);
+    };
+    publish("inclusive", model, b"true true true\n");
+    publish("exclusive", &model.replace("reserved <= limit.div_ceil", "reserved < limit.div_ceil"), b"false false false\n");
+    let previous = std::fs::read(&binary).unwrap();
+    for (label, bad) in [
+        ("reverse", model.replace("used <= limit", "used >= limit")),
+        ("different", model.replace("limit - used", "limit - reserved")),
+        ("zero", model.replace("div_ceil(2)", "div_ceil(0)")),
+        ("eager", model.replace("used <= limit && reserved <= limit - used", "(used <= limit) & (reserved <= limit - used)")),
+    ] {
+        f.source("model/src/lib.rs", &bad);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{err}");
+            assert!(err.contains("native library completion"), "{err}");
+            assert_eq!(std::fs::read(&binary).unwrap(), previous);
+        }
+    }
+    publish("repaired", model, b"true true true\n");
+}
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_const_ceil_half_preserves_full_width_without_panic_runtime() {
+    let f = Fixture::new("constant-ceiling");
+    f.source("Cargo.toml", "[package]\nname=\"client\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n[dependencies]\napi={path=\"model\",package=\"model\"}\n[profile.dev]\ndebug=0\n");
+    f.source("model/Cargo.toml", "[package]\nname=\"model\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    f.source("model/src/lib.rs", "#![no_std]\npub const fn half(n: u64) -> u64 { n.div_ceil(2) }\n");
+    let main = f.source("src/main.rs", r#"const TOP: u64 = api::half(u64::MAX);
+fn main() {
+    assert_eq!(TOP, api::half(u64::MAX));
+    assert_eq!(api::half(0), 0);
+    assert_eq!(api::half(3), 2);
+    assert_eq!(api::half(4), 2);
+    println!("{TOP}");
+}
+"#);
+    f.compare_library_readers("wide", "model", "api", &main, &f.root.join("target/debug/client"), b"9223372036854775808\n");
+}

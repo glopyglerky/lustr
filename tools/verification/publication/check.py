@@ -273,6 +273,9 @@ def prove(root, output):
         raise ValueError("countdown bound controls missing")
     if proof.count("if when_short { 0 } else { 1 }") != 1 or proof.count("BinOp::Gt | BinOp::Ge => reversed,") != 1:
         raise ValueError("debit proof controls missing")
+    if proof.count("{ n - n / 2 }") != 1:
+        raise ValueError("ceiling half proof control missing")
+    round_down = proof.replace("{ n - n / 2 }", "{ n / 2 }")
     wrong_balance = proof.replace("if when_short { 0 } else { 1 }", "if when_short { 1 } else { 0 }")
     wrong_charge = proof.replace("BinOp::Gt | BinOp::Ge => reversed,", "BinOp::Gt | BinOp::Ge => false,")
     zero_step = proof.replace(limit, "if step > minimum")
@@ -318,7 +321,8 @@ def prove(root, output):
     env.update(RUSTUP_TOOLCHAIN=TOOLCHAIN, VERUS_Z3_PATH=str(root / "z3"))
     with tempfile.TemporaryDirectory(prefix="publication-proof-") as tmp:
         for name, text, expected, phrase in [
-            ("order", proof, 0, "29 verified, 0 errors"),
+            ("order", proof, 0, "31 verified, 0 errors"),
+            ("round_down", round_down, 1, "postcondition not satisfied"),
             ("wrong_balance", wrong_balance, 1, "postcondition not satisfied"),
             ("wrong_charge", wrong_charge, 1, "postcondition not satisfied"),
             ("duplicate_drop", duplicate_drop, 1, "postcondition not satisfied"),
@@ -354,7 +358,7 @@ def prove(root, output):
     record = dict(schema="lustr-publication-proof-v1", source_sha256=digest(source.encode()),
                   proof_sha256=digest(proof.encode()), checker_manifest_sha256=digest(pins.encode()),
                   toolchain=TOOLCHAIN, verified=["first", "advance", "validates", "path_bound", "separates", "no_zero_path",
-                                                  "target", "ordered_zero", "covers", "no_failure_path", "countdown_bound", "insufficient_edge", "descends",
+                                                  "target", "ordered_zero", "covers", "no_failure_path", "countdown_bound", "insufficient_edge", "guarded_partition", "descends",
                                                   "keeps_value", "countdown_descent", "contracted_path_bound",
                                                   "advance_segment", "segment_progress",
                                                   "test_batch::push", "test_batch::finish", "frame::release_child", "frame::take_action"],
@@ -367,7 +371,7 @@ def prove(root, output):
                   repeated_decrement_rejected=True, invented_decrement_rejected=True,
                   wrong_strictness_rejected=True, wrong_edge_rejected=True,
                   wrong_width_rejected=True, wrong_reflection_rejected=True, wrong_direction_rejected=True,
-                  wrong_balance_rejected=True, wrong_charge_rejected=True,
+                  wrong_balance_rejected=True, wrong_charge_rejected=True, round_down_rejected=True,
                   purity_source_sha256=digest(purity.encode()),
                   one_sided_rejected=True, reversed_test_rejected=True, wrong_order_rejected=True,
                   nonzero_source_sha256=digest(nonzero.encode()), open_cut_rejected=True,

@@ -282,6 +282,12 @@ pub(super) fn total_integer_method(builtin: check::Builtin) -> Option<usize> {
     }
 }
 
+/// A nonzero literal divisor and unsigned receiver are both essential.
+/// Match the actual checked builtin's operands, never its source spelling.
+pub(super) fn ceiling_half(args: &[ir::Operand]) -> bool {
+    matches!(args, [_, ir::Operand::Const(ir::Const::Int(2, crate::ty::IntTy::U64))])
+}
+
 pub(super) fn source_function(p: &check::collect::Program, id: def::LocalDefId) -> bool {
     matches!(p.fns[id.0 as usize].loc, check::collect::FnLoc::Item(_) | check::collect::FnLoc::Impl(..))
         && p.gx.fn_class.get(id.0 as usize) == Some(&check::generics::FnClass::Plain)
@@ -309,6 +315,15 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
                 _ => Resolution::Other,
             }
         }
+        check::Res::BuiltinMethod { b: check::Builtin::DivCeil, derefs: 0, autoref: check::Autoref::None } => {
+            match p.ast.exprs.get(checked.expr_base as usize + offset) {
+                Some(ast::Expr::MethodCall { recv, args, .. })
+                    if checked.tys.kind(checked.ty(*recv)) == crate::ty::TyKind::Int(crate::ty::IntTy::U64)
+                        && matches!(args.as_slice(), [arg] if matches!(p.ast.expr(*arg), ast::Expr::Int(2, _)))
+                    => Resolution::CeilingHalf,
+                _ => Resolution::Other,
+            }
+        }
         check::Res::BuiltinMethod { b, derefs: 0, autoref: check::Autoref::None }
             if let Some(arity) = total_integer_method(*b) =>
         {
@@ -333,7 +348,7 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
 pub(super) fn lowered(p: &check::collect::Program, facts: &mut AcceptedBody, body: &ir::Body<'_>) {
     let mut calls = Some(BTreeSet::new());
     for block in &body.blocks {
-        if let ir::Terminator::Call { target, .. } = block.term {
+        if let ir::Terminator::Call { target, ref args, .. } = block.term {
             match target {
                 ir::CallTarget::Fn(id) if (id.0 as usize)<p.fns.len() => { if let Some(c)=&mut calls { c.insert(p.disk_id(id)); } }
                 ir::CallTarget::NativeFn(definition) => {
@@ -343,6 +358,7 @@ pub(super) fn lowered(p: &check::collect::Program, facts: &mut AcceptedBody, bod
                 }
                 // These operations lower to integer expressions in the native
                 // emitter. They add no source-function edge to the archive.
+                ir::CallTarget::Builtin(check::Builtin::DivCeil) if ceiling_half(args) => {}
                 ir::CallTarget::Builtin(builtin) if total_integer_method(builtin).is_some() => {}
                 _ => calls = None,
             }

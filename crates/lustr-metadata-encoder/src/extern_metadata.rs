@@ -999,7 +999,7 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Re
 fn read_const_body(
     krate: &IndexedCrate<'_>, index: usize, params: &[crate::ScalarType], result: crate::ScalarType,
 ) -> Option<crate::ScalarBody> {
-    use crate::{PredicateOp, ScalarBody};
+    use crate::{ScalarOp, ScalarBody};
     fn source(r: &mut Read<'_>) -> Option<()> {
         r.skip_span()?;
         (r.leb()? == 0).then_some(())
@@ -1027,23 +1027,32 @@ fn read_const_body(
                 (r.byte()? == 0).then_some(())?;
             }
             6 => {
-                let op = match r.byte()? {
-                    12 => PredicateOp::BitAnd, 13 => PredicateOp::BitOr,
-                    18 => PredicateOp::Eq, 19 => PredicateOp::Lt, 20 => PredicateOp::Le,
-                    21 => PredicateOp::Ne, 22 => PredicateOp::Ge, 23 => PredicateOp::Gt,
-                    _ => return None,
-                };
+                let tag = r.byte()?;
                 (r.byte()? == 0).then_some(())?;
                 let a = place(&mut r)?.checked_sub(1)?;
-                (r.byte()? == 0).then_some(())?;
-                let b = place(&mut r)?.checked_sub(1)?;
-                ops.push((op, a, b));
+                if tag == 16 {
+                    (r.byte()? == 2).then_some(())?;
+                    r.skip_span()?;
+                    (r.take(5)? == [0, 2, 0, 0, 8] && r.take(8)? == 1u64.to_le_bytes()
+                        && r.scalar_type()? == crate::ScalarType::Integer(crate::IntegerType::U64)).then_some(())?;
+                    ops.push(crate::ScalarStep::HalfU64(a));
+                } else {
+                    let op = match tag {
+                        3 => ScalarOp::Sub, 12 => ScalarOp::BitAnd, 13 => ScalarOp::BitOr,
+                        18 => ScalarOp::Eq, 19 => ScalarOp::Lt, 20 => ScalarOp::Le,
+                        21 => ScalarOp::Ne, 22 => ScalarOp::Ge, 23 => ScalarOp::Gt,
+                        _ => return None,
+                    };
+                    (r.byte()? == 0).then_some(())?;
+                    let b = place(&mut r)?.checked_sub(1)?;
+                    ops.push(crate::ScalarStep::Binary(op, a, b));
+                }
             }
             _ => return None,
         }
         (r.byte()? == 0).then_some(())?;
     }
-    let body = argument.map_or(ScalarBody::Predicate(ops), ScalarBody::Argument);
+    let body = argument.map_or(ScalarBody::Expression(ops), ScalarBody::Argument);
     (body.valid(params, result) && r.take(2)? == [0, 1]).then_some(())?;
     source(&mut r)?;
     (r.take(4)? == [4, 0, 2, 1] && r.leb()? == 2 // Return, Runtime(PostCleanup)
@@ -1054,9 +1063,11 @@ fn read_const_body(
         (r.byte()? == u8::from(i == 0) && r.scalar_type()? == kind && r.byte()? == 0).then_some(())?;
         source(&mut r)?;
     }
-    for _ in 1..count {
-        (r.byte()? == 1 && r.scalar_type()? == crate::ScalarType::Bool && r.byte()? == 0).then_some(())?;
-        source(&mut r)?;
+    if let ScalarBody::Expression(ops) = &body {
+        for step in ops.iter().take(count - 1) {
+            (r.byte()? == 1 && r.scalar_type()? == step.result() && r.byte()? == 0).then_some(())?;
+            source(&mut r)?;
+        }
     }
     (r.leb()? == 0 && r.leb()? == params.len() && r.byte()? == 0 && r.leb()? == params.len()).then_some(())?;
     let (at, count) = krate.array("fn_arg_idents", index)?;

@@ -510,6 +510,7 @@ pub(crate) enum ExpressionResolution {
     FirstField,
     PrimitiveOperands,
     IntegerMethod(usize),
+    CeilingHalf,
     Other,
 }
 
@@ -710,7 +711,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
             let program = if ops.is_empty() {
                 ty::defs::ScalarBody::Argument(slot)
             } else {
-                ty::defs::ScalarBody::Predicate(ops)
+                ty::defs::ScalarBody::Expression(ops)
             };
             Some((program, syntax.expr_span(value), syntax.ty_span(function.ret.unwrap())))
         } else {
@@ -811,7 +812,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
 // here because every admitted leaf is an argument and every operation is total.
 fn scalar_const(
     syntax: &ast::Ast, body: &AcceptedBody, params: &[Parameter], id: ast::ExprId,
-    ops: &mut Vec<(ast::BinOp, usize, usize)>,
+    ops: &mut Vec<ty::defs::ScalarStep>,
 ) -> Result<(usize, ScalarType), Error> {
     use ast::BinOp;
     let unsupported = Error::Unintegrated("constant body requires additional CTFE operations");
@@ -820,6 +821,15 @@ fn scalar_const(
             if path.len() == 1 && !path[0].has_args() =>
         {
             Ok((slot, params.get(slot).ok_or(unsupported)?.ty))
+        }
+        (ast::Expr::MethodCall { recv, .. }, Some(ExpressionResolution::CeilingHalf)) => {
+            let (a, kind) = scalar_const(syntax, body, params, *recv, ops)?;
+            if kind != ScalarType::Integer(ty::IntTy::U64) || ops.len() > 126 { return Err(unsupported); }
+            // n - floor(n/2) is ceil(n/2), including u64::MAX.
+            let half = params.len() + ops.len();
+            ops.push(ty::defs::ScalarStep::HalfU64(a));
+            ops.push(ty::defs::ScalarStep::Binary(BinOp::Sub, a, half));
+            Ok((half + 1, kind))
         }
         (ast::Expr::Binary { op, lhs, rhs }, resolution) => {
             let (a, kind) = scalar_const(syntax, body, params, *lhs, ops)?;
@@ -830,12 +840,14 @@ fn scalar_const(
                 (BinOp::Or, Some(ExpressionResolution::None)) if kind == ScalarType::Bool => BinOp::BitOr,
                 (op @ (BinOp::BitAnd | BinOp::BitOr), Some(ExpressionResolution::PrimitiveOperands))
                     if kind == ScalarType::Bool => op,
+                (BinOp::Sub, Some(ExpressionResolution::PrimitiveOperands))
+                    if kind == ScalarType::Integer(ty::IntTy::U64) => BinOp::Sub,
                 (op, Some(ExpressionResolution::PrimitiveOperands)) if op.is_cmp() => op,
                 _ => return Err(unsupported),
             };
             let slot = params.len() + ops.len();
-            ops.push((op, a, b));
-            Ok((slot, ScalarType::Bool))
+            ops.push(ty::defs::ScalarStep::Binary(op, a, b));
+            Ok((slot, if op == BinOp::Sub { kind } else { ScalarType::Bool }))
         }
         _ => Err(unsupported),
     }
@@ -1065,7 +1077,8 @@ fn expression(
             expression(p, body, *rhs, depth + 1, Position::Operand, reads)?;
         }
         ast::Expr::MethodCall { recv, generic_args, args, .. }
-            if actual == Resolution::IntegerMethod(args.len()) && generic_args.is_empty() =>
+            if generic_args.is_empty() && (actual == Resolution::IntegerMethod(args.len())
+                || actual == Resolution::CeilingHalf && p.totality.get().is_some()) =>
         {
             expression(p, body, *recv, depth + 1, Position::Value, reads)?;
             for argument in args {

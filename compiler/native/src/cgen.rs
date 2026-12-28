@@ -7249,6 +7249,13 @@ impl FnGen<'_, '_> {
                     _ => unreachable!(),
                 }
             }
+            B::DivCeil if matches!(ops, [_, Operand::Const(Const::Int(2, IntTy::U64))])
+                && tys[0] == CTy::Int(IntTy::U64) =>
+            {
+                let value = self.tmp();
+                let _ = writeln!(self.out, "    uint64_t {value} = {};", vals[0]);
+                format!("({value} - ({value} >> 1))")
+            }
             B::WrappingAdd | B::WrappingSub | B::WrappingMul => {
                 let it = int_of(&tys[0]);
                 if is128(it) {

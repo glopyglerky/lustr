@@ -82,11 +82,17 @@ pub enum SigData {
 }
 
 /// Index parameters first, followed by the results of each total primitive
-/// operation. Predicates are in definition order and return the last result.
+/// operation. Expressions are in definition order and return the last result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScalarBody {
     Argument(usize),
-    Predicate(Vec<(crate::ast::BinOp, usize, usize)>),
+    Expression(Vec<ScalarStep>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScalarStep {
+    Binary(crate::ast::BinOp, usize, usize),
+    HalfU64(usize),
 }
 
 /// Linkage supplied by an independently checked native definition provider.

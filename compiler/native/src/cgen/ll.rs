@@ -2867,6 +2867,18 @@ impl FnGen<'_, '_> {
             let _ = writeln!(ll.body, "  store {ty} %bw{k}, ptr {addr}, align {align}");
             return true;
         }
+        if b == B::DivCeil && dp.ty == CTy::Int(IntTy::U64)
+            && matches!(args, [_, Operand::Const(Const::Int(2, IntTy::U64))])
+            && self.ll_scalar_ok(ll, &args[0]).is_some_and(|(ty, _)| ty == dp.ty)
+        {
+            // Unsigned n - (n >> 1) cannot overflow, even for u64::MAX.
+            let n = self.ll_scalar(ll, &args[0]);
+            let (addr, align) = self.ll_addr(ll, &dp);
+            ll.conts += 1;
+            let k = ll.conts;
+            let _ = writeln!(ll.body, "  %floorhalf{k} = lshr i64 {n}, 1\n  %ceilhalf{k} = sub i64 {n}, %floorhalf{k}\n  store i64 %ceilhalf{k}, ptr {addr}, align {align}");
+            return true;
+        }
         let wrapping_opcode = match b {
             B::WrappingAdd => Some("add"),
             B::WrappingSub => Some("sub"),

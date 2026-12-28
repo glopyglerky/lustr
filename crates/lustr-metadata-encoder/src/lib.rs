@@ -264,14 +264,29 @@ pub struct DocComment {
 /// No value depends on enum declaration order in this crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum PredicateOp {
-    BitAnd = 12, BitOr = 13, Eq = 18, Lt = 19, Le = 20, Ne = 21, Ge = 22, Gt = 23,
+pub enum ScalarOp {
+    Sub = 3, BitAnd = 12, BitOr = 13, Eq = 18, Lt = 19, Le = 20, Ne = 21, Ge = 22, Gt = 23,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScalarBody {
     Argument(usize),
-    Predicate(Vec<(PredicateOp, usize, usize)>),
+    Expression(Vec<ScalarStep>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScalarStep {
+    Binary(ScalarOp, usize, usize),
+    HalfU64(usize),
+}
+
+impl ScalarStep {
+    fn result(self) -> ScalarType {
+        match self {
+            Self::HalfU64(_) | Self::Binary(ScalarOp::Sub, ..) => ScalarType::Integer(IntegerType::U64),
+            _ => ScalarType::Bool,
+        }
+    }
 }
 
 impl ScalarBody {
@@ -279,17 +294,25 @@ impl ScalarBody {
         if params.len() > 64 { return false; }
         match self {
             Self::Argument(slot) => params.get(*slot) == Some(&result),
-            Self::Predicate(ops) => {
-                if ops.is_empty() || ops.len() > 128 || result != ScalarType::Bool { return false; }
+            Self::Expression(ops) => {
+                if ops.is_empty() || ops.len() > 128 { return false; }
                 let mut types = params.to_vec();
-                for &(op, a, b) in ops {
-                    let Some(&ty) = types.get(a) else { return false; };
-                    if types.get(b) != Some(&ty)
-                        || matches!(op, PredicateOp::BitAnd | PredicateOp::BitOr) && ty != ScalarType::Bool
-                    { return false; }
-                    types.push(ScalarType::Bool);
+                for &step in ops {
+                    match step {
+                        ScalarStep::HalfU64(a) => {
+                            if types.get(a) != Some(&step.result()) { return false; }
+                        }
+                        ScalarStep::Binary(op, a, b) => {
+                            let Some(&ty) = types.get(a) else { return false; };
+                            if types.get(b) != Some(&ty)
+                                || matches!(op, ScalarOp::BitAnd | ScalarOp::BitOr | ScalarOp::Sub)
+                                    && ty != step.result()
+                            { return false; }
+                        }
+                    }
+                    types.push(step.result());
                 }
-                true
+                types.last() == Some(&result)
             }
         }
     }
@@ -719,5 +742,35 @@ mod field_graph_tests {
         assert!(!valid_fields(&[(0, vec![&Tuple(vec![a])])]));
         let leaf = Scalar(ScalarType::Bool);
         assert!(!valid_fields(&[(0, vec![&leaf; MAX_FIELD_NODES]), (0, vec![&leaf])]));
+    }
+}
+
+#[cfg(test)]
+mod scalar_ctfe_tests {
+    use super::{IntegerType, ScalarBody::*, ScalarOp::*, ScalarStep::*, ScalarType::*};
+
+    #[test]
+    fn checked_register_types_and_statement_order_are_required() {
+        let word = Integer(IntegerType::U64);
+        let params = [word, word, Bool];
+        let valid = Expression(vec![HalfU64(0), Binary(Sub, 0, 3), Binary(Le, 1, 4), Binary(BitAnd, 5, 2)]);
+        assert!(valid.valid(&params, Bool));
+        assert!(!valid.valid(&params, word));
+        assert!(!Argument(2).valid(&params, word));
+        for bad in [
+            HalfU64(2), Binary(BitAnd, 0, 1), Binary(Sub, 2, 2),
+            Binary(Le, 0, 2), Binary(Eq, 3, 3), Binary(Ne, usize::MAX, 0),
+        ] {
+            assert!(!Expression(vec![bad]).valid(&params, bad.result()));
+        }
+    }
+
+    #[test]
+    fn scalar_body_bounds_apply_before_serialization() {
+        let step = Binary(Eq, 0, 0);
+        assert!(Expression(vec![step; 128]).valid(&[Bool; 64], Bool));
+        assert!(!Expression(vec![step; 129]).valid(&[Bool; 64], Bool));
+        assert!(!Argument(0).valid(&[Bool; 65], Bool));
+        assert!(!Expression(vec![]).valid(&[Bool], Bool));
     }
 }

@@ -223,16 +223,20 @@ fn mapped_functions(functions:&[Function])->Vec<metadata::Function> {
         inline_never:f.inline_never(),
         const_body:f.const_body.as_ref().map(|(program, value, ret)| {
             use crate::{ast::BinOp as B, ty::defs::ScalarBody};
-            use metadata::PredicateOp as P;
+            use metadata::ScalarOp as P;
             let checked = match program {
                 ScalarBody::Argument(slot) => metadata::ScalarBody::Argument(*slot),
-                ScalarBody::Predicate(ops) => metadata::ScalarBody::Predicate(ops.iter().map(|&(op, a, b)| {
+                ScalarBody::Expression(ops) => metadata::ScalarBody::Expression(ops.iter().map(|&step| {
+                    let (op, a, b) = match step {
+                        crate::ty::defs::ScalarStep::HalfU64(a) => return metadata::ScalarStep::HalfU64(a),
+                        crate::ty::defs::ScalarStep::Binary(op, a, b) => (op, a, b),
+                    };
                     let op = match op {
-                        B::Eq => P::Eq, B::Ne => P::Ne, B::Le => P::Le, B::Lt => P::Lt,
+                        B::Sub => P::Sub, B::Eq => P::Eq, B::Ne => P::Ne, B::Le => P::Le, B::Lt => P::Lt,
                         B::Ge => P::Ge, B::Gt => P::Gt, B::BitAnd => P::BitAnd, B::BitOr => P::BitOr,
                         _ => unreachable!("only completed predicates reach scalar metadata"),
                     };
-                    (op, a, b)
+                    metadata::ScalarStep::Binary(op, a, b)
                 }).collect()),
             };
             (checked, span(*value), span(*ret))

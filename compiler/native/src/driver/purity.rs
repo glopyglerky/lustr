@@ -390,11 +390,18 @@ fn safe_debits(
     }
     let cut = reachable(body, graph, |block, _| {
         let Terminator::If(test, yes, no) = &block.term else { return None };
-        let test = scalar(test)?;
+        let mut test = scalar(test)?;
         for stmt in block.stmts.iter().rev() {
             match &stmt.kind {
                 StmtKind::StorageDead(id) | StmtKind::Drop(id) if *id == test => return None,
                 StmtKind::Assign(place, value) if place.local == test => {
+                    // Short-circuit lowering can copy the comparison into
+                    // the result temporary before branching. Follow only
+                    // scalar copies at this program point in this block.
+                    if let Rvalue::Use(source) = value {
+                        test = scalar(source)?;
+                        continue;
+                    }
                     let Rvalue::Bin(op, a, b) = value else { return None };
                     let pair = (scalar(a)?, scalar(b)?);
                     if pair != (balance, charge) && pair != (charge, balance) { return None; }
@@ -646,6 +653,8 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
                             return Err("callee does not belong to the verified imports");
                         }
                     }
+                    CallTarget::Builtin(crate::check::Builtin::DivCeil)
+                        if super::library::ceiling_half(args) => {}
                     CallTarget::Builtin(b) if super::library::total_integer_method(b).is_some() => {}
                     _ => return Err("unproved function effect"),
                 }

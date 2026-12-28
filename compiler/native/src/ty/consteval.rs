@@ -3758,12 +3758,31 @@ impl Evaluator {
                 let invalid = || outside(span, "this imported constant instruction");
                 let slot = match body {
                     ScalarBody::Argument(slot) => slot,
-                    ScalarBody::Predicate(ops) => {
+                    ScalarBody::Expression(ops) => {
                         if ops.is_empty() { return Err(invalid()); }
-                        for (op, left, right) in ops {
+                        use super::defs::ScalarStep;
+                        for step in ops {
+                            let (op, left, right) = match step {
+                                ScalarStep::HalfU64(slot) => {
+                                    let (ConstValue::Int(n), ty) = values.get(slot).ok_or_else(invalid)? else {
+                                        return Err(invalid());
+                                    };
+                                    if cx.tys_ref().kind(*ty) != TyKind::Int(IntTy::U64) { return Err(invalid()); }
+                                    values.push((ConstValue::Int(((*n as u64) >> 1) as i128), *ty));
+                                    continue;
+                                }
+                                ScalarStep::Binary(op, a, b) => (op, a, b),
+                            };
                             let (a, ty) = values.get(left).ok_or_else(invalid)?;
                             let (b, other) = values.get(right).ok_or_else(invalid)?;
                             if ty != other { return Err(invalid()); }
+                            // MIR Sub wraps. On the source path where the result
+                            // is observed, the provider proved there is no borrow.
+                            if let (BinOp::Sub, ConstValue::Int(x), ConstValue::Int(y)) = (op, a, b) {
+                                if cx.tys_ref().kind(*ty) != TyKind::Int(IntTy::U64) { return Err(invalid()); }
+                                values.push((ConstValue::Int((*x as u64).wrapping_sub(*y as u64) as i128), *ty));
+                                continue;
+                            }
                             let value = match (op, a, b) {
                                 (BinOp::BitAnd, ConstValue::Bool(x), ConstValue::Bool(y)) => x & y,
                                 (BinOp::BitOr, ConstValue::Bool(x), ConstValue::Bool(y)) => x | y,

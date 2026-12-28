@@ -726,7 +726,7 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, program: &crate::
     cx.opaque.emit_usize(1); // basic blocks
     let ops = match program {
         crate::ScalarBody::Argument(_) => &[][..],
-        crate::ScalarBody::Predicate(ops) => ops.as_slice(),
+        crate::ScalarBody::Expression(ops) => ops.as_slice(),
     };
     cx.opaque.emit_usize(ops.len().max(1));
     if let crate::ScalarBody::Argument(slot) = program {
@@ -738,14 +738,27 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, program: &crate::
         cx.opaque.emit_u8(0); // no retag
         cx.opaque.emit_u8(0); // no statement debug records
     }
-    for (i, &(op, a, b)) in ops.iter().enumerate() {
+    for (i, &step) in ops.iter().enumerate() {
         location(cx, value);
         cx.opaque.emit_u8(0);
         place(cx, if i + 1 == ops.len() { 0 } else { f.parameters.len() + 1 + i });
         cx.opaque.emit_u8(6); // Rvalue::BinaryOp
-        cx.opaque.emit_u8(op as u8);
-        copy(cx, a);
-        copy(cx, b);
+        match step {
+            crate::ScalarStep::Binary(op, a, b) => {
+                cx.opaque.emit_u8(op as u8);
+                copy(cx, a);
+                copy(cx, b);
+            }
+            crate::ScalarStep::HalfU64(a) => {
+                cx.opaque.emit_u8(16); // BinOp::Shr
+                copy(cx, a);
+                cx.opaque.emit_u8(2); // Operand::Constant
+                cx.span(value);
+                cx.opaque.emit_raw_bytes(&[0, 2, 0, 0, 8]); // no user type, Val(Scalar(Int)), size
+                cx.opaque.emit_raw_bytes(&1u64.to_le_bytes());
+                cx.opaque.emit_raw_bytes(crate::ScalarType::Integer(crate::IntegerType::U64).metadata_tags());
+            }
+        }
         cx.opaque.emit_u8(0);
     }
     cx.opaque.emit_u8(0); // no trailing records
@@ -772,7 +785,7 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, program: &crate::
     };
     local(cx, true, f.result, ret);
     for p in &f.parameters { local(cx, false, p.ty, p.span); }
-    for _ in 1..ops.len() { local(cx, true, crate::ScalarType::Bool, value); }
+    for op in ops.iter().take(ops.len().saturating_sub(1)) { local(cx, true, op.result(), value); }
     cx.opaque.emit_usize(0); // canonical user annotations
     cx.opaque.emit_usize(f.parameters.len());
     cx.opaque.emit_u8(0); // no spread argument

@@ -5122,7 +5122,13 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     // Check effect obligations in the same generation as native body
     // checking. Record a refusal as well, so retrying the same body cannot
     // turn a missing proof into a cache hit.
-    if req.library_options.verify_pure {
+    // Const providers may require totality for their metadata even when no
+    // proof was requested. Keep the same IR ownership and body hashes as the
+    // explicit contract. An unsuccessful inference grants no extra operations.
+    let infer_const = library && program.imported_crates.is_empty()
+        && fn_count != 0 && program.fns.len() == fn_count
+        && program.fns.iter().all(|f| f.is_const);
+    if req.library_options.verify_pure || infer_const {
         caches.purity.certificate = None;
         for (&i, (body, _)) in work.iter().zip(&results) {
             if i < fn_count {
@@ -5132,7 +5138,10 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
             }
         }
         if diags.is_empty() {
-            if let Err(reason) = caches.purity.close(&program, front, fn_count, work.len()) {
+            let proof = caches.purity.close(&program, front, fn_count, work.len());
+            if !req.library_options.verify_pure {
+                caches.purity.certificate = None;
+            } else if let Err(reason) = proof {
                 drop(results);
                 drop(reemit);
                 program.verified = verified;
