@@ -5500,10 +5500,10 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..64add0d8e58f56119cba7f5ae3e89d00
          // locals 8.. hold &l2, &l5, &l6, &l7 for the four prints.
          let ref_i64 = body.tys.mk_ref(false, i64_ty);
 diff --git a/src/cgen/ll.rs b/src/cgen/ll.rs
-index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5344a7d93 100644
+index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..cb6f512979817d18a1f954f62e986be5b9a1ca77 100644
 --- a/src/cgen/ll.rs
 +++ b/src/cgen/ll.rs
-@@ -19,6 +19,7 @@
+@@ -19,13 +19,17 @@
  // value by pointer to a copy the callee owns; an aggregate result goes through a leading
  // sret pointer. C callers (glue, vtable shims, trampolines, helpers) keep calling
  // `f_<id>` with the C signature: a C wrapper in the unit forwards to `fl_<id>`.
@@ -5511,7 +5511,20 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
  use super::unwind::{is_ident, skip_lit};
  use super::*;
  
-@@ -84,6 +85,27 @@ pub(super) fn pass_of(p: &Program, t: &CTy) -> Pass {
+-/// True when this thread emits LLVM IR for release C fn bodies: release C names, the
+-/// `LUST_RELEASE_BACKEND=llvm` switch, and a program whose panics abort or unwind with
+-/// tables (the flag scheme stays C).
++/// Cargo can require direct Rust calls independently of the optional
++/// release backend. The driver selects release names and table unwinding
++/// (or abort) for this case before any body is generated.
+ pub(crate) fn on(p: &Program) -> bool {
++    if p.import_llvm {
++        return names::release() && (!p.unwind || p.unwind_tables);
++    }
+     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     let env = *ENV.get_or_init(|| std::env::var("LUST_RELEASE_BACKEND").is_ok_and(|v| v == "llvm"));
+     env && names::release() && (!p.unwind || p.unwind_tables)
+@@ -84,6 +88,27 @@ pub(super) fn pass_of(p: &Program, t: &CTy) -> Pass {
      }
  }
  
@@ -5539,7 +5552,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
  /// True unless `LUST_LL_PAIR=0` (16-byte aggregates by pointer, to measure `Pass::Pair`).
  fn pair_on() -> bool {
      static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-@@ -246,6 +268,7 @@ pub struct LlFn {
+@@ -246,6 +271,7 @@ pub struct LlFn {
  /// The per-fn state of LLVM emission.
  struct Ll {
      tag: String,
@@ -5547,7 +5560,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
      /// Helper definitions (C), in order.
      helpers: String,
      n_helpers: usize,
-@@ -253,6 +276,7 @@ struct Ll {
+@@ -253,6 +279,7 @@ struct Ll {
      statics: Vec<bool>,
      /// The cleanup blocks each landing pad enters.
      pads: BTreeSet<u32>,
@@ -5555,7 +5568,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
      decls: BTreeSet<String>,
      body: String,
      /// The number of continuation blocks made so far.
-@@ -459,11 +483,16 @@ impl FnGen<'_, '_> {
+@@ -459,11 +486,16 @@ impl FnGen<'_, '_> {
      /// Generates fn `fl_<id>` and its C side (helpers, the C ABI wrapper `f_<id>`, the
      /// trampoline) into `self.out`. Returns the LLVM definition and declarations, or an
      /// internal error.
@@ -5573,7 +5586,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          let n = self.body.blocks.len();
          let mut reachable = vec![false; n];
          let mut stack = vec![0usize];
-@@ -471,8 +500,14 @@ impl FnGen<'_, '_> {
+@@ -471,8 +503,14 @@ impl FnGen<'_, '_> {
              if std::mem::replace(&mut reachable[b], true) {
                  continue;
              }
@@ -5590,7 +5603,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          }
          let order: Vec<usize> = (0..n).filter(|&b| reachable[b]).collect();
          let cost = order
-@@ -486,10 +521,12 @@ impl FnGen<'_, '_> {
+@@ -486,10 +524,12 @@ impl FnGen<'_, '_> {
              .collect();
          let mut ll = Ll {
              tag: tag.clone(),
@@ -5603,7 +5616,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
              decls: BTreeSet::new(),
              body: String::new(),
              conts: 0,
-@@ -508,27 +545,46 @@ impl FnGen<'_, '_> {
+@@ -508,27 +548,46 @@ impl FnGen<'_, '_> {
              let block = self.body.block(Bb(bi as u32));
              let cleanup = self.cleanup.get(bi).copied().unwrap_or(false);
              let _ = writeln!(ll.body, "bb{bi}:");
@@ -5660,7 +5673,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          }
          if let Some(e) = ll.error.take() {
              return Err(e);
-@@ -544,7 +600,10 @@ impl FnGen<'_, '_> {
+@@ -544,7 +603,10 @@ impl FnGen<'_, '_> {
          // that holds strs adds literals and an entry write to the entry helper.
          let kdecls: Vec<Option<String>> = (0..self.local_cty.len()).map(|i| if ll.statics[i] { self.kstatic_decl(i) } else { None }).collect();
          let kstr_init = self.ll_kstr_init(&mut ll);
@@ -5672,7 +5685,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          // The C sides: the helpers with the macros and statics they read; then the C ABI
          // wrapper and the trampoline, which stay in the unit's plain C. A fn with no helpers
          // (and no literal or constant prologue) has no helper side: nothing in C reads its
-@@ -562,8 +621,10 @@ impl FnGen<'_, '_> {
+@@ -562,8 +624,10 @@ impl FnGen<'_, '_> {
              self.kstrs.clear();
              String::new()
          };
@@ -5685,7 +5698,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          ll.decls.insert("declare i32 @__gcc_personality_v0(...)".into());
          // The inline cost on a comment line above the fn, for reading the IR.
          let def = format!("; cost {cost}\n{def}");
-@@ -604,11 +665,30 @@ impl FnGen<'_, '_> {
+@@ -604,11 +668,30 @@ impl FnGen<'_, '_> {
                  if native_on() && {
                      let dest_clear = !ll.flags_at_term[bi][dest.local as usize];
                      let span = self.body.blocks[bi].term_span;
@@ -5717,7 +5730,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
              Terminator::Call { target: CallTarget::Builtin(b), args, dest, next, .. } if native_on() && self.ll_native_builtin(ll, *b, args, dest) => {
                  let _ = writeln!(ll.body, "  br label %bb{}", next.0);
              }
-@@ -620,10 +700,14 @@ impl FnGen<'_, '_> {
+@@ -620,10 +703,14 @@ impl FnGen<'_, '_> {
                  self.unw = None;
                  let text = std::mem::replace(&mut self.out, saved);
                  let h = self.ll_helper(ll, &text, None);
@@ -5733,7 +5746,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
              Terminator::Return => match pass_of(self.p, &self.local_cty[0]) {
                  Pass::Scalar(t, _) => {
                      ll.conts += 1;
-@@ -644,7 +728,8 @@ impl FnGen<'_, '_> {
+@@ -644,7 +731,8 @@ impl FnGen<'_, '_> {
                  }
                  _ => ll.body.push_str("  ret void\n"),
              },
@@ -5743,7 +5756,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
                  ll.conts += 1;
                  let _ = writeln!(ll.body, "  %v{0} = load {{ ptr, i32 }}, ptr %exn\n  resume {{ ptr, i32 }} %v{0}", ll.conts);
              }
-@@ -686,14 +771,14 @@ impl FnGen<'_, '_> {
+@@ -686,14 +774,14 @@ impl FnGen<'_, '_> {
      }
  
      /// The LLVM definition of `fl_<id>`.
@@ -5760,7 +5773,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          let (ret_size, ret_align) = c_size_align(p, &self.local_cty[0]);
          let ret_ll = match ret_pass {
              Pass::Scalar("ptr", _) => {
-@@ -720,7 +805,7 @@ impl FnGen<'_, '_> {
+@@ -720,7 +808,7 @@ impl FnGen<'_, '_> {
          for i in 1..=self.body.arg_count.min(self.local_cty.len() - 1) {
              let t = &self.local_cty[i];
              let (size, align) = c_size_align(p, t);
@@ -5769,7 +5782,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
                  Pass::Skip => {}
                  Pass::Scalar(ty, ext) => {
                      let mut ext = if ext.is_empty() { String::new() } else { format!("{ext} ") };
-@@ -730,8 +815,20 @@ impl FnGen<'_, '_> {
+@@ -730,8 +818,20 @@ impl FnGen<'_, '_> {
                              ext = format!("{facts} ");
                          }
                      }
@@ -5792,7 +5805,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
                      is_param[i] = true;
                  }
                  // No `noundef`: an aggregate's bits may hold padding or an inactive variant's
-@@ -811,9 +908,10 @@ impl FnGen<'_, '_> {
+@@ -811,9 +911,10 @@ impl FnGen<'_, '_> {
                  }
              }
          }
@@ -5806,7 +5819,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
              allocas.push_str("  %exn = alloca { ptr, i32 }\n");
          }
          allocas.push_str(&ll.allocas);
-@@ -831,20 +929,29 @@ impl FnGen<'_, '_> {
+@@ -831,20 +932,29 @@ impl FnGen<'_, '_> {
          } else {
              attrs.push_str(&source_fn_attrs(p, fid));
          }
@@ -5841,7 +5854,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          d.push_str(&allocas);
          d.push_str(&entry);
          d.push_str(&flags);
-@@ -987,7 +1094,10 @@ impl FnGen<'_, '_> {
+@@ -987,7 +1097,10 @@ impl FnGen<'_, '_> {
          let body = match (rp, large) {
              (Pass::Scalar(..), _) => format!("return {call};"),
              (Pass::Bits(n), _) => format!("{} rb = {call}; {rt} r; memcpy(&r, &rb, {n}); return r;", bits_types(n).1),
@@ -5853,7 +5866,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
              (Pass::Mem, true) => format!("{call};"),
              (Pass::Skip, true) => format!("(void)out; {call};"),
              _ => format!("{rt} r; {call}; return r;"),
-@@ -1391,11 +1501,24 @@ impl FnGen<'_, '_> {
+@@ -1391,11 +1504,24 @@ impl FnGen<'_, '_> {
                  let inst = match (op, float) {
                      (Add, false) if !self.p.overflow_checks && at != CTy::Bool => "add",
                      (Sub, false) if !self.p.overflow_checks && at != CTy::Bool => "sub",
@@ -5878,7 +5891,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
                      (BitAnd, false) => "and",
                      (BitOr, false) => "or",
                      (BitXor, false) => "xor",
-@@ -1722,7 +1845,8 @@ impl FnGen<'_, '_> {
+@@ -1722,7 +1848,8 @@ impl FnGen<'_, '_> {
          self.note_callee(f);
          let id = names::fn_tag(self.slots.of(f));
          self.ll_note_proto(f, &id);
@@ -5888,7 +5901,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          ll.conts += 1;
          let k = ll.conts;
          let mut vals: Vec<String> = Vec::new();
-@@ -1731,7 +1855,7 @@ impl FnGen<'_, '_> {
+@@ -1731,7 +1858,7 @@ impl FnGen<'_, '_> {
          let mut temps: Vec<(String, u64)> = Vec::new();
          ll.decls.insert("declare void @llvm.lifetime.start.p0(i64, ptr)".into());
          ll.decls.insert("declare void @llvm.lifetime.end.p0(i64, ptr)".into());
@@ -5897,7 +5910,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          // A moved whole local passed by pointer goes as itself: the caller never reads it
          // again (its flag is clear), so the callee may own that memory, as rustc does.
          let direct: Vec<bool> = args
-@@ -1765,10 +1889,10 @@ impl FnGen<'_, '_> {
+@@ -1765,10 +1892,10 @@ impl FnGen<'_, '_> {
              }
          }
          for (j, (a, pt)) in args.iter().zip(&pts).enumerate() {
@@ -5910,7 +5923,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
                      let ext = if ext.is_empty() { String::new() } else { format!("{ext} ") };
                      vals.push(format!("{t} {ext}{v}"));
                  }
-@@ -1830,7 +1954,7 @@ impl FnGen<'_, '_> {
+@@ -1830,7 +1957,7 @@ impl FnGen<'_, '_> {
              _ => "void".into(),
          };
          let assign = if ret_ty == "void" { String::new() } else { format!("%v{k} = ") };
@@ -5919,7 +5932,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          match unwind {
              Some(u) => {
                  ll.pads.insert(u);
-@@ -1874,7 +1998,11 @@ impl FnGen<'_, '_> {
+@@ -1874,7 +2001,11 @@ impl FnGen<'_, '_> {
          let (da, dalign) = self.ll_addr(ll, &dp);
          match rp {
              Pass::Scalar(t, _) => {
@@ -5932,7 +5945,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
              }
              Pass::Bits(n) => {
                  let _ = writeln!(ll.body, "  store {} %v{k}, ptr {da}, align {}", bits_types(n).0, dalign.min(n));
-@@ -1909,6 +2037,70 @@ impl FnGen<'_, '_> {
+@@ -1909,6 +2040,70 @@ impl FnGen<'_, '_> {
          true
      }
  
@@ -6003,7 +6016,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
      /// For each block, the locals whose drop flag may be set at its terminator: a write to a
      /// local (an assign to it or a part, a call result) may set its flag; a move of the whole
      /// local or its drop clears it. A move this does not model counts as still set, so a
-@@ -2620,9 +2812,8 @@ impl FnGen<'_, '_> {
+@@ -2620,9 +2815,8 @@ impl FnGen<'_, '_> {
          true
      }
  
@@ -6015,7 +6028,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
      fn ll_native_builtin(&mut self, ll: &mut Ll, b: Builtin, args: &[Operand], dest: &Place) -> bool {
          use Builtin as B;
          let p = self.p;
-@@ -2630,10 +2821,89 @@ impl FnGen<'_, '_> {
+@@ -2630,10 +2824,89 @@ impl FnGen<'_, '_> {
              return false;
          }
          let Some(dp) = self.ll_plan(ll, dest) else { return false };
@@ -6106,7 +6119,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          let usize_dest = dp.ty == CTy::Int(IntTy::Usize);
          let bool_dest = dp.ty == CTy::Bool;
          // The value: `Word(i64 value)` or `Str(ptr, len)`.
-@@ -2939,7 +3209,7 @@ fn source_fn_attrs(p: &Program, f: LocalDefId) -> String {
+@@ -2939,7 +3212,7 @@ fn source_fn_attrs(p: &Program, f: LocalDefId) -> String {
                  if let crate::ast::AttrInput::List(_, trees) = &a.input {
                      for t in trees {
                          if let TokenTree::Token(t) = t
@@ -6115,7 +6128,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
                          {
                              match p.name(n) {
                                  "always" => how = " alwaysinline",
-@@ -3066,11 +3336,16 @@ fn ll_proto(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3066,11 +3339,16 @@ fn ll_proto(p: &Program, f: LocalDefId, id: &str) -> String {
  
  /// The LLVM declaration of written fn `f`'s internal ABI entry `fl_<id>`: the types and
  /// extension attributes of its definition (`FnGen::ll_define`).
@@ -6134,7 +6147,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
          Pass::Scalar(t, ext) => {
              if ext.is_empty() {
                  t.to_string()
-@@ -3087,7 +3362,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3087,7 +3365,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
          Pass::Skip => "void".into(),
      };
      for &t in &info.params {
@@ -6143,7 +6156,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
              Pass::Skip => {}
              Pass::Scalar(t, ext) => params.push(if ext.is_empty() { t.to_string() } else { format!("{t} {ext}") }),
              Pass::Bits(n) => params.push(bits_types(n).0.into()),
-@@ -3098,7 +3373,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3098,7 +3376,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
      if crate::check::caller::is_track_caller(p, f) {
          params.push("ptr, i64".into());
      }
@@ -6152,7 +6165,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
  }
  
  /// The line that ends an LLVM unit's plain C prelude (only its wrappers' types): what
-@@ -3253,6 +3528,16 @@ impl CRefs {
+@@ -3253,6 +3531,16 @@ impl CRefs {
          self.tramps.extend(&other.tramps);
      }
  
@@ -6169,7 +6182,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
      /// The C of LLVM fn `id`'s `code` this build needs: its wrapper when some text calls it
      /// or its trampoline is needed (the trampoline calls the wrapper), the trampoline when
      /// some text names it, the `fl_` prototype with the wrapper. Empty when neither.
-@@ -3351,6 +3636,11 @@ impl Adapters {
+@@ -3351,6 +3639,11 @@ impl Adapters {
  /// The `.ll` text of one release fn unit: the declarations its fns name (each once) and
  /// their definitions, then an `available_externally` copy of each fn in `inl`
  /// (`ll_inline_set`). Empty when no fn of the unit has LLVM IR.
@@ -6181,7 +6194,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
  pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> String {
      if slots.iter().all(|&s| fns[s].ll.is_empty()) {
          return String::new();
-@@ -3371,24 +3661,37 @@ pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> S
+@@ -3371,24 +3664,37 @@ pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> S
          .iter()
          .chain(inl)
          .filter_map(|&s| {
@@ -6227,7 +6240,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..6ea84ba2701c2313ac6515900bbc33c5
      }
      // `LUST_LL_COPY=internal` (measurement): copies are the unit's own internal fns instead,
      // as release C's static copies are, so a training build counts each unit's copy in its
-@@ -3467,6 +3770,36 @@ mod tests {
+@@ -3467,6 +3773,36 @@ mod tests {
          assert_eq!(out, want);
      }
  
@@ -7924,7 +7937,7 @@ index b345e1ed639e2ee95c51087067b2cda839893c6b..9b4d63be6c9ce7cbf773ee639528996d
          }
          let mut t = self.resolve(ct);
 diff --git a/src/check/collect.rs b/src/check/collect.rs
-index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c87c5f480 100644
+index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..bbe793985d7cb57747ff0db8c223b3a299f65381 100644
 --- a/src/check/collect.rs
 +++ b/src/check/collect.rs
 @@ -398,6 +398,14 @@ pub struct Program {
@@ -7951,7 +7964,17 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
      /// Debug assertions (`-C debug-assertions`, or the Cargo profile's `debug-assertions`):
      /// on, release C keeps the abort of an exhaustive match's otherwise edge
      /// (`cgen::assume_unreachable`). Set by the driver after collection from the session's profile.
-@@ -553,6 +563,35 @@ impl Program {
+@@ -449,6 +459,9 @@ pub struct Program {
+     /// -fexceptions (clang, gcc, zig cc) and its C++ driver for the throw and the catch
+     /// (runtime/unwind.cc), never tcc. Set by the driver.
+     pub unwind_tables: bool,
++    /// Set afresh from the current executable dependency graph. Narrow
++    /// integers cannot cross the C adapter with Rust ABI semantics.
++    pub import_llvm: bool,
+     /// Region signatures for the borrow checker (W-BORROW, ARCH 5): the
+     /// signatures with their lifetimes kept, beside the erased ones above.
+     pub regions: crate::borrowck::RegionTables,
+@@ -553,6 +566,35 @@ impl Program {
      pub fn local_def(&self, hash: DefPathHash) -> Option<LocalDefId> {
          self.def_by_hash.get(&hash).copied()
      }
@@ -7987,7 +8010,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
      /// A user Adt's stable identity, as carried by `TyKind::Adt(DefId, ArgsId)`.
      #[allow(dead_code)] // First production readers are generic collect and mono; the store form is used now.
      pub fn def_of_adt(&self, id: AdtId) -> DefId {
-@@ -627,6 +666,14 @@ impl Program {
+@@ -627,6 +669,14 @@ impl Program {
      pub fn is_std_adt(&self, a: AdtId) -> bool {
          self.adts.get(a.0 as usize).is_some_and(|adt| self.std_source_span(adt.span))
      }
@@ -8002,7 +8025,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
      /// True for BTree `range`/`range_mut` iterators: std gives them the
      /// default `size_hint` of `(0, None)`, while their inner slice
      /// iterator is exact. Paths that would hint them as the inner
-@@ -2113,7 +2160,7 @@ pub(crate) fn disc_want_ty(interner: &Interner, attrs: &[ast::Attr]) -> IntTy {
+@@ -2113,7 +2163,7 @@ pub(crate) fn disc_want_ty(interner: &Interner, attrs: &[ast::Attr]) -> IntTy {
          let ast::AttrInput::List(_, trees) = &attr.input else { continue };
          for t in trees {
              let TokenTree::Token(t) = t else { continue };
@@ -8011,7 +8034,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
              let it = match interner.get(name) {
                  "u8" => IntTy::U8,
                  "u16" => IntTy::U16,
-@@ -3190,7 +3237,7 @@ fn parse_repr(interner: &Interner, attrs: &[ast::Attr]) -> Result<crate::ty::lay
+@@ -3190,7 +3240,7 @@ fn parse_repr(interner: &Interner, attrs: &[ast::Attr]) -> Result<crate::ty::lay
              match &trees[i] {
                  TokenTree::Token(t) if t.tok == Tok::Comma => i += 1,
                  TokenTree::Token(t) => {
@@ -8020,7 +8043,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
                          return Err(bad(".."));
                      };
                      let text = interner.get(name);
-@@ -3450,11 +3497,59 @@ pub fn collect_reuse(
+@@ -3450,11 +3500,59 @@ pub fn collect_reuse(
      reuse: &mut crate::driver::gen_reuse::GenReuse,
      std_routes: &[&'static crate::ty::lang::StdFnDef],
  ) -> Result<Program, Vec<Diag>> {
@@ -8081,7 +8104,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
          defs: Defs::new(),
          adts: Vec::new(),
          fns: Vec::new(),
-@@ -3484,6 +3579,9 @@ pub fn collect_reuse(
+@@ -3484,6 +3582,9 @@ pub fn collect_reuse(
          main: None,
          krate: crate_ids.local,
          stable_crate: crate_ids.stable,
@@ -8091,15 +8114,18 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
          fn_defs: Vec::new(),
          def_by_hash: Default::default(),
          std_fns: Vec::new(),
-@@ -3493,6 +3591,7 @@ pub fn collect_reuse(
+@@ -3493,8 +3594,10 @@ pub fn collect_reuse(
          record_reads: true,
          unwind: false,
          overflow_checks: true,
 +        totality: std::sync::OnceLock::new(),
          debug_assertions: true,
          unwind_tables: false,
++        import_llvm: false,
          regions: Default::default(),
-@@ -3571,6 +3670,7 @@ pub fn collect_reuse(
+         fp_memo: Default::default(),
+         const_goals: Vec::new(),
+@@ -3571,6 +3674,7 @@ pub fn collect_reuse(
      }
      let mut errs = Vec::new();
      let dup = |span: Span, n: &str| Diag::new("L0106", span, format!("`{n}` is defined more than once"), "Rename one of the definitions.");
@@ -8107,7 +8133,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
      // Without resolver tables the file has no `use` at all (any `use`
      // routes to the resolver), so a non-prelude std type lust knows by
      // name cannot be in scope (W-STD-A; the resolver checks its paths).
-@@ -5057,7 +5157,18 @@ pub fn collect_reuse(
+@@ -5057,7 +5161,18 @@ pub fn collect_reuse(
      // The trait of each trait impl, by item index, for the trait-system
      // key (`gen_reuse::trait_key`).
      let mut impl_traits: HashMap<usize, (DefId, bool, DefId)> = HashMap::default();
@@ -8127,7 +8153,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
          match &item.kind {
              ItemKind::Fn(def) => {
                  let hash = crate::def::free_fn_hash(p.stable_crate, &[], interner.get(def.name));
-@@ -5086,7 +5197,7 @@ pub fn collect_reuse(
+@@ -5086,7 +5201,7 @@ pub fn collect_reuse(
                      errs.push(not_yet("L0614", imp.span, "negative impls"));
                      continue;
                  }
@@ -8136,7 +8162,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
                  let parent = ids.path.0;
                  for (k, def) in imp.fns.iter().enumerate() {
                      if let Some(b) = def.body {
-@@ -5165,7 +5276,12 @@ pub fn collect_reuse(
+@@ -5165,7 +5280,12 @@ pub fn collect_reuse(
                              p.regions.impl_regions.insert(impl_def, head);
                          }
                      }
@@ -8150,7 +8176,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
                      let item = crate::check::outlives::Item {
                          implied: impl_scope.header_regioned.clone(),
                          required,
-@@ -5266,8 +5382,11 @@ pub fn collect_reuse(
+@@ -5266,8 +5386,11 @@ pub fn collect_reuse(
                  // Rustc E0116: no inherent impl on a std type (W-STD-C).
                  if trait_ref.is_none()
                      && let Some(a) = owner
@@ -8164,7 +8190,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
                  {
                      errs.push(Diag::new(
                          "L0616",
-@@ -5493,6 +5612,9 @@ pub fn collect_reuse(
+@@ -5493,6 +5616,9 @@ pub fn collect_reuse(
                  }
              }
              ItemKind::Use(_) => {}
@@ -8174,7 +8200,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
              ItemKind::Const(_) | ItemKind::Static(_) => {}
              ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Type(_) => {}
              _ => {
-@@ -5645,9 +5767,7 @@ pub fn collect_reuse(
+@@ -5645,9 +5771,7 @@ pub fn collect_reuse(
  pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
      let Some(main) = p.main else { return };
      let f = p.fn_info(main);
@@ -8185,7 +8211,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
          errs.push(Diag::new(
              "L0110",
              f.def(&p.ast).name_span,
-@@ -5657,6 +5777,11 @@ pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
+@@ -5657,6 +5781,11 @@ pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
      }
  }
  
@@ -8197,7 +8223,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
  /// The parts of field type `fty` of Adt `id` that rustc's derive bounds
  /// on top of `T: Trait` per type param: every path type whose first
  /// segment names a type param, with more segments (`T::Item`, also inside
-@@ -6661,7 +6786,7 @@ pub(crate) fn top_fn_hashes(ast: &Ast, interner: &Interner, stable: crate::def::
+@@ -6661,7 +6790,7 @@ pub(crate) fn top_fn_hashes(ast: &Ast, interner: &Interner, stable: crate::def::
                  if imp.is_negative {
                      continue;
                  }
@@ -8206,7 +8232,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
                  for (k, def) in imp.fns.iter().enumerate() {
                      if let Some(b) = def.body {
                          out.insert(b, ids.methods[k].0);
-@@ -7124,14 +7249,17 @@ fn register_assoc_consts(
+@@ -7124,14 +7253,17 @@ fn register_assoc_consts(
      let ast_arc = p.ast.clone();
      let ast = &*ast_arc;
      // The impl paths the fn pass gave each impl (`def::impl_ids`).
@@ -8226,7 +8252,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
          let impl_def = DefId { krate: p.krate, hash: parent_hash };
          let owner = match ast.ty(imp.self_ty) {
              _ if imp.in_body => body_impl_owner(p, impl_def),
-@@ -8394,7 +8522,13 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
+@@ -8394,7 +8526,13 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,
@@ -8241,7 +8267,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..dac1887a4d57c54cd07824e836c6253c
              }
          } else if segs.len() == 2 {
              // `Self::f(..)` names the impl type `Self` means here.
-@@ -10514,13 +10648,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
+@@ -10514,13 +10652,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
          // `OnceCell<T>` is std's `UnsafeCell<Option<T>>`: its source
          // fields (the `Option<T>` and a `PhantomData`) with the niche
          // hidden.
@@ -8348,7 +8374,7 @@ index 62bc7dabc5b1f5e49959722d11f669824fd534cb..4e9b7a23124dcb663d4853953226dae2
                  self.expr(*cond, false, depth, false);
                  self.block(*then, consumed, depth + 1);
 diff --git a/src/check/delta_audit.rs b/src/check/delta_audit.rs
-index 23c17d57faca097ed8e8b1fd3c7dddb4cc15218c..adf36727b5d96b085777b3a76dc521709e802842 100644
+index 23c17d57faca097ed8e8b1fd3c7dddb4cc15218c..436f3bad0b3fc52f0bb1eb8a574c038ad02944c2 100644
 --- a/src/check/delta_audit.rs
 +++ b/src/check/delta_audit.rs
 @@ -77,6 +77,9 @@ pub fn digest(p: &Program) -> Vec<(&'static str, u64)> {
@@ -8361,15 +8387,17 @@ index 23c17d57faca097ed8e8b1fd3c7dddb4cc15218c..adf36727b5d96b085777b3a76dc52170
          fn_defs,                     // same (the fn's hash stands)
          def_by_hash,                 // same
          std_fns: _,                  // same (std splice edits refuse)
-@@ -86,6 +89,7 @@ pub fn digest(p: &Program) -> Vec<(&'static str, u64)> {
+@@ -86,7 +89,9 @@ pub fn digest(p: &Program) -> Vec<(&'static str, u64)> {
          record_reads: _, // same
          unwind: _,       // same
          overflow_checks: _, // same
 +        totality: _, // reset before checking each generation
          debug_assertions: _, // same
++        import_llvm: _,     // codegen policy, set after collection
          unwind_tables: _,   // same
          regions,         // replace (`fns`, `opaque_sigs`); rerun (outlives)
-@@ -128,10 +132,14 @@ fn gen_digest(gx: &GenTables, out: &mut Vec<(&'static str, u64)>) {
+         fp_memo: _,      // the driver clears it
+@@ -128,10 +133,14 @@ fn gen_digest(gx: &GenTables, out: &mut Vec<(&'static str, u64)>) {
          lang: _,                  // same
          index: _,                 // same: impl records do not hold fn sigs
          trait_names: _,           // same
@@ -10147,7 +10175,7 @@ index 01217ad379d1e563a95cc34dfccbfd4ce4fbebca..0f4b9c47c3f7d45ede04ee9ca6f46519
          }
          let cx = Cx { regions: &p.regions, index: &p.gx.index };
 diff --git a/src/check/prog_shift.rs b/src/check/prog_shift.rs
-index a4c5744991577f9dac3b0ad981d6090182d98193..b32d480b633ab76db1b76751c66a4fb16b643eda 100644
+index a4c5744991577f9dac3b0ad981d6090182d98193..b0dec154307d2e7f6423a851c5a9a83bba94a3bb 100644
 --- a/src/check/prog_shift.rs
 +++ b/src/check/prog_shift.rs
 @@ -56,6 +56,9 @@ pub fn shift_program(p: &mut Program, f: &mut dyn FnMut(Span) -> Span) -> usize
@@ -10160,15 +10188,17 @@ index a4c5744991577f9dac3b0ad981d6090182d98193..b32d480b633ab76db1b76751c66a4fb1
          fn_defs: _,
          def_by_hash: _,
          std_fns: _,
-@@ -65,6 +68,7 @@ pub fn shift_program(p: &mut Program, f: &mut dyn FnMut(Span) -> Span) -> usize
+@@ -65,7 +68,9 @@ pub fn shift_program(p: &mut Program, f: &mut dyn FnMut(Span) -> Span) -> usize
          record_reads: _,
          unwind: _,
          overflow_checks: _,
 +        totality: _, // reset before checking each generation
          debug_assertions: _,
++        import_llvm: _,
          unwind_tables: _,
          regions: _,
-@@ -103,10 +107,14 @@ fn shift_gen_tables(gx: &mut GenTables, sp: &mut dyn FnMut(&mut Span)) {
+         fp_memo: _,
+@@ -103,10 +108,14 @@ fn shift_gen_tables(gx: &mut GenTables, sp: &mut dyn FnMut(&mut Span)) {
          lang: _,
          index,
          trait_names: _,
@@ -10183,7 +10213,7 @@ index a4c5744991577f9dac3b0ad981d6090182d98193..b32d480b633ab76db1b76751c66a4fb1
          trait_unsafe: _,
          trait_assoc_consts: _,
          wf_headers,
-@@ -181,6 +189,14 @@ fn shift_gen_tables(gx: &mut GenTables, sp: &mut dyn FnMut(&mut Span)) {
+@@ -181,6 +190,14 @@ fn shift_gen_tables(gx: &mut GenTables, sp: &mut dyn FnMut(&mut Span)) {
          anon_wants: _,
      } = gx;
      index.for_each_span(&mut |s| sp(s));
@@ -12933,7 +12963,7 @@ index da28835400f894866adb85f436e2cbdf109797d7..c2a8d6a10a776fba1df984670ff8b994
          assert_eq!((back.stdout.as_str(), back.stderr.as_str(), back.code), (r.stdout.as_str(), r.stderr.as_str(), 1));
          assert!(decode_response(b"short").is_none());
 diff --git a/src/driver/compile.rs b/src/driver/compile.rs
-index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f36c6d4f1 100644
+index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..c0d3af7a97fc19787345a9cb37f882bda6970c47 100644
 --- a/src/driver/compile.rs
 +++ b/src/driver/compile.rs
 @@ -30,7 +30,7 @@ use crate::check::collect::{self, LocalDefId};
@@ -13865,9 +13895,9 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
 +    prepare_with_definitions(req, session, None, Some(definitions), stdin)
 +}
 +
-+fn cargo_codegen(req: &Request) -> Option<crate::cc::CargoCodegen> {
++fn cargo_codegen(req: &Request, import_llvm: bool) -> Option<crate::cc::CargoCodegen> {
 +    let key = req.session.library.as_ref()?;
-+    (req.cmd == Cmd::Build && key.is_executable() && key.optimization != crate::protocol::OptLevel::None)
++    (req.cmd == Cmd::Build && key.is_executable() && (import_llvm || key.optimization != crate::protocol::OptLevel::None))
 +        .then_some(crate::cc::CargoCodegen {
 +            level: key.optimization, strip: req.library_options.debug.strip, thin_lto: key.thin_lto,
 +        })
@@ -13898,7 +13928,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
              stderr: format!(
                  "error: internal: request routed to the wrong session\n  request: {}\n  session: {}\n",
                  req.session.describe(),
-@@ -2563,16 +3189,26 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2563,16 +3189,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              ),
              code: 3,
              ..Default::default()
@@ -13909,7 +13939,15 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
 +        return Preparation::Failed(Response {code:3, stderr:"public library request context is not represented\n".into(), ..Default::default()});
 +    }
 +    let rust_debug = req.cmd == Cmd::Build && req.library_options.debug.native_rust();
-+    let cargo_optimized = cargo_codegen(req).is_some();
++    // Debug Cargo builds already issue direct Rust calls. Select LLVM for
++    // the same ABI at -O0 without debug and in optimized executables too.
++    let import_llvm = !rust_debug && req.cmd == Cmd::Build && imports.is_some_and(|i| i.requires_import_llvm());
++    let cargo_compiler = cargo_codegen(req, import_llvm).is_some();
++    if import_llvm && (!cargo_compiler || req.emit_c.is_some()) {
++        return Preparation::Failed(Response {
++            code: 3, stderr: "error: narrow Cargo imports require direct LLVM emission\n".into(), ..Default::default()
++        });
++    }
 +    let public_executable = req.session.library.as_ref().is_some_and(|key| key.is_executable());
 +    let cargo_test = req.session.krate.test && req.session.library.as_ref().is_some_and(|key| !key.custom_test);
 +    if session.caches.library.is_some() && (req.cc || req.debug || req.emit_c.is_some() || req.harness || req.run_args.is_some()) {
@@ -13929,7 +13967,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      }
      // Lust links for the host target only (tcc). A named non-host triple
      // is a clear error for a link, not a host binary under a foreign
-@@ -2591,23 +3227,29 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2591,23 +3235,29 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // product; no link runs).
      let cc_build = req.cc && (triple.is_empty() || crate::resolve::cfg::CfgEnv::is_release_target(triple));
      if foreign && !foreign_check && !cc_build && req.emit_c.is_none() {
@@ -13965,7 +14003,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      let crate_ids = session.crate_ids();
      // Open the disk cache once per session and seed slot assignment from
      // the stored manifest, so a restarted daemon gives every fn the slot
-@@ -2643,11 +3285,16 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2643,11 +3293,16 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      }
      let session_key = session.key.clone();
      session.front.client = client_view(req);
@@ -13983,7 +14021,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      t.lap("read");
  
      // Resolver routing (W-RESOLVE): a manifest-selected crate, or a root
-@@ -2670,7 +3317,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2670,7 +3325,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      } else {
          crate::resolve::worklist::route_root_std(&src, &front.interner, true)
      };
@@ -13992,7 +14030,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      let route_std_mods = req.session.krate.manifest_path.is_none().then_some(std_mods);
      if front.resolved_crate && !wants_resolver {
          front.ast = Arc::default();
-@@ -2719,16 +3366,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2719,16 +3374,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      if needs.any() {
          match splice_std(&mut src, std_cache, needs) {
              Ok(sp) => (std_ranges, std_routes, std_methods) = (sp.ranges, sp.routes, sp.methods),
@@ -14014,7 +14052,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          }
      } else {
      // Lex and scan in chunks of whole items, in parallel. Only the region an edit touched is
-@@ -2849,6 +3498,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2849,6 +3506,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              if old_len == 0 { LineIndex::new(&src) } else { map.lines(ROOT_FILE).splice(&src, region_start, region_end_old, region_end) };
          map.set_file(ROOT_FILE, &path, lines, &src);
      }
@@ -14024,7 +14062,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      let mut ranges: Vec<(usize, usize)> = kept_front.iter().map(|c| (c.start, c.start + c.text.len())).collect();
      let headers = if region_start == 0 && region_end == src.len() { fresh_headers.as_deref() } else { None };
      let middle =
-@@ -2873,7 +3525,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2873,7 +3533,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // A macro error in a chunk is the answer, not a lexing fallback.
      if let Some(Err(d)) = fresh.iter().find(|l| matches!(l, Err(d) if d.code.starts_with("L08"))) {
          let mut d = d.clone();
@@ -14033,7 +14071,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      }
      let split_inner_attr = ranges.len() > 1
          && (reused.iter().flatten().any(|c| c.inner_attr) || fresh.iter().flatten().any(|&(_, _, _, inner_attr)| inner_attr));
-@@ -2889,7 +3541,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2889,7 +3549,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          // file has an inner attribute (`has_inner_attr`): lex the whole file. Its error is the
          // answer; if it lexes, compile as one chunk. Never panic.
          match lexer::lex(&src, ROOT_FILE, 0, &front.interner).and_then(|l| expand_tokens(front, l, &req.file, &src, test_mode, req.session.profile, &req.session)) {
@@ -14042,7 +14080,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
              Ok((whole, deps)) => {
                  let mut sc = scan::scan(&whole);
                  fold_fn_text(&mut sc, &whole, &src);
-@@ -3072,7 +3724,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3072,7 +3732,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                      front.chunks[fn_at[i].0].items = None;
                  }
                  front.chunks_blanked = true;
@@ -14051,7 +14089,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
              }
              for (&i, (body_ast, body, exprs, pats)) in changed.iter().zip(parsed) {
                  let before = (front.ast.exprs.len() as u32, front.ast.pats.len() as u32, front.ast.blocks.len() as u32);
-@@ -3145,7 +3797,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3145,7 +3805,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          if let Some(Err(d)) = parsed.iter().find(|p| p.is_err()) {
              let d = d.clone();
              front.chunks_blanked = old_len > 0;
@@ -14060,7 +14098,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          }
          let mut new_asts: FxMap<usize, Ast> = todo.iter().copied().zip(parsed.into_iter().map(|p| p.unwrap())).collect();
          // Splice every per-chunk list in chunk order: a re-parsed chunk
-@@ -3221,7 +3873,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3221,7 +3881,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              Ok(c) => c,
              Err(e) => {
                  front.env_hash = None;
@@ -14069,7 +14107,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
              }
          }
      } else {
-@@ -3255,14 +3907,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3255,14 +3915,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                      Ok((w, _deps)) => w,
                      Err(mut d) => {
                          front.env_hash = None;
@@ -14086,7 +14124,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
                  }
              }
          };
-@@ -3273,7 +3925,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3273,7 +3933,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              Ok(c) => c,
              Err(e) => {
                  front.env_hash = None;
@@ -14095,7 +14133,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
              }
          }
      };
-@@ -3567,6 +4219,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3567,6 +4227,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Template check errors from the kept program are collect's errors
      // (`gen_reuse.template_errors` counts them).
      let collect = |front: &mut Front, caches: &mut Caches| {
@@ -14110,7 +14148,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          collect::collect_reuse(
              front.ast.clone(),
              front.interner.clone(),
-@@ -3666,7 +4326,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3666,7 +4334,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              front.last_visits.clear();
              visits.render(&mut front.last_visits);
              log_visits(&front.last_visits);
@@ -14119,7 +14157,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          }
      };
      // Every body of a generic program rechecks when the trait system
-@@ -3726,6 +4386,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3726,6 +4394,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      program.record_reads = caches.persistent;
      program.unwind = !session_key.profile.panic_abort;
      program.overflow_checks = session_key.profile.overflow_checks;
@@ -14129,18 +14167,20 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      program.debug_assertions = session_key.profile.debug_assertions;
      // Unwind tables need a C compiler with -fexceptions and a C++ driver, never tcc: a
      // release driver build uses them, one-shot or from a persistent session such as a
-@@ -3735,7 +4398,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3734,8 +4405,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+     // build ignores the variable: it would link that C without the C++ unit, and
      // catch_unwind would return Ok after a panic (rel-opt).
      let tables_env = std::env::var("LUST_UNWIND_TABLES").ok();
++    program.import_llvm = import_llvm;
      program.unwind_tables = program.unwind
 -        && if req.cc {
-+        && if rust_debug || cargo_test || cargo_optimized {
++        && if rust_debug || cargo_test || cargo_compiler {
 +            true
 +        } else if req.cc {
              tables_env.as_deref() != Some("0")
          } else {
              !caches.persistent && req.emit_c.is_some() && tables_env.as_deref() == Some("1")
-@@ -3757,11 +4422,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3757,11 +4431,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
                  None => {
                      front.env_hash = None;
@@ -14154,7 +14194,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
                  }
              }
          }
-@@ -3772,7 +4437,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3772,7 +4446,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      if program.fns.len() < fn_count {
          // The scanner and the parser disagree (only possible with unusual syntax). Start over.
          front.env_hash = None;
@@ -14163,7 +14203,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      }
      // Mono instance slots (docs/ARCH.md section 4.2; W-TRAITS-CORE
      // through W-DRIVER): collect appends materialized instances
-@@ -3790,7 +4455,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3790,7 +4464,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              let disk = program.disk_id(LocalDefId(i as u32));
              if let Err(c) = def::insert_path(&mut front.slot_paths, disk, &format!("instance#{}", disk.hash.0)) {
                  front.env_hash = None;
@@ -14172,7 +14212,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
              }
              let slot = match front.slot_of.get(&disk) {
                  Some(&slot) => slot,
-@@ -4040,7 +4705,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4040,7 +4714,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  continue;
              }
              let s = slot(i);
@@ -14183,7 +14223,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
                  continue;
              }
              let Some(Some(cached)) = caches.slot_ir.get(s) else {
-@@ -4054,12 +4721,15 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4054,12 +4730,15 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              };
              let moved = cached.slot_at_gen != s as u32
                  || cached.used_at_gen.iter().any(|(disk, at_gen)| front.slot_of.get(disk) != Some(at_gen));
@@ -14202,7 +14242,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
                  super::ir_cache::rebuild(&program, cached, LocalDefId(i as u32))
              } else {
                  None
-@@ -4068,6 +4738,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4068,6 +4747,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  Some(body) if super::ir_cache::ir_fingerprint(&program, &body, &map, scan_of(front, i).1) == cached.ir_fp => {
                      reemit.push((i, body))
                  }
@@ -14213,23 +14253,24 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
                  _ => reemit_failed.push(i),
              }
          }
-@@ -4081,9 +4755,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4081,9 +4764,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // switches, debug info, unwind tables) makes every slot's C again, as a one-shot build
      // does: its slot cache holds C of the other form (a front image saved by a tcc build,
      // then a release driver build). A check makes no C and keeps the key.
 -    let release = super::release_c::on(caches.persistent, req.cc);
 +    let mixed = req.session.krate.target_kind == "lustr-mixed-native";
 +    let library = caches.library.is_some();
-+    let release = rust_debug || cargo_test || cargo_optimized || library || mixed || super::release_c::on(caches.persistent, req.cc);
++    let release = rust_debug || cargo_test || cargo_compiler || library || mixed || super::release_c::on(caches.persistent, req.cc);
      if req.cmd == Cmd::Build {
 -        let key = super::release_c::codegen_key(release, req.debug, program.unwind_tables);
 +        let key = super::release_c::codegen_key(release, req.debug, program.unwind_tables)
++            ^ if import_llvm { 0x6162_695f_6c6c_766d } else { 0 }
 +            ^ if library { 0x6c69_622d_746f_7461 } else { 0 }
 +            ^ if rust_debug { 0x7275_7374_6462_7567 } else { 0 };
          if caches.codegen_key != key {
              caches.codegen_key = key;
              caches.has_out.iter_mut().for_each(|h| *h = false);
-@@ -4091,12 +4769,26 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4091,12 +4779,26 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              caches.glue = GlueSet::default();
              caches.objects = None;
          }
@@ -14257,7 +14298,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      }
      // The instance Adt ids this build generates C under, and whether one
      // names another instance than in the C made since the last full
-@@ -4285,28 +4977,69 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4285,28 +4987,69 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // A one-shot check needs no IR after borrowck: dropping each body on
      // its worker lets the allocator reuse the memory for the next body,
      // instead of touching fresh pages for every function.
@@ -14328,7 +14369,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
              (Some(body), errs)
          });
          let body = body.filter(|_| keep_bodies).map(|mut b| {
-@@ -4315,6 +5048,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4315,6 +5058,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          });
          (body, errs)
      });
@@ -14339,7 +14380,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      let mut diags: Vec<Diag> = Vec::new();
      for (k, &i) in work.iter().enumerate() {
          caches.ok[slot(i)] = results[k].1.is_empty();
-@@ -4350,6 +5087,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4350,6 +5097,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              stored.verified[mode_at] = verified;
              caches.slot_reads[slot(i)] = Some(stored);
          }
@@ -14353,7 +14394,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          diags.extend(results[k].1.iter().cloned());
      }
      // rustc stops before monomorphization once a pre-mono check fails, so an
-@@ -4366,14 +5110,49 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4366,14 +5120,49 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // A lust file is a bin crate, so check needs `main` too, as `rustc --emit=metadata`
      // does. `lust test` sets `harness`: it adds a generated `main` after this check.
      // A Cargo lib target (`--lib`) is a lib crate: rustc needs no `main` there.
@@ -14404,7 +14445,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      let leak_at_exit = caches.leak_at_exit;
      if !diags.is_empty() {
          // The visits line for tests and logs only: an error answer must
-@@ -4396,10 +5175,171 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4396,10 +5185,171 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
              }
          }
@@ -14458,7 +14499,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
 +                code: 3, stderr: format!("cannot record requested native work: {error}\n"), ..Default::default()
 +            });
 +        }
-     }
++    }
 +    let state = CheckedRequest {
 +        program, results, reemit, map, source: src, path, work, fn_count, fn_lines_all, body_hashes_all,
 +        inst_ids, mode, check_fp, verified, reads_reused, reads_invalidated, reemitted, mixed, release,
@@ -14471,7 +14512,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
 +fn stage_imported_objects(dir: &Path, objects: &[Arc<[u8]>]) -> Result<Vec<PathBuf>, String> {
 +    if !objects.is_empty() {
 +        std::fs::create_dir_all(dir).map_err(|error| format!("create imported object scope: {error}"))?;
-+    }
+     }
 +    objects.iter().enumerate().map(|(index, bytes)| {
 +        // The supplied immutable bytes were bound during preparation.
 +        let path = dir.join(format!("imported-{index}.o"));
@@ -14482,7 +14523,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
 +
 +fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> Response {
 +    let rust_debug = req.cmd == Cmd::Build && req.library_options.debug.native_rust();
-+    let cargo_codegen = cargo_codegen(req);
++    let cargo_codegen = cargo_codegen(req, state.program.import_llvm);
 +    let cargo_test = req.session.library.as_ref().filter(|key| req.session.krate.test && !key.custom_test);
 +    let CheckedRequest {
 +        mut program, results, reemit, map, source: src, path, work, fn_count, fn_lines_all, body_hashes_all,
@@ -14577,7 +14618,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          // The answer, before the timing and stats lines, for a no-op
          // check of the same request to reuse.
          if let Some(fp) = check_fp {
-@@ -4446,10 +5386,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4446,10 +5396,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          return resp;
      }
  
@@ -14612,16 +14653,22 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      // Each fn's base line: cgen stores its line numbers relative to it
      // and the main unit adds each slot's base back, so a reused body's
      // C stays right when its source text moves. An instance's base is
-@@ -4471,7 +5435,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4471,8 +5445,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      let line_base_of = |_: &Front, i: usize| -> u32 { line_bases.get(i).copied().unwrap_or(0) };
      // Release C (driver/release_c.rs): content-addressed names, set as cgen's naming
      // context around every step that prints C.
 -    let rnames = release.then(|| super::release_c::names(&program, &front.fn_slot, front.slot_of.len().max(caches.out.len()), &inst_adt_ids(&program)));
 +    let rnames = mixed_names.or_else(|| release.then(|| super::release_c::names(&program, &front.fn_slot, front.slot_of.len().max(caches.out.len()), &inst_adt_ids(&program))));
      let rn = rnames.as_ref();
++    if program.import_llvm && !cgen::names::with(rn, || cgen::ll::on(&program)) {
++        return Response {
++            code: 3, stderr: "error: cannot issue required direct Rust calls for Cargo imports\n".into(), ..Default::default()
++        };
++    }
      // A release C build to the release driver streams its cc step (`cc::Stream`): each unit the
      // assembly makes compiles from the time its text exists. Not with --emit-c nor LLVM units.
-@@ -4495,10 +5459,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+     // The stream starts on a thread of its own while codegen runs (its compiler check and warm
+@@ -4495,10 +5474,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // FnOuts share their extern declarations.
      let layout_tag = cgen::layout_phase();
      cgen::clear_extern_pool();
@@ -14648,7 +14695,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
              })
          })
      })
-@@ -4519,7 +5498,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4519,7 +5513,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Cached IR serves only the slot-moved re-emit, which runs only in a
      // program with no generics: a generic program caches none (on tsgo it
      // was 1.5 GB of a daemon session, made serially per generated body).
@@ -14657,7 +14704,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      // The stable id of each fn whose slot the new C prints (`FnOut::used`),
      // by slot: the pairs below are the next renumber's re-emit trigger.
      let mut wanted = vec![false; if keep_ir { front.slot_of.len() } else { 0 }];
-@@ -4552,10 +5531,22 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4552,10 +5546,22 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          caches.out[s] = out;
          caches.has_out[s] = true;
          dirty_slots.push(s);
@@ -14681,7 +14728,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      // LUST_CHECK_GENREUSE=1 (genreuse_oracle.rs): every concrete body a release C build keeps
      // is checked, lowered and generated again without reuse (nothing stored), and its C must
      // equal the kept C. Release C names are content-addressed; dev C names a vtable by a
-@@ -4602,7 +5593,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4602,7 +5608,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // a daemon keeps units smaller, about four per core, so a warm
      // edit recompiles little code.
      let covered = caches.groups.last().map_or(0, |g| g.end);
@@ -14693,7 +14740,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          let sizes: Vec<usize> = caches.out.iter().map(FnOut::code_len).collect();
          if caches.unit_bytes == 0 {
              let cores = crate::pool::threads().max(1);
-@@ -4681,6 +5675,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4681,6 +5690,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      }
      let glue_changed = shared_changed || regenerated || statics_changed;
      t.lap("codegen (par)");
@@ -14708,7 +14755,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      // Nothing reads the IR after codegen. A one-shot build leaks it at exit
      // (`leak_at_exit`), but on a large program it is the largest block
      // alive at the peak (ts-rust's bins: about 2.4 GB of 9.4 GB, through
-@@ -4718,7 +5720,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4718,7 +5735,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      const SHARD_RECORD: &str = "glue shard ";
      let fn_units: Vec<usize> = (0..groups.len()).map(|g| g + FIRST_FN_UNIT).collect();
      let dirty_fn_units: Vec<usize> = (0..groups.len()).filter(|&g| dirty_groups[g]).map(|g| g + FIRST_FN_UNIT).collect();
@@ -14722,7 +14769,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      // Instance slots take their template's line: cgen stores an
      // instance's panic lines relative to it (see `line_base_of`).
      let mut slot_lines = vec![0u32; n_slots];
-@@ -4751,7 +5758,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4751,7 +5773,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // rebuilds and the base
      // relinks over the existing unit objects. Unrelated units keep
      // their objects, in the session and in the disk unit cache.
@@ -14738,7 +14785,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      let cap_grown = n_slots > caches.table_cap;
      if fresh_base || cap_grown {
          caches.table_cap = n_slots * 2 + 64;
-@@ -4760,7 +5774,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4760,7 +5789,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          caches.base_units = groups.len();
      }
      let table_dirty = cap_grown || groups.len() != caches.base_units;
@@ -14749,7 +14796,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      let dir = caches.obj_dir.clone();
      let base_obj = |u: usize| dir.join(format!("u{u}.o"));
      let overlay_obj = |u: usize| dir.join(format!("o{u}.o"));
-@@ -4829,6 +5845,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4829,6 +5860,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Release C's fn units, cut beside the statics unit, the glue shard cut and B1's
      // fingerprints (below); `rgroups` after the assembly.
      let rg_cell: std::sync::OnceLock<Vec<(String, Vec<usize>)>> = std::sync::OnceLock::new();
@@ -14758,7 +14805,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      let cut_fn_units = |names: &cgen::names::Names| {
          let mut file = vec![String::new(); caches.out.len()];
          let mut line = vec![0u32; caches.out.len()];
-@@ -4839,12 +5857,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4839,12 +5872,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  *l = line_base_of(front, i);
              }
          }
@@ -14776,7 +14823,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          3 => cgen::table_unit(caches.table_cap, &fn_units),
          LOC_UNIT => cgen::loc_unit(&files, &slot_lines),
          g => {
-@@ -4853,7 +5873,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4853,7 +5888,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      };
      // Release C: whether fn bodies are LLVM IR (cgen/ll.rs), and B1's switches.
@@ -14791,7 +14838,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      // B1 (`cgen::record`): each C fn unit records the pieces it is made of and what it
      // read, and the next build sets the record against its program
      // (`Caches::unit_records`). A session that keeps its caches (a daemon, a front
-@@ -5007,7 +6033,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5007,7 +6048,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              let assemble = |u: usize, inl: &[Vec<usize>], c_refs: Option<&cgen::ll::CRefs>, copy_hot: Option<&cgen::CopyHot>| {
                  let t = Instant::now();
                  let (c, helpers) = cgen::in_layout_phase(asm_tag, || cgen::names::with(rn, || match u {
@@ -14800,7 +14847,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
                      1 => match super::release_c::statics_bytes() {
                          0 => (adapt(cgen::names::statics_unit(&program, &caches.glue), &Default::default()), String::new()),
                          target => {
-@@ -5023,7 +6049,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5023,7 +6064,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                              (adapt(index, &Default::default()), String::new())
                          }
                      },
@@ -14809,7 +14856,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
                      3 => {
                          let rg = rg_cell.get().expect("the fn units are cut before unit 3");
                          (super::release_c::table_unit(&rg.iter().filter(|(_, s)| s.contains(&(main_slot as usize))).map(|(r, _)| r.clone()).collect::<Vec<_>>()), String::new())
-@@ -5037,7 +6063,20 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5037,7 +6078,20 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                          if b1_record {
                              cgen::record::open();
                          }
@@ -14831,7 +14878,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
                          if b1_record {
                              let rec = cgen::record::close(&c);
                              b1_records.lock().unwrap_or_else(|e| e.into_inner()).push((g - FIRST_FN_UNIT, rec));
-@@ -5291,7 +6330,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5291,7 +6345,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                          if k < n_early {
                              Ok(assemble(first[k], &[], None, None))
                          } else {
@@ -14842,7 +14889,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
                          }
                      })
                      .into_iter()
-@@ -5329,7 +6370,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5329,7 +6385,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  b1_skipped.extend(shard_made.iter().map(|&(_, skipped)| skipped));
                  b1_ms[3] = t_clean.elapsed().as_secs_f64() * 1e3 - b1_ms[2];
                  asm_ms[2] = t_asm.elapsed().as_secs_f64() * 1e3;
@@ -14851,7 +14898,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
                      // The C units, glue shards and statics parts are made this build; each fn's C was read when
                      // its FnOut was made (`FnOut::ll_c_refs`; a C body's `text` is read here).
                      let statics_now = statics_out.lock().unwrap_or_else(|e| e.into_inner());
-@@ -5617,7 +6658,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5617,7 +6673,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      };
      let rgroups = rg_cell.into_inner();
      // The LLVM backend (cgen/ll.rs) wrote `.ll` companions: only cc.rs builds them.
@@ -14860,7 +14907,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      // The units the link takes after 1..4: release C has its own fn units, glue shards and
      // statics parts.
      let link_fn_units: Vec<usize> = match &rgroups {
-@@ -5656,7 +6697,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5656,7 +6712,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              return Response { code: 0, ..Default::default() };
          }
      }
@@ -14869,7 +14916,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          return Response {
              stderr: "error: LUST_RELEASE_BACKEND=llvm builds through the release driver (`lust build --release --target <triple>`) or with --emit-c\n".into(),
              code: 2,
-@@ -5671,7 +6712,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5671,7 +6727,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // frozen, so a clean unit's C is the same as last time and its object
      // comes from the cache. Overlays do not exist here: every build emits
      // the base form of each unit.
@@ -14878,7 +14925,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          // The release driver returns before the visits line at the end: its log line is here
          // (front-check's path coverage).
          front.last_visits.clear();
-@@ -5688,7 +6729,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5688,7 +6744,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
              }
          }
@@ -14890,7 +14937,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
              // Release C (`LUST_RELEASE_C=1`) already holds the content-addressed units.
              let mut all: Vec<(String, String)> = if rgroups.is_some() {
                  // An LLVM companion keeps its `.ll` name (cc.rs pairs it with its C unit). The
-@@ -5749,8 +6793,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5749,8 +6808,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          {
              let _ = writeln!(resp.stderr, "b1: {l}");
          }
@@ -14904,7 +14951,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
              // A build that leaks at exit leaks the unit texts too (they moved out of `units`).
              if leak_at_exit {
                  std::mem::forget(all);
-@@ -5807,6 +6855,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5807,6 +6870,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // this check keeps that a pin, not a hope.
      if let Some(run_args) = &req.run_args
          && !caches.persistent
@@ -14912,7 +14959,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          && fresh_base
          && groups.len() == 1
          && !req.debug
-@@ -5837,7 +6886,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5837,7 +6901,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      }
      // Disk unit objects key on each unit's full C text (see cache.rs):
@@ -14921,7 +14968,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      // compiler, so a hit can never serve an object whose C differs. The
      // C is already built here for every unit in `todo`, so the key costs
      // one hash per unit.
-@@ -5847,7 +6896,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5847,7 +6911,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
      let keys: Vec<Option<String>> = match &disk_cache {
@@ -14930,7 +14977,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          None => vec![None; units.len()],
      };
      // The units move into the miss list, and their C is freed before the
-@@ -5866,7 +6915,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5866,7 +6930,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              miss_keys.push(key);
          }
      }
@@ -14939,7 +14986,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          caches.objects = None;
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
-@@ -5883,10 +6932,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5883,10 +6947,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      caches.objects = Some(req.debug);
      t.lap("tcc compile");
      let all_base: Vec<PathBuf> = [1, 2, 3, LOC_UNIT].into_iter().chain(link_fn_units.iter().copied()).map(base_obj).collect();
@@ -14960,7 +15007,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      } else {
          // The base library lives in a persistent dir under a content name
          // (see `resolve_base_dir`): the executable loads it by absolute
-@@ -5901,18 +6958,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5901,18 +6973,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
          let base = if rebuild_base {
              caches.base_gen += 1;
@@ -15001,7 +15048,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
                      install_base(&tmp, &base_dir.join(&soname))?;
                      if !caches.base_files.contains(&soname) {
                          caches.base_files.push_back(soname);
-@@ -5922,24 +6992,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5922,24 +7007,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              if built.is_err() {
                  let _ = std::fs::remove_file(&tmp);
              }
@@ -15033,7 +15080,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
              built
          } else {
              Ok(())
-@@ -5958,8 +7029,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5958,8 +7044,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // a small grace count while no known output file still references them. A binary the user
      // kept keeps its base; one that was overwritten or deleted does not. A running program
      // keeps its mapped copy after unlink.
@@ -15044,7 +15091,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          if let Some(base_dir) = caches.base_dir.clone() {
              record_base_user(&base_dir, &soname, &req.out);
          }
-@@ -6034,7 +7105,7 @@ mod tests {
+@@ -6034,7 +7120,7 @@ mod tests {
      /// is installed, and a workspace file relative to the workspace root.
      #[test]
      fn location_paths_do_not_hold_the_install_path() {
@@ -15053,7 +15100,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
          let at = |lust: &str, p: &str| location_path(&format!("{lust}{p}"), &Path::new(lust).join("library"), Some(Path::new("/ws")), &client);
          for lust in ["/opt/lust", "/home/u/tools/lust-0.2"] {
              assert_eq!(at(lust, "/library/deps/bumpalo/src/lib.rs"), "library/deps/bumpalo/src/lib.rs");
-@@ -6058,6 +7129,66 @@ mod tests {
+@@ -6058,6 +7144,66 @@ mod tests {
          panic!("{}: still busy", bin.display())
      }
  
@@ -15120,7 +15167,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f
      /// The base sweep never deletes a live owner's base (it may be a live
      /// session's current base, found by fuzz seed 7 multi when a guard
      /// session's first-build sweep deleted the warm session's base), but
-@@ -6417,10 +7548,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
+@@ -6417,10 +7563,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
              max_errors: 20,
              run_args: None,
              harness: false, cc: false,
@@ -15841,10 +15888,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..8e8b82887f98f91af2e5d696eff62b10
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1d7fba632860fb8e841c032a0fc4626c275754d6
+index 0000000000000000000000000000000000000000..1ab3e5f96d17c84d31810e21c2c0b312a972e294
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,151 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -15975,6 +16022,8 @@ index 0000000000000000000000000000000000000000..1d7fba632860fb8e841c032a0fc4626c
 +/// The provider must finish semantic/ABI admission before publishing a def.
 +/// A provider error is a compiler failure, never a complementary fallback.
 +pub trait Definitions {
++    /// An executable must issue direct Rust ABI calls for these imports.
++    fn requires_import_llvm(&self) -> bool { false }
 +    /// Name decoded from an artifact supplied for an actual Cargo unit.
 +    fn cargo_crate_name(&self) -> Option<&str> { None }
 +    fn cargo_extern_matches(&self, _alias: &str, _name: &str) -> bool { false }

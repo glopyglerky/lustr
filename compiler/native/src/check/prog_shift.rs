@@ -70,6 +70,7 @@ pub fn shift_program(p: &mut Program, f: &mut dyn FnMut(Span) -> Span) -> usize 
         overflow_checks: _,
         totality: _, // reset before checking each generation
         debug_assertions: _,
+        import_llvm: _,
         unwind_tables: _,
         regions: _,
         fp_memo: _,

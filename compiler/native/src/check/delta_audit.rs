@@ -91,6 +91,7 @@ pub fn digest(p: &Program) -> Vec<(&'static str, u64)> {
         overflow_checks: _, // same
         totality: _, // reset before checking each generation
         debug_assertions: _, // same
+        import_llvm: _,     // codegen policy, set after collection
         unwind_tables: _,   // same
         regions,         // replace (`fns`, `opaque_sigs`); rerun (outlives)
         fp_memo: _,      // the driver clears it

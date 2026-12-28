@@ -23,10 +23,13 @@ use super::ll_debug::{self, DebugFn};
 use super::unwind::{is_ident, skip_lit};
 use super::*;
 
-/// True when this thread emits LLVM IR for release C fn bodies: release C names, the
-/// `LUST_RELEASE_BACKEND=llvm` switch, and a program whose panics abort or unwind with
-/// tables (the flag scheme stays C).
+/// Cargo can require direct Rust calls independently of the optional
+/// release backend. The driver selects release names and table unwinding
+/// (or abort) for this case before any body is generated.
 pub(crate) fn on(p: &Program) -> bool {
+    if p.import_llvm {
+        return names::release() && (!p.unwind || p.unwind_tables);
+    }
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let env = *ENV.get_or_init(|| std::env::var("LUST_RELEASE_BACKEND").is_ok_and(|v| v == "llvm"));
     env && names::release() && (!p.unwind || p.unwind_tables)

@@ -459,6 +459,9 @@ pub struct Program {
     /// -fexceptions (clang, gcc, zig cc) and its C++ driver for the throw and the catch
     /// (runtime/unwind.cc), never tcc. Set by the driver.
     pub unwind_tables: bool,
+    /// Set afresh from the current executable dependency graph. Narrow
+    /// integers cannot cross the C adapter with Rust ABI semantics.
+    pub import_llvm: bool,
     /// Region signatures for the borrow checker (W-BORROW, ARCH 5): the
     /// signatures with their lifetimes kept, beside the erased ones above.
     pub regions: crate::borrowck::RegionTables,
@@ -3594,6 +3597,7 @@ fn collect_with_definitions_inner(
         totality: std::sync::OnceLock::new(),
         debug_assertions: true,
         unwind_tables: false,
+        import_llvm: false,
         regions: Default::default(),
         fp_memo: Default::default(),
         const_goals: Vec::new(),

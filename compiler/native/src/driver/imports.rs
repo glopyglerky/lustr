@@ -128,6 +128,8 @@ pub trait Emission: Send {
 /// The provider must finish semantic/ABI admission before publishing a def.
 /// A provider error is a compiler failure, never a complementary fallback.
 pub trait Definitions {
+    /// An executable must issue direct Rust ABI calls for these imports.
+    fn requires_import_llvm(&self) -> bool { false }
     /// Name decoded from an artifact supplied for an actual Cargo unit.
     fn cargo_crate_name(&self) -> Option<&str> { None }
     fn cargo_extern_matches(&self, _alias: &str, _name: &str) -> bool { false }

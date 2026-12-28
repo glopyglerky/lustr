@@ -30,6 +30,7 @@ pub(super) struct ExecutableImports {
     searched: Vec<(PathBuf, Option<Stamp>)>,
     objects: Vec<Arc<[u8]>>,
     rust_debug: bool,
+    import_llvm: bool,
     macros: Option<Arc<HostMacros>>,
 }
 
@@ -88,6 +89,7 @@ impl ExecutableImports {
         require_acyclic(&crates, &indices)?;
 
         let mut objects = Vec::new();
+        let mut import_llvm = false;
         let mut defined = BTreeSet::new();
         let mut required = BTreeSet::new();
         for entry in &mut crates {
@@ -95,7 +97,10 @@ impl ExecutableImports {
             let input = &entry.input;
             entry.archive = if let Some(path) = input.archive.as_ref().filter(|_| linking) {
                 if !definitions.has_direct_scalar_abi(rust_debug) {
-                    return Err("unrepresented linked integer ABI in Cargo extern metadata".into());
+                    if !definitions.has_direct_scalar_abi(true) {
+                        return Err("unrepresented linked integer ABI in Cargo extern metadata".into());
+                    }
+                    import_llvm = true;
                 }
                 if definitions.requires_abort && !panic_abort {
                     return Err("Cargo archive requires panic=abort but its executable uses panic=unwind".into());
@@ -132,7 +137,7 @@ impl ExecutableImports {
         if !required.is_subset(&defined) {
             return Err("the supplied Cargo archives do not close the imported object references".into());
         }
-        let resolved = Self { crates, direct, searched, objects, rust_debug, macros };
+        let resolved = Self { crates, direct, searched, objects, rust_debug, import_llvm, macros };
         if !resolved.unchanged(inputs, linking, rust_debug) { return Err("Cargo dependencies changed while loading their metadata graph".into()); }
         Ok(resolved)
     }
@@ -309,6 +314,8 @@ fn archive_objects<'a>(bytes: &'a [u8], definitions: &Import) -> Result<Vec<&'a 
 }
 
 impl Definitions for ExecutableImports {
+    fn requires_import_llvm(&self) -> bool { self.import_llvm }
+
     fn cargo_extern_matches(&self, alias: &str, name: &str) -> bool {
         self.direct_crates().iter().map(|item| &item.definitions.facts)
             .any(|facts| facts.alias == alias && facts.crate_name == name)

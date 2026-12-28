@@ -3153,9 +3153,9 @@ pub(crate) fn prepare_library_import<'a>(req: &'a Request, session: &'a mut Sess
     prepare_with_definitions(req, session, None, Some(definitions), stdin)
 }
 
-fn cargo_codegen(req: &Request) -> Option<crate::cc::CargoCodegen> {
+fn cargo_codegen(req: &Request, import_llvm: bool) -> Option<crate::cc::CargoCodegen> {
     let key = req.session.library.as_ref()?;
-    (req.cmd == Cmd::Build && key.is_executable() && key.optimization != crate::protocol::OptLevel::None)
+    (req.cmd == Cmd::Build && key.is_executable() && (import_llvm || key.optimization != crate::protocol::OptLevel::None))
         .then_some(crate::cc::CargoCodegen {
             level: key.optimization, strip: req.library_options.debug.strip, thin_lto: key.thin_lto,
         })
@@ -3195,7 +3195,15 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
         return Preparation::Failed(Response {code:3, stderr:"public library request context is not represented\n".into(), ..Default::default()});
     }
     let rust_debug = req.cmd == Cmd::Build && req.library_options.debug.native_rust();
-    let cargo_optimized = cargo_codegen(req).is_some();
+    // Debug Cargo builds already issue direct Rust calls. Select LLVM for
+    // the same ABI at -O0 without debug and in optimized executables too.
+    let import_llvm = !rust_debug && req.cmd == Cmd::Build && imports.is_some_and(|i| i.requires_import_llvm());
+    let cargo_compiler = cargo_codegen(req, import_llvm).is_some();
+    if import_llvm && (!cargo_compiler || req.emit_c.is_some()) {
+        return Preparation::Failed(Response {
+            code: 3, stderr: "error: narrow Cargo imports require direct LLVM emission\n".into(), ..Default::default()
+        });
+    }
     let public_executable = req.session.library.as_ref().is_some_and(|key| key.is_executable());
     let cargo_test = req.session.krate.test && req.session.library.as_ref().is_some_and(|key| !key.custom_test);
     if session.caches.library.is_some() && (req.cc || req.debug || req.emit_c.is_some() || req.harness || req.run_args.is_some()) {
@@ -4397,8 +4405,9 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     // build ignores the variable: it would link that C without the C++ unit, and
     // catch_unwind would return Ok after a panic (rel-opt).
     let tables_env = std::env::var("LUST_UNWIND_TABLES").ok();
+    program.import_llvm = import_llvm;
     program.unwind_tables = program.unwind
-        && if rust_debug || cargo_test || cargo_optimized {
+        && if rust_debug || cargo_test || cargo_compiler {
             true
         } else if req.cc {
             tables_env.as_deref() != Some("0")
@@ -4757,9 +4766,10 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     // then a release driver build). A check makes no C and keeps the key.
     let mixed = req.session.krate.target_kind == "lustr-mixed-native";
     let library = caches.library.is_some();
-    let release = rust_debug || cargo_test || cargo_optimized || library || mixed || super::release_c::on(caches.persistent, req.cc);
+    let release = rust_debug || cargo_test || cargo_compiler || library || mixed || super::release_c::on(caches.persistent, req.cc);
     if req.cmd == Cmd::Build {
         let key = super::release_c::codegen_key(release, req.debug, program.unwind_tables)
+            ^ if import_llvm { 0x6162_695f_6c6c_766d } else { 0 }
             ^ if library { 0x6c69_622d_746f_7461 } else { 0 }
             ^ if rust_debug { 0x7275_7374_6462_7567 } else { 0 };
         if caches.codegen_key != key {
@@ -5248,7 +5258,7 @@ fn stage_imported_objects(dir: &Path, objects: &[Arc<[u8]>]) -> Result<Vec<PathB
 
 fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> Response {
     let rust_debug = req.cmd == Cmd::Build && req.library_options.debug.native_rust();
-    let cargo_codegen = cargo_codegen(req);
+    let cargo_codegen = cargo_codegen(req, state.program.import_llvm);
     let cargo_test = req.session.library.as_ref().filter(|key| req.session.krate.test && !key.custom_test);
     let CheckedRequest {
         mut program, results, reemit, map, source: src, path, work, fn_count, fn_lines_all, body_hashes_all,
@@ -5437,6 +5447,11 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
     // context around every step that prints C.
     let rnames = mixed_names.or_else(|| release.then(|| super::release_c::names(&program, &front.fn_slot, front.slot_of.len().max(caches.out.len()), &inst_adt_ids(&program))));
     let rn = rnames.as_ref();
+    if program.import_llvm && !cgen::names::with(rn, || cgen::ll::on(&program)) {
+        return Response {
+            code: 3, stderr: "error: cannot issue required direct Rust calls for Cargo imports\n".into(), ..Default::default()
+        };
+    }
     // A release C build to the release driver streams its cc step (`cc::Stream`): each unit the
     // assembly makes compiles from the time its text exists. Not with --emit-c nor LLVM units.
     // The stream starts on a thread of its own while codegen runs (its compiler check and warm

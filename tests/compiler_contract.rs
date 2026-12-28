@@ -4275,11 +4275,29 @@ fn main() {
     let actual = f.succeeds("imported-native", native.args(["run", "--offline", "--quiet"]));
     assert_eq!(actual.stdout, expected.stdout);
     assert_eq!(f.engine(), "lust");
-    let mut unsupported = f.native_cargo();
-    unsupported.env("CARGO_PROFILE_DEV_DEBUG", "0").env("CARGO_TARGET_DIR", f.root.join("imported"));
-    let denied = f.invoke("imported-no-debug", unsupported.args(["build", "--offline"]));
-    assert_eq!(denied.status.code(), Some(101));
-    assert!(String::from_utf8_lossy(&denied.stderr).contains("linked integer ABI"));
+    for profile in ["no-debug", "abort", "release"] {
+        let mut direct = f.native_cargo();
+        direct.env("CARGO_PROFILE_DEV_DEBUG", "0").env("CARGO_TARGET_DIR", f.root.join("imported"))
+            .args(["run", "--offline", "--quiet"]);
+        if profile == "abort" { direct.env("CARGO_PROFILE_DEV_PANIC", "abort"); }
+        if profile == "release" { direct.arg("--release"); }
+        let output = f.succeeds(&format!("imported-{profile}"), &mut direct);
+        assert_eq!(output.stdout, expected.stdout);
+        assert_eq!(f.engine(), "lust");
+    }
+    // Keep the exact provider, then turn off direct Rust calls in a
+    // separate consumer worker. A C call would silently change the ABI.
+    let target = f.root.join("no-direct");
+    let mut library = f.native_cargo();
+    library.env("CARGO_PROFILE_DEV_DEBUG", "0").env("CARGO_TARGET_DIR", &target);
+    f.succeeds("no-direct-lib", library.args(["build", "--lib", "--offline"]));
+    let mut disabled = f.native_cargo();
+    disabled.env("CARGO_PROFILE_DEV_DEBUG", "0").env("CARGO_TARGET_DIR", &target)
+        .env("LUST_LL_NATIVE", "0").env("LUST_DAEMON_SOCKET", f.root.join("disabled.sock"));
+    let rejected = f.invoke("no-direct", disabled.args(["build", "--offline"]));
+    assert_eq!(rejected.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("narrow Rust import through the C adapter"));
+    assert!(!target.join("debug/native_narrow").exists());
     let mut repaired = f.native_cargo();
     repaired.env_remove("CARGO_PROFILE_DEV_DEBUG").env("CARGO_TARGET_DIR", f.root.join("imported"));
     let output = f.succeeds("imported-repair", repaired.args(["run", "--offline", "--quiet"]));
@@ -6207,7 +6225,7 @@ impl Fixture {
         let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
         let native = || {
             let mut command = self.native_cargo();
-            command.env("LUST_DAEMON_IDLE", "120").env_remove("CARGO_PROFILE_DEV_DEBUG");
+            command.env("LUST_DAEMON_IDLE", "120");
             command
         };
         for op in ["check", "build"] {
