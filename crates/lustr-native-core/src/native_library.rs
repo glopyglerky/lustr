@@ -296,6 +296,15 @@ pub(super) fn source_function(p: &check::collect::Program, id: def::LocalDefId) 
 
 pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked: &check::Checked<'_>) -> AcceptedBody {
     let expressions = checked.expr_res.iter().enumerate().map(|(offset, resolution)| match resolution {
+        check::Res::None if p.fns[id.0 as usize].is_const
+            && matches!(p.ast.exprs.get(checked.expr_base as usize + offset), Some(ast::Expr::Int(..))) =>
+        {
+            let expr = ast::ExprId(checked.expr_base + offset as u32);
+            match checked.tys.kind(checked.ty(expr)) {
+                crate::ty::TyKind::Int(int) if int.bits() <= 64 => Resolution::LiteralInteger(int),
+                _ => Resolution::Other,
+            }
+        }
         check::Res::None => Resolution::None,
         check::Res::Local(local) => checked.param_locals.iter().position(|param|param==local).map_or(Resolution::Local(*local),Resolution::Parameter),
         check::Res::Fn(function) if (function.0 as usize)<p.fns.len() => Resolution::Function(p.disk_id(*function)),

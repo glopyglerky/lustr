@@ -276,6 +276,7 @@ pub enum ScalarBody {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScalarStep {
+    Literal(ScalarType, u64),
     Binary(ScalarOp, usize, usize),
     HalfU64(usize),
 }
@@ -283,8 +284,31 @@ pub enum ScalarStep {
 impl ScalarStep {
     fn result(self) -> ScalarType {
         match self {
+            Self::Literal(ty, _) => ty,
             Self::HalfU64(_) | Self::Binary(ScalarOp::Sub, ..) => ScalarType::Integer(IntegerType::U64),
             _ => ScalarType::Bool,
+        }
+    }
+}
+
+impl ScalarType {
+    // Fixed by the x86_64 metadata contract, including pointer width.
+    fn literal_bytes(self) -> usize {
+        use IntegerType::*;
+        match self {
+            Self::Bool | Self::Integer(I8 | U8) => 1,
+            Self::Integer(I16 | U16) => 2,
+            Self::Char | Self::Integer(I32 | U32) => 4,
+            Self::Integer(I64 | U64 | Usize | Isize) => 8,
+            Self::Integer(I128 | U128) => 16,
+        }
+    }
+
+    fn valid_bits(self, bits: u64) -> bool {
+        match self {
+            Self::Bool => bits <= 1,
+            Self::Char => u32::try_from(bits).ok().and_then(char::from_u32).is_some(),
+            Self::Integer(_) => self.literal_bytes() <= 8 && (bits as u128) < (1u128 << (8 * self.literal_bytes())),
         }
     }
 }
@@ -299,6 +323,9 @@ impl ScalarBody {
                 let mut types = params.to_vec();
                 for &step in ops {
                     match step {
+                        ScalarStep::Literal(ty, bits) => {
+                            if !ty.valid_bits(bits) { return false; }
+                        }
                         ScalarStep::HalfU64(a) => {
                             if types.get(a) != Some(&step.result()) { return false; }
                         }
@@ -758,7 +785,8 @@ mod scalar_ctfe_tests {
         assert!(!valid.valid(&params, word));
         assert!(!Argument(2).valid(&params, word));
         for bad in [
-            HalfU64(2), Binary(BitAnd, 0, 1), Binary(Sub, 2, 2),
+            Literal(Bool, 2), Literal(Char, 0xd800), Literal(Integer(IntegerType::I8), 256),
+            Literal(Integer(IntegerType::U128), 1), HalfU64(2), Binary(BitAnd, 0, 1), Binary(Sub, 2, 2),
             Binary(Le, 0, 2), Binary(Eq, 3, 3), Binary(Ne, usize::MAX, 0),
         ] {
             assert!(!Expression(vec![bad]).valid(&params, bad.result()));

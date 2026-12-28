@@ -12933,7 +12933,7 @@ index da28835400f894866adb85f436e2cbdf109797d7..c2a8d6a10a776fba1df984670ff8b994
          assert_eq!((back.stdout.as_str(), back.stderr.as_str(), back.code), (r.stdout.as_str(), r.stderr.as_str(), 1));
          assert!(decode_response(b"short").is_none());
 diff --git a/src/driver/compile.rs b/src/driver/compile.rs
-index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1b0bb66345ca2f6e2a6c627ea1ee28dc9f8b7737 100644
+index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..5ce2efb21b19446a800d5feb334f5e4f36c6d4f1 100644
 --- a/src/driver/compile.rs
 +++ b/src/driver/compile.rs
 @@ -30,7 +30,7 @@ use crate::check::collect::{self, LocalDefId};
@@ -14375,7 +14375,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..1b0bb66345ca2f6e2a6c627ea1ee28dc
 +    // explicit contract. An unsuccessful inference grants no extra operations.
 +    let infer_const = library && program.imported_crates.is_empty()
 +        && fn_count != 0 && program.fns.len() == fn_count
-+        && program.fns.iter().all(|f| f.is_const);
++        && program.fns.iter().any(|f| f.is_const);
 +    if req.library_options.verify_pure || infer_const {
 +        caches.purity.certificate = None;
 +        for (&i, (body, _)) in work.iter().zip(&results) {
@@ -28417,7 +28417,7 @@ index 3395a8b4b850e5fc7e80ddb3e36cce0fa641671d..5edce806b12a6bfd26ff0674b38a3aa2
      };
      let check = driver::compile(&req(Cmd::Check, file.clone(), dir.join("testbin")), &mut session);
 diff --git a/src/ty/consteval.rs b/src/ty/consteval.rs
-index 22458d8e8e678b885bef0622eeb976c9e96041fa..92b0c4b0b87cf0e5fc81592dd31750e66f48ae4a 100644
+index 22458d8e8e678b885bef0622eeb976c9e96041fa..b3506616de091a329d8112807ae28387b9a43316 100644
 --- a/src/ty/consteval.rs
 +++ b/src/ty/consteval.rs
 @@ -142,6 +142,8 @@ pub type TypedValue = (ConstValue, Ty);
@@ -28438,14 +28438,18 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..92b0c4b0b87cf0e5fc81592dd31750e6
                  let u8t = super::int(IntTy::U8);
                  let ts = cx.tys().intern_tys(&[u8t, u8t, u8t]);
                  let ty = cx.tys().intern(TyKind::Tuple(ts));
-@@ -3741,6 +3743,72 @@ impl Evaluator {
+@@ -3741,6 +3743,90 @@ impl Evaluator {
                  }
              }
              CallTarget::ConstFn(body) => self.run_const_fn(cx, env, body, None, args, span, expected),
 +            CallTarget::ImportedScalar { params, result, body } => {
 +                use super::defs::ScalarBody;
 +                if args.len() != params.len() { return Err(outside(span, "this call (wrong number of arguments)")); }
-+                let mut values = Vec::with_capacity(params.len());
++                let slots = match &body {
++                    ScalarBody::Expression(ops) => ops.len(),
++                    ScalarBody::Argument(_) => 0,
++                };
++                let mut values = Vec::with_capacity(params.len() + slots);
 +                // Every argument must be evaluated, including discarded inputs.
 +                for (&arg, &ty) in args.iter().zip(&params) {
 +                    let (value, actual) = self.value_moved(cx, env, arg, Some(ty))?;
@@ -28460,8 +28464,22 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..92b0c4b0b87cf0e5fc81592dd31750e6
 +                    ScalarBody::Expression(ops) => {
 +                        if ops.is_empty() { return Err(invalid()); }
 +                        use super::defs::ScalarStep;
-+                        for step in ops {
++                        use crate::driver::imports::ScalarType;
++                        for &step in ops.iter() {
++                            self.step(span)?;
 +                            let (op, left, right) = match step {
++                                ScalarStep::Literal(ty, bits) => {
++                                    values.push(match ty {
++                                        ScalarType::Integer(it) => (ConstValue::Int(truncate_to_int(bits as i128, it)), super::int(it)),
++                                        ScalarType::Bool if bits <= 1 => (ConstValue::Bool(bits == 1), BOOL),
++                                        ScalarType::Char => {
++                                            let ch = u32::try_from(bits).ok().and_then(char::from_u32).ok_or_else(invalid)?;
++                                            (ConstValue::Char(ch), CHAR)
++                                        }
++                                        _ => return Err(invalid()),
++                                    });
++                                    continue;
++                                }
 +                                ScalarStep::HalfU64(slot) => {
 +                                    let (ConstValue::Int(n), ty) = values.get(slot).ok_or_else(invalid)? else {
 +                                        return Err(invalid());
@@ -28511,7 +28529,7 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..92b0c4b0b87cf0e5fc81592dd31750e6
              CallTarget::NonConst => Err(nonconst(span, "this function")),
              CallTarget::Unknown if let Some(it) = self.nonzero_new_ty(cx, callee, args, expected) => {
                  // `NonZeroU32::new(n)` and kin are const fns (std 1.47):
-@@ -5173,8 +5241,8 @@ impl Evaluator {
+@@ -5173,8 +5259,8 @@ impl Evaluator {
      }
  
      /// `char` and `u8` ASCII predicates and case maps, plus the
@@ -28522,7 +28540,7 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..92b0c4b0b87cf0e5fc81592dd31750e6
      fn char_method<'a, C: ConstCx<'a>>(
          &mut self,
          cx: &mut C,
-@@ -5199,12 +5267,12 @@ impl Evaluator {
+@@ -5199,12 +5285,12 @@ impl Evaluator {
              "is_ascii_graphic" if args.is_empty() => bool_v(c.is_ascii_graphic()),
              "is_ascii_control" if args.is_empty() => bool_v(c.is_ascii_control()),
              // The const Unicode predicates. is_alphabetic, is_numeric, and
@@ -28541,10 +28559,10 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..92b0c4b0b87cf0e5fc81592dd31750e6
              "to_ascii_uppercase" if args.is_empty() => Ok((ConstValue::Char(c.to_ascii_uppercase()), CHAR)),
              "len_utf8" if args.is_empty() => Ok((ConstValue::Int(c.len_utf8() as i128), USIZE)),
 diff --git a/src/ty/defs.rs b/src/ty/defs.rs
-index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..587ad15fa3918c131f2762d4f549b3635360e534 100644
+index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..11f80feb93aa51daa6f42f807aedf8375127ef6c 100644
 --- a/src/ty/defs.rs
 +++ b/src/ty/defs.rs
-@@ -81,6 +81,29 @@ pub enum SigData {
+@@ -81,6 +81,30 @@ pub enum SigData {
      Fn { params: Vec<Ty>, ret: Ty },
  }
  
@@ -28553,11 +28571,12 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..587ad15fa3918c131f2762d4f549b363
 +#[derive(Clone, Debug, PartialEq, Eq)]
 +pub enum ScalarBody {
 +    Argument(usize),
-+    Expression(Vec<ScalarStep>),
++    Expression(std::sync::Arc<[ScalarStep]>),
 +}
 +
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +pub enum ScalarStep {
++    Literal(crate::driver::imports::ScalarType, u64),
 +    Binary(crate::ast::BinOp, usize, usize),
 +    HalfU64(usize),
 +}
@@ -28574,7 +28593,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..587ad15fa3918c131f2762d4f549b363
  /// One definition record (ARCH 2.2 `DefData`).
  #[allow(dead_code)] // Name, module, vis, and span are read by resolution and diagnostics in later waves.
  #[derive(Clone, Debug)]
-@@ -93,13 +116,14 @@ pub struct DefData {
+@@ -93,13 +117,14 @@ pub struct DefData {
      pub generics: Generics,
      pub span: Span,
      pub sig: SigData,
@@ -28590,7 +28609,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..587ad15fa3918c131f2762d4f549b363
      }
  }
  
-@@ -131,7 +155,7 @@ impl Defs {
+@@ -131,7 +156,7 @@ impl Defs {
      /// generic parameters' spans (check/prog_shift.rs moves them).
      pub fn for_each_span(&mut self, f: &mut dyn FnMut(&mut Span)) {
          for (_, d) in &mut self.data {
@@ -28599,7 +28618,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..587ad15fa3918c131f2762d4f549b363
              f(span);
              generics.params.iter_mut().for_each(|p| f(&mut p.span));
          }
-@@ -168,6 +192,14 @@ impl Defs {
+@@ -168,6 +193,14 @@ impl Defs {
  
      /// Records one user Adt def and its session-local index, in both directions.
      pub fn insert_adt(&mut self, def: DefId, local: AdtId, data: DefData) {
@@ -28614,7 +28633,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..587ad15fa3918c131f2762d4f549b363
          spec::wrote(spec::tab::DEF_ADT_LOCALS, &def);
          self.adt_locals.insert(def, local);
          let i = local.0 as usize;
-@@ -176,7 +208,6 @@ impl Defs {
+@@ -176,7 +209,6 @@ impl Defs {
          }
          spec::wrote(spec::tab::DEF_ADT_DEFS, &i);
          self.adt_defs[i] = def;

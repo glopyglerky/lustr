@@ -6207,7 +6207,7 @@ impl Fixture {
         let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
         let native = || {
             let mut command = self.native_cargo();
-            command.env("LUST_DAEMON_IDLE", "120");
+            command.env("LUST_DAEMON_IDLE", "120").env_remove("CARGO_PROFILE_DEV_DEBUG");
             command
         };
         for op in ["check", "build"] {
@@ -6940,4 +6940,51 @@ fn main() {
 }
 "#);
     f.compare_library_readers("wide", "model", "api", &main, &f.root.join("target/debug/client"), b"9223372036854775808\n");
+}
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_const_literals_preserve_scalar_width_and_signed_minima() {
+    let f = Fixture::new("constant-literals");
+    f.source("Cargo.toml", "[package]\nname=\"client\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n[dependencies]\napi={path=\"model\",package=\"model\"}\n");
+    f.source("model/Cargo.toml", "[package]\nname=\"model\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let model = r#"pub const fn max_count() -> u64 { 18446744073709551615 }
+pub const fn smallest() -> i8 { -128 }
+pub const fn start() -> char { 'A' }
+pub const fn enabled() -> bool { true }
+pub const fn allowed(x: i16) -> bool { x > -32768 && x < -5 }
+pub const fn room(n: u64) -> bool { n.div_ceil(2) <= 4 }
+pub fn runtime_mask(n: u64) -> u64 { n ^ 1 }
+"#;
+    let main = f.source("src/main.rs", r#"const MAX: u64 = api::max_count();
+const MIN: i8 = api::smallest();
+const START: char = api::start();
+const ENABLED: bool = api::enabled();
+const BOTTOM: bool = api::allowed(-32768);
+const LOW: bool = api::allowed(-32767);
+const HIGH: bool = api::allowed(-5);
+const ROOM: bool = api::room(9);
+fn main() {
+    assert_eq!(MAX, u64::MAX);
+    assert_eq!(MAX, api::max_count());
+    assert_eq!(MIN, api::smallest());
+    assert_eq!(MIN, -128);
+    assert_eq!(START, 'A');
+    assert_eq!(START, api::start());
+    assert!(ENABLED && api::enabled());
+    assert!(!BOTTOM && LOW && !HIGH);
+    assert_eq!(ROOM, api::room(9));
+    assert_eq!(api::runtime_mask(1), 0);
+    println!("{ROOM}");
+}
+"#);
+    let binary = f.root.join("target/debug/client");
+    for (label, provider, expected) in [
+        ("four", model.to_owned(), "false\n"),
+        ("five", model.replace("<= 4", "<= 5"), "true\n"),
+        ("reset", model.to_owned(), "false\n"),
+    ] {
+        f.source("model/src/lib.rs", &provider);
+        f.compare_library_readers(label, "model", "api", &main, &binary, expected.as_bytes());
+    }
 }

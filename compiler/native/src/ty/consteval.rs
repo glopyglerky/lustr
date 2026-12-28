@@ -3746,7 +3746,11 @@ impl Evaluator {
             CallTarget::ImportedScalar { params, result, body } => {
                 use super::defs::ScalarBody;
                 if args.len() != params.len() { return Err(outside(span, "this call (wrong number of arguments)")); }
-                let mut values = Vec::with_capacity(params.len());
+                let slots = match &body {
+                    ScalarBody::Expression(ops) => ops.len(),
+                    ScalarBody::Argument(_) => 0,
+                };
+                let mut values = Vec::with_capacity(params.len() + slots);
                 // Every argument must be evaluated, including discarded inputs.
                 for (&arg, &ty) in args.iter().zip(&params) {
                     let (value, actual) = self.value_moved(cx, env, arg, Some(ty))?;
@@ -3761,8 +3765,22 @@ impl Evaluator {
                     ScalarBody::Expression(ops) => {
                         if ops.is_empty() { return Err(invalid()); }
                         use super::defs::ScalarStep;
-                        for step in ops {
+                        use crate::driver::imports::ScalarType;
+                        for &step in ops.iter() {
+                            self.step(span)?;
                             let (op, left, right) = match step {
+                                ScalarStep::Literal(ty, bits) => {
+                                    values.push(match ty {
+                                        ScalarType::Integer(it) => (ConstValue::Int(truncate_to_int(bits as i128, it)), super::int(it)),
+                                        ScalarType::Bool if bits <= 1 => (ConstValue::Bool(bits == 1), BOOL),
+                                        ScalarType::Char => {
+                                            let ch = u32::try_from(bits).ok().and_then(char::from_u32).ok_or_else(invalid)?;
+                                            (ConstValue::Char(ch), CHAR)
+                                        }
+                                        _ => return Err(invalid()),
+                                    });
+                                    continue;
+                                }
                                 ScalarStep::HalfU64(slot) => {
                                     let (ConstValue::Int(n), ty) = values.get(slot).ok_or_else(invalid)? else {
                                         return Err(invalid());

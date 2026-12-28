@@ -723,6 +723,15 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, program: &crate::
         cx.opaque.emit_u8(0); // Operand::Copy
         place(cx, slot + 1);
     };
+    let literal = |cx: &mut Context, ty: crate::ScalarType, bits: u64| {
+        cx.opaque.emit_u8(2); // Operand::Constant
+        cx.span(value);
+        cx.opaque.emit_raw_bytes(&[0, 2, 0, 0]); // no user type, Val(Scalar(Int))
+        let size = ty.literal_bytes();
+        cx.opaque.emit_u8(size as u8);
+        cx.opaque.emit_raw_bytes(&bits.to_le_bytes()[..size]);
+        cx.opaque.emit_raw_bytes(ty.metadata_tags());
+    };
     cx.opaque.emit_usize(1); // basic blocks
     let ops = match program {
         crate::ScalarBody::Argument(_) => &[][..],
@@ -742,21 +751,23 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, program: &crate::
         location(cx, value);
         cx.opaque.emit_u8(0);
         place(cx, if i + 1 == ops.len() { 0 } else { f.parameters.len() + 1 + i });
-        cx.opaque.emit_u8(6); // Rvalue::BinaryOp
         match step {
+            crate::ScalarStep::Literal(ty, bits) => {
+                cx.opaque.emit_u8(0); // Rvalue::Use
+                literal(cx, ty, bits);
+                cx.opaque.emit_u8(0); // no retag
+            }
             crate::ScalarStep::Binary(op, a, b) => {
+                cx.opaque.emit_u8(6); // Rvalue::BinaryOp
                 cx.opaque.emit_u8(op as u8);
                 copy(cx, a);
                 copy(cx, b);
             }
             crate::ScalarStep::HalfU64(a) => {
+                cx.opaque.emit_u8(6);
                 cx.opaque.emit_u8(16); // BinOp::Shr
                 copy(cx, a);
-                cx.opaque.emit_u8(2); // Operand::Constant
-                cx.span(value);
-                cx.opaque.emit_raw_bytes(&[0, 2, 0, 0, 8]); // no user type, Val(Scalar(Int)), size
-                cx.opaque.emit_raw_bytes(&1u64.to_le_bytes());
-                cx.opaque.emit_raw_bytes(crate::ScalarType::Integer(crate::IntegerType::U64).metadata_tags());
+                literal(cx, crate::ScalarType::Integer(crate::IntegerType::U64), 1);
             }
         }
         cx.opaque.emit_u8(0);

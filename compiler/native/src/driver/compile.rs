@@ -5127,7 +5127,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     // explicit contract. An unsuccessful inference grants no extra operations.
     let infer_const = library && program.imported_crates.is_empty()
         && fn_count != 0 && program.fns.len() == fn_count
-        && program.fns.iter().all(|f| f.is_const);
+        && program.fns.iter().any(|f| f.is_const);
     if req.library_options.verify_pure || infer_const {
         caches.purity.certificate = None;
         for (&i, (body, _)) in work.iter().zip(&results) {

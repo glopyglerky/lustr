@@ -86,11 +86,12 @@ pub enum SigData {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScalarBody {
     Argument(usize),
-    Expression(Vec<ScalarStep>),
+    Expression(std::sync::Arc<[ScalarStep]>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScalarStep {
+    Literal(crate::driver::imports::ScalarType, u64),
     Binary(crate::ast::BinOp, usize, usize),
     HalfU64(usize),
 }

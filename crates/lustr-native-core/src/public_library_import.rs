@@ -176,6 +176,8 @@ impl Import {
                         Imported::Argument(slot) => ScalarBody::Argument(*slot),
                         Imported::Expression(ops) => ScalarBody::Expression(ops.iter().map(|&step| {
                             let (op, a, b) = match step {
+                                lustr_metadata_encoder::ScalarStep::Literal(ty, bits) =>
+                                    return crate::ty::defs::ScalarStep::Literal(native_scalar_type(ty), bits),
                                 lustr_metadata_encoder::ScalarStep::HalfU64(a) => return crate::ty::defs::ScalarStep::HalfU64(a),
                                 lustr_metadata_encoder::ScalarStep::Binary(op, a, b) => (op, a, b),
                             };

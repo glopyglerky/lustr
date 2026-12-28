@@ -1008,6 +1008,15 @@ fn read_const_body(
         let local = r.leb()?;
         (r.leb()? == 0).then_some(local)
     }
+    fn literal(r: &mut Read<'_>) -> Option<crate::ScalarStep> {
+        r.skip_span()?;
+        (r.take(4)? == [0, 2, 0, 0]).then_some(())?;
+        let size = usize::from(r.byte()?);
+        let mut bytes = [0; 8];
+        bytes.get_mut(..size)?.copy_from_slice(r.take(size)?);
+        let ty = r.scalar_type()?;
+        (ty.literal_bytes() == size).then_some(crate::ScalarStep::Literal(ty, u64::from_le_bytes(bytes)))
+    }
     (krate.record("const_conditions", index)?.take(2)? == [0, 0]
         && krate.record("promoted_mir", index)?.leb()? == 0
         && krate.position("trivial_const", index)? == 0).then_some(())?;
@@ -1022,8 +1031,12 @@ fn read_const_body(
         let dst = if i + 1 == count { 0 } else { params.len() + 1 + i };
         (r.byte()? == 0 && place(&mut r)? == dst).then_some(())?;
         match r.byte()? {
-            0 if count == 1 && r.byte()? == 0 => {
-                argument = Some(place(&mut r)?.checked_sub(1)?);
+            0 => {
+                match r.byte()? {
+                    0 if count == 1 => argument = Some(place(&mut r)?.checked_sub(1)?),
+                    2 => ops.push(literal(&mut r)?),
+                    _ => return None,
+                }
                 (r.byte()? == 0).then_some(())?;
             }
             6 => {
@@ -1032,9 +1045,8 @@ fn read_const_body(
                 let a = place(&mut r)?.checked_sub(1)?;
                 if tag == 16 {
                     (r.byte()? == 2).then_some(())?;
-                    r.skip_span()?;
-                    (r.take(5)? == [0, 2, 0, 0, 8] && r.take(8)? == 1u64.to_le_bytes()
-                        && r.scalar_type()? == crate::ScalarType::Integer(crate::IntegerType::U64)).then_some(())?;
+                    (literal(&mut r)? == crate::ScalarStep::Literal(
+                        crate::ScalarType::Integer(crate::IntegerType::U64), 1)).then_some(())?;
                     ops.push(crate::ScalarStep::HalfU64(a));
                 } else {
                     let op = match tag {

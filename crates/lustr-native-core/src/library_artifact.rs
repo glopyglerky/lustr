@@ -228,6 +228,10 @@ pub(crate) fn mapped_functions(functions: &[Function]) -> Vec<metadata::Function
                 ScalarBody::Argument(slot) => metadata::ScalarBody::Argument(*slot),
                 ScalarBody::Expression(ops) => metadata::ScalarBody::Expression(ops.iter().map(|&step| {
                     let (op, a, b) = match step {
+                        crate::ty::defs::ScalarStep::Literal(ty, bits) => {
+                            let ty = metadata::ScalarType::from_rust_name(ty.name()).expect("completed literal type");
+                            return metadata::ScalarStep::Literal(ty, bits);
+                        }
                         crate::ty::defs::ScalarStep::HalfU64(a) => return metadata::ScalarStep::HalfU64(a),
                         crate::ty::defs::ScalarStep::Binary(op, a, b) => (op, a, b),
                     };

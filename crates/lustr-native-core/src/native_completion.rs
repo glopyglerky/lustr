@@ -511,6 +511,7 @@ pub(crate) enum ExpressionResolution {
     PrimitiveOperands,
     IntegerMethod(usize),
     CeilingHalf,
+    LiteralInteger(ty::IntTy),
     Other,
 }
 
@@ -711,7 +712,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
             let program = if ops.is_empty() {
                 ty::defs::ScalarBody::Argument(slot)
             } else {
-                ty::defs::ScalarBody::Expression(ops)
+                ty::defs::ScalarBody::Expression(ops.into())
             };
             Some((program, syntax.expr_span(value), syntax.ty_span(function.ret.unwrap())))
         } else {
@@ -816,6 +817,30 @@ fn scalar_const(
 ) -> Result<(usize, ScalarType), Error> {
     use ast::BinOp;
     let unsupported = Error::Unintegrated("constant body requires additional CTFE operations");
+    if ops.len() >= 128 { return Err(unsupported); }
+    // Retain the inferred width, including for unsuffixed constants. Signed
+    // literal minima are checked before encoding their two's complement bits.
+    let literal = match (syntax.expr(id), body.expression(id)) {
+        (ast::Expr::Int(value, _), Some(ExpressionResolution::LiteralInteger(int))) => {
+            if *value > int.max128() { return Err(unsupported); }
+            Some((ScalarType::Integer(int), *value as u64))
+        }
+        (ast::Expr::Unary { op: ast::UnOp::Neg, expr }, _) => {
+            let (ast::Expr::Int(value, _), Some(ExpressionResolution::LiteralInteger(int))) =
+                (syntax.expr(*expr), body.expression(*expr)) else { return Err(unsupported); };
+            if !int.signed() || *value > (1u128 << (int.bits() - 1)) { return Err(unsupported); }
+            let mask = (1u128 << int.bits()) - 1;
+            Some((ScalarType::Integer(int), (value.wrapping_neg() & mask) as u64))
+        }
+        (ast::Expr::Bool(value), _) => Some((ScalarType::Bool, u64::from(*value))),
+        (ast::Expr::Char(value), _) => Some((ScalarType::Char, u64::from(*value))),
+        _ => None,
+    };
+    if let Some((kind, bits)) = literal {
+        let slot = params.len() + ops.len();
+        ops.push(ty::defs::ScalarStep::Literal(kind, bits));
+        return Ok((slot, kind));
+    }
     match (syntax.expr(id), body.expression(id)) {
         (ast::Expr::Path(path), Some(ExpressionResolution::Parameter(slot)))
             if path.len() == 1 && !path[0].has_args() =>
