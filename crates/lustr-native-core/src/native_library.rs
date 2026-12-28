@@ -426,20 +426,18 @@ pub(super) fn rebuild<'p>(p:&'p check::collect::Program, id:def::LocalDefId, fro
 pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, source: &str, front: &Front, caches: &Caches, verified: u64, fn_count: usize)
     -> Result<Completed, completion::Error> {
     let state=caches.library.as_ref().ok_or(completion::Error::Failed("missing library session"))?;
-    // Check the declaration inventory before looking up retained facts.
-    // Trait stubs and synthetic instances have no independently collected
-    // source declaration. A missing record *for* a supported declaration
-    // remains an internal error.
-    if p.fns.len() != fn_count || (0..fn_count).any(|i| !source_function(p, def::LocalDefId(i as u32))) {
-        return Err(completion::Error::UnintegratedInventory {
-            reason: "library declarations require non-scalar or generated metadata",
-            files: map.file_count(), scanned: fn_count, collected: p.fns.len(),
-            inventory: completion::Inventory::collect(p),
-        });
+    if front.fn_loc.len() != fn_count || front.fn_slot.len() != p.fns.len() {
+        return Err(completion::Error::Failed("native scan or collected slot inventory changed"));
     }
-    let mut bodies=Vec::with_capacity(p.fns.len());
-    for (n,f) in p.fns.iter().enumerate() {
-        let id=def::LocalDefId(n as u32); let disk=p.disk_id(id); let slot=front.fn_slot[n] as usize;
+    let (inventory, providers) = completion::Inventory::reconcile(p, &front.fn_loc)?;
+    // Validate all retained provider facts, even for a wider crate that
+    // still requires additional forms of metadata. Never renumber locals.
+    let mut bodies = Vec::with_capacity(providers.len());
+    for id in providers {
+        let n = id.0 as usize;
+        let f = &p.fns[n];
+        let disk = p.disk_id(id);
+        let slot = front.fn_slot[n] as usize;
         let stored=state.bodies.get(&disk).ok_or(completion::Error::Failed("native retained body has no checked metadata facts"))?;
         if caches.ok.get(slot)!=Some(&true) || caches.slot_reads.get(slot).and_then(Option::as_ref)
             .is_none_or(|r|r.verified[usize::from(p.gx.walk_instances)]!=verified)
@@ -458,6 +456,11 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
         current.expr_base=f.exprs.0;
         current.pat_base=f.pats.0;
         bodies.push(current);
+    }
+    if let Some(reason) = inventory.unsupported(p, &state.source, bodies.len()) {
+        return Err(completion::Error::UnintegratedInventory {
+            reason, files: map.file_count(), scanned: fn_count, collected: p.fns.len(), inventory,
+        });
     }
     if let Some((generation, definitions))=&state.completed && *generation==state.generation {
         return Ok(definitions.clone());
