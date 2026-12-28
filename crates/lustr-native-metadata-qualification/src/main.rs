@@ -189,36 +189,7 @@ fn compile(source: &Path, root: &Path, receipt: &Path, sysroot: &Path, report: &
     report["phase"] = json!("native-completion");
     let completed = native_consumer::complete(prepared).map_err(|error| format!("native consumer completion: {error:?}"))?;
     let root_span = span(completed.root_span());
-    let functions: Vec<_> = completed
-        .functions()
-        .iter()
-        .map(|function| metadata::Function {
-            receiver: None,
-            definition: native_id(function.definition()),
-            name: function.name().to_owned(),
-            name_span: span(function.name_span()),
-            span: span(function.span()),
-            public: function.visibility() == native_consumer::Visibility::Public,
-            docs: function.docs().iter().map(|doc| metadata::DocComment {
-                span: span(doc.span),
-                text: doc.text.clone(),
-                block: doc.block,
-            }).collect(),
-            inline_never: function.inline_never(),
-            const_body: function.const_body.map(|(slot, value, ret)| (slot, span(value), span(ret))),
-            parameters: function
-                .parameters()
-                .iter()
-                .map(|parameter| metadata::Parameter {
-                    name: parameter.name().to_owned(),
-                    span: span(parameter.span()),
-                    ty: metadata::ScalarType::from_rust_name(parameter.ty().name()).expect("completed parameter type"),
-                })
-                .collect(),
-            result: metadata::ScalarType::from_rust_name(function.result().name()).expect("completed result type"),
-            calls: function.calls().iter().copied().map(native_id).collect(),
-        })
-        .collect();
+    let functions = library_artifact::mapped_functions(completed.functions());
     report["phase"] = json!("native-emission");
     let emitted = completed.emit()?;
     let native = emitted.native();

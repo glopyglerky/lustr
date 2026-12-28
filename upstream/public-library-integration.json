@@ -314,7 +314,7 @@
     "crates/lustr-native-core/src/library_history.rs": "b9b5599d739bd221cfcdb59280f456c2556859d0dc400b8b1afe57407678354f",
     "crates/lustr-native-core/src/native_library.rs": "c4fe082036d90286e0a4961ec2188611ec9c827168620a3e958fec55416b7328",
     "crates/lustr-native-core/src/native_completion.rs": "36548edc75b5c1545d93ca2e52524d3016e5781b80590eb2b8923d798e7b97f5",
-    "crates/lustr-native-core/src/library_artifact.rs": "c87adfbc39176e27c2819152252782f336044532412a942b10e62b5328b86ebc",
+    "crates/lustr-native-core/src/library_artifact.rs": "e6ad3eb5ef074de0369b0fed3abe02f61ea075b6f399d0e6731371d1a1df7634",
     "crates/lustr-native-core/src/metadata_archive.rs": "84d4607e7ee2ee0b3806d9788c256581267a037c4644789e567ae2b21930aafd",
     "crates/lustr-native-core/src/public_library_imports.rs": "aeef678735caf8d03fe71d667c70331ef030acca06d62b343fe8e7ce9335e434",
     "crates/lustr-native-core/src/public_library.rs": "0869d40558da563b1fedf6cb755e7827468fb2700accba1a1ba4cd1f95c3214a",

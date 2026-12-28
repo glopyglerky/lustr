@@ -215,7 +215,7 @@ fn definition_name(snapshot:&Snapshot,id:def::DiskDefId)->Value {
     let name=snapshot.functions.iter().find(|f|f.definition()==id).map(|f|f.name()).unwrap_or("<absent>");
     json!({"name":name,"native_id":id_value(id)})
 }
-fn mapped_functions(functions:&[Function])->Vec<metadata::Function> {
+pub(crate) fn mapped_functions(functions: &[Function]) -> Vec<metadata::Function> {
     functions.iter().map(|f|metadata::Function {definition:native_id(f.definition()),name:f.name().into(),
         receiver:f.receiver.as_ref().map(|(owner, item)| (owner.clone(), span(*item))),
         name_span:span(f.name_span()),span:span(f.span()),public:f.visibility()==crate::driver::library::completion::Visibility::Public,
