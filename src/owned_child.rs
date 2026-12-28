@@ -241,10 +241,18 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn observe_process(pid: i32) -> io::Result<ProcessObservation> {
-        let raw = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        linux_observation(pid, std::fs::read_to_string(format!("/proc/{pid}/stat")))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_observation(pid: i32, stat: io::Result<String>) -> io::Result<ProcessObservation> {
+        // procfs can lose the task after opening stat. In that case read
+        // reports ESRCH instead of the ENOENT returned by path lookup.
+        const ESRCH: i32 = 3;
+        let raw = match stat {
             Ok(raw) => raw,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(ProcessObservation { terminal: true, raw: "absent (ENOENT)".into() });
+            Err(error) if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(ESRCH) => {
+                return Ok(ProcessObservation { terminal: true, raw: format!("absent ({error})") });
             }
             Err(error) => return Err(io::Error::new(error.kind(), format!("cannot inspect pid {pid}: {error}"))),
         };
@@ -261,6 +269,20 @@ mod tests {
         }
         fields.next().and_then(|parent| parent.parse::<u32>().ok()).ok_or_else(malformed)?;
         Ok(ProcessObservation { terminal: state == "Z", raw })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn procfs_disappearance_is_distinct_from_an_unreadable_or_live_child() {
+        for errno in [2, 3] {
+            assert!(linux_observation(42, Err(io::Error::from_raw_os_error(errno))).unwrap().terminal);
+        }
+        for errno in [1, 5, 13] {
+            assert!(linux_observation(42, Err(io::Error::from_raw_os_error(errno))).is_err());
+        }
+        assert!(linux_observation(42, Ok(String::new())).is_err());
+        assert!(!linux_observation(42, Ok("42 (test) S 1".into())).unwrap().terminal);
+        assert!(linux_observation(42, Ok("42 (test) Z 1".into())).unwrap().terminal);
     }
 
     #[cfg(target_os = "macos")]

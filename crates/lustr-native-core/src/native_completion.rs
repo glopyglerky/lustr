@@ -40,6 +40,9 @@ pub(crate) struct Functions {
 pub(crate) struct Inventory {
     provider: Functions,
     shipped: Functions,
+    provider_scanned: usize,
+    shipped_scanned: usize,
+    trait_defaults: usize,
     provider_structs: usize,
     provider_enums: usize,
     provider_impls: usize,
@@ -48,26 +51,81 @@ pub(crate) struct Inventory {
 }
 
 impl Inventory {
-    /// Run only on refusal. Using the same span ownership as the checker
-    /// keeps user modules distinct from both spliced and adapter sources.
-    pub(super) fn collect(p: &check::collect::Program) -> Box<Self> {
-        use check::generics::FnClass;
-        let mut counts = Box::<Self>::default();
-        for (i, function) in p.fns.iter().enumerate() {
-            let shipped = p.fn_shipped_crate(def::LocalDefId(i as u32)).is_some();
-            let bucket = if shipped { &mut counts.shipped } else { &mut counts.provider };
-            match p.gx.fn_class.get(i) {
-                Some(FnClass::Plain) => bucket.plain += 1,
-                Some(FnClass::Template) => bucket.templates += 1,
-                Some(FnClass::Stub) => bucket.stubs += 1,
-                Some(FnClass::Instance) => { bucket.instances += 1; continue; }
-                Some(FnClass::Closure | FnClass::TemplateClosure) => { bucket.closures += 1; continue; }
-                None => { bucket.unclassified += 1; continue; }
-            }
-            if !shipped && function.is_const {
-                counts.provider_const_fns += 1;
-            }
+    /// The driver assigns scan slots to items, impl methods and nested
+    /// functions in source order. Collection appends trait defaults, stubs,
+    /// instances and closure bodies. Reconcile both domains by identity before
+    /// selecting the declarations that own retained provider facts.
+    pub(super) fn reconcile(
+        p: &check::collect::Program, scanned: &[(usize, Option<usize>)],
+    ) -> Result<(Box<Self>, Vec<def::LocalDefId>), Error> {
+        use check::{collect::FnLoc, generics::FnClass};
+        let invalid = Error::Failed("native scan and collected declaration identities disagree");
+        if p.fns.len() < scanned.len() || p.fn_defs.len() != p.fns.len()
+            || p.gx.fn_class.len() != p.fns.len() {
+            return Err(invalid);
         }
+        let mut counts = Box::<Self>::default();
+        let mut provider = Vec::new();
+        // A language-trait stub borrows an arbitrary FnLoc. Its span cannot
+        // establish ownership. Require the collector's real method identity.
+        let mut stubs = BTreeMap::new();
+        for (&method, &id) in &p.gx.trait_method_stubs {
+            if stubs.insert(id, method).is_some() { return Err(invalid); }
+        }
+        for (i, function) in p.fns.iter().enumerate() {
+            let id = def::LocalDefId(i as u32);
+            let class = p.gx.fn_class[i];
+            let shipped = if class == FnClass::Stub {
+                let Some(method) = stubs.remove(&id) else { return Err(invalid); };
+                if let Some(t) = p.gx.trait_methods.get(&method) {
+                    if t.loc != function.loc { return Err(invalid); }
+                    p.fn_shipped_crate(id).is_some()
+                } else {
+                    if !p.gx.lang_method_sigs.contains_key(&method) { return Err(invalid); }
+                    true
+                }
+            } else {
+                p.fn_shipped_crate(id).is_some()
+            };
+            if let Some(&at) = scanned.get(i) {
+                let location = match function.loc {
+                    FnLoc::Item(n) => (n as usize, None),
+                    FnLoc::Impl(n, k) => (n as usize, Some(k as usize)),
+                    FnLoc::Nested(k) => (usize::MAX, Some(k as usize)),
+                    _ => return Err(invalid),
+                };
+                if at != location || !matches!(class, FnClass::Plain | FnClass::Template) {
+                    return Err(invalid);
+                }
+                if shipped {
+                    counts.shipped_scanned += 1;
+                } else {
+                    counts.provider_scanned += 1;
+                    if super::source_function(p, id) { provider.push(id); }
+                }
+            } else {
+                match class {
+                    FnClass::Template if matches!(function.loc, FnLoc::Trait(..))
+                        && p.gx.trait_methods.get(&p.fn_defs[i]).is_some_and(|t|
+                            t.loc == function.loc && t.def(&p.ast).body.is_some()) => counts.trait_defaults += 1,
+                    FnClass::Stub => {}
+                    FnClass::Instance if p.gx.instances.get(&id).is_some() => {}
+                    FnClass::Closure | FnClass::TemplateClosure
+                        if p.gx.closure_fns.get(&id) == Some(&p.fn_defs[i]) => {}
+                    _ => return Err(invalid),
+                }
+            }
+            let bucket = if shipped { &mut counts.shipped } else { &mut counts.provider };
+            match class {
+                FnClass::Plain => bucket.plain += 1,
+                FnClass::Template => bucket.templates += 1,
+                FnClass::Stub => { bucket.stubs += 1; continue; }
+                FnClass::Instance => { bucket.instances += 1; continue; }
+                FnClass::Closure | FnClass::TemplateClosure => { bucket.closures += 1; continue; }
+            }
+            if !shipped && function.is_const { counts.provider_const_fns += 1; }
+        }
+        if !stubs.is_empty() { return Err(invalid); }
         for item in &p.ast.items {
             if p.shipped_crate_at(item.span).is_some() { continue; }
             match &item.kind {
@@ -78,8 +136,41 @@ impl Inventory {
                 _ => {}
             }
         }
-        counts
+        Ok((counts, provider))
     }
+
+    /// Only unused, compiler-owned Option/Result templates and their
+    /// signature stubs can be absent from the provider's Rust metadata.
+    /// Actual dispatch, generated code and other splices still need support.
+    pub(super) fn unsupported(&self, p: &check::collect::Program, source: &str, providers: usize)
+        -> Option<&'static str>
+    {
+        if self.provider_scanned != providers || self.provider.templates != 0
+            || self.provider.stubs != 0 || self.provider.instances != 0 || self.provider.closures != 0 {
+            return Some("provider requires generic, nested or generated metadata");
+        }
+        if p.fns.len() == providers && p.shipped_ranges.is_empty() { return None; }
+        if self.shipped_scanned != self.shipped.templates || self.shipped.plain != 0
+            || self.shipped.instances != 0 || self.shipped.closures != 0
+            || !method_templates_only(p, source) {
+            return Some("shipped definitions require additional dependency or code metadata");
+        }
+        None
+    }
+}
+
+fn method_templates_only(p: &check::collect::Program, source: &str) -> bool {
+    let [(lo, hi, ty::lang::ShippedCrate::Core)] = p.shipped_ranges.as_slice() else { return false; };
+    let start = source.len() + usize::from(!source.ends_with('\n'));
+    *lo as usize == start && *hi > *lo && p.ast.lang_methods == (*lo, *hi)
+        && p.ast.shipped == p.shipped_ranges && p.std_fns.is_empty()
+        && p.ast.items.iter().all(|item| {
+            if p.shipped_crate_at(item.span).is_none() { return item.span.hi as usize <= source.len(); }
+            item.span.file == diag::FileId(0) && item.span.lo >= *lo && item.span.hi <= *hi
+                && matches!(&item.kind, ast::ItemKind::Impl(imp)
+                    if !imp.fns.is_empty() && imp.types.is_empty() && imp.consts.is_empty()
+                       && imp.fns.iter().all(|f| p.in_lang_methods(f.name_span)))
+        })
 }
 
 pub(crate) struct NamedDefinition {
@@ -565,7 +656,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
         || !p.body_items.is_empty()
         || !p.body_type_items.is_empty()
         || !p.std_fns.is_empty()
-        || !p.shipped_ranges.is_empty()
+        || !p.shipped_ranges.is_empty() && (generated || !method_templates_only(p, prepared.source()))
         || generated && !p.imported_crates.is_empty()
     {
         return Err(Error::Unintegrated("non-function definitions, nested syntax or additional lint obligations"));
@@ -574,11 +665,24 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
         return Err(Error::Failed("native root policy differs from its admitted source"));
     }
     let type_items = types.map_or(0, Types::item_count);
-    let additional_methods: usize = syntax.items.iter().filter_map(|item| match &item.kind {
-        ast::ItemKind::Impl(imp) if !imp.fns.is_empty() => Some(imp.fns.len() - 1),
-        _ => None,
-    }).sum();
-    if syntax.items.len() + additional_methods != p.fns.len() + type_items || p.fns.len() != prepared.accepted_bodies().len() {
+    // Keep original AST indices. The only excluded items are the validated
+    // compiler method block above. Every provider item must still be covered.
+    let mut declarations = 0;
+    let mut shipped_methods = 0;
+    for item in &syntax.items {
+        if !generated && !p.shipped_ranges.is_empty() && p.shipped_crate_at(item.span).is_some() {
+            let ast::ItemKind::Impl(imp) = &item.kind else { return Err(Error::Failed("unexpected shipped item")); };
+            shipped_methods += imp.fns.len();
+            continue;
+        }
+        declarations += match &item.kind {
+            ast::ItemKind::Impl(imp) => imp.fns.len().max(1),
+            _ => 1,
+        };
+    }
+    let bodies = prepared.accepted_bodies().len();
+    let stubs = if shipped_methods == 0 { 0 } else { p.gx.trait_method_stubs.len() };
+    if declarations != bodies + type_items || p.fns.len() != bodies + shipped_methods + stubs {
         return Err(Error::Unintegrated("the checked functions and type declarations do not cover the complete declaration set"));
     }
     let mut functions = Vec::new();

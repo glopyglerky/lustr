@@ -7006,3 +7006,50 @@ fn main() {
         f.compare_library_readers(label, "model", "api", &main, &binary, expected.as_bytes());
     }
 }
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_library_inventory_excludes_only_unused_shipped_methods() {
+    let f = Fixture::new("inventory-splice");
+    f.source("Cargo.toml", "[package]\nname=\"reader\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n[dependencies]\nmodel={path=\"model\"}\n");
+    f.source("model/Cargo.toml", "[package]\nname=\"model\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+    let provider = r#"#![no_std]
+/// The caller may first inspect Option::is_some.
+pub const fn observed(n: u64) -> u64 { n }
+pub struct Offer { pub is_some: bool }
+impl Offer { pub fn fits(self) -> bool { self.is_some } }
+"#;
+    let reader = r#"const N: u64 = model::observed(42);
+fn main() {
+    let x = model::Offer { is_some: true };
+    let ok: bool = x.fits();
+    println!("{} {}", N, ok);
+}
+"#;
+    f.source("model/src/lib.rs", provider);
+    f.source("src/main.rs", reader);
+    f.succeeds("check", f.native_cargo().args(["check", "--offline"]));
+    let run = ["run", "--offline", "--quiet"];
+    assert_eq!(f.succeeds("run", f.native_cargo().args(run)).stdout, b"42 true\n");
+    let binary = f.root.join("target/debug/reader");
+    let previous = std::fs::read(&binary).unwrap();
+    for (label, new_provider, new_reader, expected) in [
+        ("consumer", provider.to_string(), reader.replace("ok: bool", "ok: u8"), "L0110"),
+        ("provider", provider.replace("-> u64 { n }", "-> u64 { true }"), reader.to_string(), "L0110"),
+        ("generic", format!("{provider}impl Offer {{ pub fn id<T>(x: T) -> T {{ x }} }}\n"), reader.to_string(), "UnintegratedInventory"),
+        ("unrepresented", format!("{provider}pub enum Decision {{ Yes, No }}\n"), reader.to_string(), "complete declaration set"),
+    ] {
+        f.source("model/src/lib.rs", &new_provider);
+        f.source("src/main.rs", &new_reader);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{err}");
+            assert!(err.contains(expected), "{label}: {err}");
+            assert_eq!(std::fs::read(&binary).unwrap(), previous);
+        }
+    }
+    f.source("model/src/lib.rs", &provider.replace("{ self.is_some }", "{ !self.is_some }"));
+    f.source("src/main.rs", reader);
+    assert_eq!(f.succeeds("relink", f.native_cargo().args(run)).stdout, b"42 false\n");
+}
