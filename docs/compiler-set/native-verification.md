@@ -173,11 +173,10 @@ by zero, emitting an unguarded LLVM `udiv` would introduce undefined
 behavior. A caller does not get to assume that the provider checked its
 inputs. The caller must have the matching provider in the same worker.
 
-For linked imports using 8-bit or 16-bit integers, use the default Linux
-x86-64 Cargo development profile with full debug information. This path
-can emit the Rust LLVM call signature directly. C extension attributes
-differ on these types. A request that requires the C adapter cannot
-reuse approval from the LLVM path. Metadata-only checking also handles
+On Linux x86-64 GNU, Cargo executables with 8-bit or 16-bit integer
+imports use direct LLVM calls with the provider's Rust signature. The C
+adapter would impose incompatible sign or zero extension. This applies
+with and without debug information. Metadata-only checking also handles
 128-bit integer signatures. Linked 128-bit calls remain unsupported.
 
 ## Installed controls
@@ -206,6 +205,117 @@ a verification contract. The raw JSON lines omit process IDs. The workspace
 report carries their uncompressed SHA-256 digest. Cargo no-ops did no
 compiler work. Provider type changes invalidated consumers. Rejected edits
 preserved the previous binary and repairs were compiled and executed.
+
+## Checked constants across library boundaries
+
+The [driver-free installation](evidence/native-verification-20261227/native-a09ee0d4.json)
+at `a09ee0d4` was paired with [blueFe `0cf9a499`](https://github.com/glopyglerky/blueFe/commit/0cf9a4995c98b8451883bdaafcf7d498356ce578).
+This example exercises arithmetic, both branches of a short-circuit
+guard and a cross-crate compile-time call.
+
+```rust
+// Provider
+pub const fn fits(limit: u64, used: u64, reserved: u64) -> bool {
+    used <= limit && reserved <= limit - used && reserved <= limit.div_ceil(2)
+}
+```
+
+```rust
+// Consumer with a dependency named api
+const FITS: bool = api::fits(5, 1, 3);
+fn main() {
+    assert!(FITS);
+    assert_eq!(FITS, api::fits(5, 1, 3));
+    assert!(!api::fits(5, 3, 3));
+}
+```
+
+The producer checks the original control flow before publishing an
+expression. The first comparison protects subtraction. Comparing
+`reserved` against the rounded half uses `n - (n >> 1)`, which works at
+`u64::MAX`. The [Verus check](evidence/native-verification-20261227/verus-a09ee0d4.json)
+covers the arithmetic identity and its equivalence to testing both
+`used + reserved <= limit` and `2 * reserved <= limit + 1` over mathematical
+integers. The complete run verified 31 obligations and rejected 25
+mutations. This is a proof of selected properties, including the
+arithmetic argument.
+
+A [separate translation check](evidence/native-verification-20261227/partition-a09ee0d4.json)
+binds the verified source to the optimized provider archive and its
+consumer executable. The same 35 bytes implement `fits` in both.
+The [checker](../../tools/verification/abi/partition.py) decodes the
+register operations and condition flags, then asks Z3 whether **any**
+three `u64` arguments produce a different return byte from the two
+inequalities above. Using 65 bits for the specification keeps both
+sums exact. Z3 found no counterexample. It found counterexamples after
+reversing the borrow test, changing the amount subtracted and inverting
+the last comparison, each in isolation.
+
+The claim covers that one linked function. It assumes System V AMD64
+arguments, a valid return address, immutable code and correct behavior
+of the ELF reader, instruction model and solver. It excludes the caller,
+startup, loader and other generated functions. The ordinary purity
+record continues to say `backend_verified: false`.
+
+To repeat the calculation with the same Z3 executable, set `Z3` to its
+path. The first command uses the archived bytes. The second also builds
+the fixture with a driver-free package, checks the dependency and
+executable hashes, and extracts fresh bytes from both ELF files.
+
+```sh
+python3 tools/verification/abi/partition.py --z3 "$Z3" --replay docs/compiler-set/evidence/native-verification-20261227/partition-a09ee0d4.json
+python3 tools/verification/abi/partition.py --z3 "$Z3" --kit "$LUSTR_KIT"
+```
+
+For supported constant functions the compiler can infer totality from
+the current checked bodies even when an ordinary function shares the
+provider. A failed inference cannot authorize an operation. Only explicit
+verification publishes proof records. The native reader validates the
+typed instructions recovered from metadata and shares them across calls,
+charging each evaluation against its work budget. The independent Rust
+reader consumes the same provider's compile-time MIR. Both readers check
+signed minima, unsigned maxima, boolean and character literals, changed
+thresholds and repairs. General constant evaluation remains open.
+
+[Cargo history](evidence/native-verification-20261227/cargo-a09ee0d4.jsonl.gz)
+covers 41 stages, each checked and built by both compilers. In the native
+lane, 40 of 82 requests were expected refusals and the worker produced
+54 proof records. The SDK lane rejected four type errors. Reversing the
+guard or changing the subtrahend produced neither a new artifact nor a
+proof in the native lane. The previous binary stayed intact. The repair
+proved both the provider and the unchanged consumer. See the
+[two-target workspace](evidence/native-verification-20261227/workspace-a09ee0d4.json),
+[pairing](evidence/native-verification-20261227/pairing-a09ee0d4.json) and
+[frame history](evidence/native-verification-20261227/frames-a09ee0d4.jsonl.gz).
+
+Run the [history replay](evidence/native-verification-20261227/replay-proofs.py)
+from the repository root to check the provider and client source digests,
+proof edges, output identities and preserved binaries. It also changes one
+digest at a time to check rejection of inconsistent records. This checks
+a trusted snapshot. To regenerate proofs from source, use the blueFe
+workspace runner above.
+
+```sh
+python3 docs/compiler-set/evidence/native-verification-20261227/replay-proofs.py
+```
+
+In a separate private test, two unchanged provider functions were built
+as dependencies of one consumer. Lustr and the independent SDK checked
+five constants and ran the linked calls against 16 boolean cases and
+42,875 integer triples per execution in development and release. The
+SDK also compiled the source independently for comparison. The public
+record contains counts and tool identities, with private source omitted.
+The full library still refuses both check and build. Its declaration
+inventory includes 42 structs, 23 enums, 44 impls and 39 provider templates.
+
+The [installed tests](../../tests/compiler_contract.rs) compare narrow
+integer arguments and results with an independent Rust program,
+including stack arguments, an aborting profile and an optimized build.
+Disabling direct calls in a fresh consumer worker must fail before
+publishing an executable. The [separate backend check](evidence/native-verification-20261227/abi-a09ee0d4.json)
+exercised six functions over 13,344,768 input/function pairs. The
+retained metadata campaign compared 6,815,952 runtime results. These
+checks leave other signatures and programs unqualified.
 
 ## Nested records, constant arguments and guarded debits
 

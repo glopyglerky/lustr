@@ -25,6 +25,15 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 28, `a09ee0d4` with blueFe `0cf9a499`. P1/P2 publish typed
+scalar constant expressions and use direct Rust calls for narrow integers
+in development and release executables. P4/P5 check guarded subtraction
+and rounded halves across crates. One optimized predicate has a separate
+symbolic check over its linked function bytes. See [installed tests and limits](native-verification.md#checked-constants-across-library-boundaries).
+P9 [timings](../../README.md#cold-and-warm-compilation-compared-with-lust-and-native-rust)
+are from the optimized `17959dea` package. Both fresh and edited build
+intervals against Lust include 1×. Full coverage remains open.
+
 December 27, `c4b2ef83` with blueFe `e8a9114b`. P1/P2 now carry nested
 generic records, tuples and checked scalar parameter returns through
 native metadata. P4/P5 cover guarded unsigned debits and increasing
@@ -432,6 +441,17 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 28, `a09ee0d4` with blueFe `0cf9a499`. The wider installed
+suite reported 86 of 108 passes (one early return without the optional
+macro host), retaining the same 22 failures. The combined
+consumer and 21 standalone tests passed in both profiles. The full
+provider still fails publication. P1/P2 must carry the multi-file
+provider's own paths, reexports, enums, generic bodies and methods
+through both readers without exporting spliced definitions. Extend
+P4–P6 to resource invariants, general loop proofs, lowering and backend
+correctness, arbitrary suspension and macro execution. P9 still needs
+repeatable improvements on fresh and edited builds across projects.
 
 December 27, `c4b2ef83` with blueFe `e8a9114b`. The reduced public
 constant identity function now works in both readers and the unchanged

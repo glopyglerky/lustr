@@ -1,0 +1,99 @@
+{
+  "ar_sha256": "c43dcd1bf79f4df283e4599a1c9ef6c0d71d68d74b1a276fd748a7c4f98eb96b",
+  "assumptions": "System V AMD64 integer arguments, valid return address, immutable text, ELF reader, instruction model and solver",
+  "cargo_args": [
+    "build",
+    "--release",
+    "--frozen",
+    "--jobs",
+    "1",
+    "--message-format=json"
+  ],
+  "checker_sha256": "01b24233f9a69f185b31f1dc33a10078e9362672e317e9a8e818487d420942b8",
+  "claim": "For all u64 triples, AL equals (used + reserved <= limit && 2 * reserved <= limit + 1) in mathematical integers",
+  "fixture_sha256": {
+    "Cargo.lock": "2e7f5fe6a5316310367164c6827122c34d6eff926bfd4ccfb31d984922559eba",
+    "Cargo.toml": "c35a4cc2372ddce5402769cc01adb97f7abf1542977badbbc4f791f8112bda0b",
+    "policy/Cargo.toml": "19f236c89d6517c506e230b0a8ab05010ff5d3461df21105def53d3efaf9a3f3",
+    "policy/src/lib.rs": "a6aacc33b5b16ab6ebb2d455fb2cc75ba75c1af5862b4ccd87ec8e10649f04f7",
+    "src/main.rs": "73503582c7973ac4dc3398861e292f2e408530c5cb2e92175d09baea4f89f551"
+  },
+  "full_backend_verified": false,
+  "member_sha256": "5dd2a0e75f87fba2aa39ee85d76b27b19f6ee34e78540d7be4a9df8a093c40ab",
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "c2966b09312206276995a6589731494f54b9cd6a3e93cd5fa6d9fd054650de17",
+      "bin/lust-core": "bc02b618597f87d619e3735c62799e4d331e9722ee959687981f3a3d9c6437d6",
+      "bin/lustr": "5885523939991fd88b7276cc48cd2d382a5b54c0134a41a80e71c2e362fd4182",
+      "lib/liblustr_native_core.so": "b248d96a4bcd79042614018289e326a303e7281c392c66fa9d4c90bad9fecba0"
+    },
+    "source_commit": "a09ee0d4aa2e3ce2bbe3002ea90893e5fd892bae",
+    "source_tree": "3386a3e48aa6aa29299f61672d9dc06810bea0bc"
+  },
+  "proofs": [
+    {
+      "artifact_sha256": [
+        "db7ec97228386d83296369287e4f47c90a7754726e9112f1482507bc44f75829",
+        "c57a5664150918ebe0fbec1a65c00c17ebcb91eeee2853c242b36640bc981b8a"
+      ],
+      "backend_verified": false,
+      "blocks": 6,
+      "checked": 1,
+      "crate": "policy",
+      "dependencies": [],
+      "functions": 1,
+      "mode": "build",
+      "root_source_sha256": "a6aacc33b5b16ab6ebb2d455fb2cc75ba75c1af5862b4ccd87ec8e10649f04f7",
+      "schema": "lustr-purity-v1",
+      "scope": "scalar-ir-total-pure"
+    },
+    {
+      "artifact_sha256": [
+        "bd2fc887306dfcf15fc66fc9a9ec9b23524daa4ad1817329cf23cc8a06541492"
+      ],
+      "backend_verified": false,
+      "blocks": 2,
+      "checked": 1,
+      "crate": "client",
+      "dependencies": [
+        {
+          "archive_sha256": "db7ec97228386d83296369287e4f47c90a7754726e9112f1482507bc44f75829",
+          "metadata_input_sha256": "c57a5664150918ebe0fbec1a65c00c17ebcb91eeee2853c242b36640bc981b8a"
+        }
+      ],
+      "functions": 1,
+      "mode": "build",
+      "root_source_sha256": "73503582c7973ac4dc3398861e292f2e408530c5cb2e92175d09baea4f89f551",
+      "schema": "lustr-purity-v1",
+      "scope": "scalar-ir-total-pure"
+    }
+  ],
+  "readobj_sha256": "9e02b07315a0780d0b4a32570dee1e0daad7921c43fd180830b1ddd407c27343",
+  "schema": "lustr-linked-partition-v1",
+  "solver": {
+    "code": "4889f84829f00f93c14839c20f96c04889fe48d1ee4829f74839fa0f96c220c820d0c3",
+    "counterexample": "unsat",
+    "mutations": {
+      "inverted-half": "sat",
+      "reversed-borrow": "sat",
+      "wrong-remaining": "sat"
+    },
+    "query_sha256": "dd204be9e3c9c727ea715aa29b87070777c7f1187eab64411fa5283da5635711",
+    "z3_sha256": "e583c4186a45e72411fa2cb2048401eed03f0f8e5f24694676a8f6271a50b765"
+  },
+  "symbol": "_RNvCs3v22bFplL6v_6policy4fits",
+  "trace": [
+    {
+      "engine": "lust",
+      "entry": "daemon"
+    },
+    {
+      "engine": "lust",
+      "entry": "daemon"
+    }
+  ]
+}

@@ -1,0 +1,356 @@
+{
+  "all_u8_debit_pairs": 65536,
+  "bluefe": {
+    "commit": "0cf9a4995c98b8451883bdaafcf7d498356ce578",
+    "frames": 20,
+    "native_proof_records": 54,
+    "tests": {
+      "pairing": 31,
+      "project": 3,
+      "solver": 5,
+      "verification": 18
+    },
+    "verification": 164,
+    "workspace_targets": 2
+  },
+  "combined": {
+    "capacity_cases": 42875,
+    "commands": {
+      "debug-build": 0,
+      "debug-build-run": 0,
+      "debug-build-sdk": 0,
+      "debug-build-sdk-run": 0,
+      "debug-check": 0,
+      "debug-check-sdk": 0,
+      "reference": 0,
+      "reference-run": 0,
+      "release-build": 0,
+      "release-build-run": 0,
+      "release-build-sdk": 0,
+      "release-build-sdk-run": 0,
+      "release-check": 0,
+      "release-check-sdk": 0
+    },
+    "compile_time_constants": 5,
+    "compiler_sha256": "bc02b618597f87d619e3735c62799e4d331e9722ee959687981f3a3d9c6437d6",
+    "control_cases": 16,
+    "entry_sha256": "5885523939991fd88b7276cc48cd2d382a5b54c0134a41a80e71c2e362fd4182",
+    "private_source": true,
+    "providers": 2,
+    "trace": [
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      }
+    ]
+  },
+  "default_tests": 109,
+  "full_backend_verified": false,
+  "full_rust_coverage": false,
+  "installed_passed": [
+    "cargo_native_async_captures_imported_method_receiver_between_polls",
+    "cargo_native_async_polls_and_cancels_retained_frames",
+    "cargo_native_async_resumes_only_the_selected_child",
+    "cargo_native_async_resumes_sequential_children_and_drops_live_locals",
+    "cargo_native_const_ceil_half_preserves_full_width_without_panic_runtime",
+    "cargo_native_const_literals_preserve_scalar_width_and_signed_minima",
+    "cargo_native_const_partition_uses_guarded_debits_and_rounded_halves",
+    "cargo_native_const_predicates_preserve_operands_types_and_edits",
+    "cargo_native_const_projections_evaluate_in_both_readers_after_edits",
+    "cargo_native_generic_records_substitute_across_crates_and_edits",
+    "cargo_native_library_exports_narrow_rust_integers",
+    "cargo_native_library_inventory_separates_templates_from_generated_instances",
+    "cargo_native_multiple_inherent_impls_keep_method_identity_after_reordering",
+    "cargo_native_named_records_cross_a_renamed_dependency_and_track_field_edits",
+    "cargo_native_named_records_have_typed_fields_in_rust_metadata",
+    "cargo_native_nested_records_preserve_applied_types_and_forward_references",
+    "cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs",
+    "cargo_native_pure_countdown_steps_require_current_lower_bounds",
+    "cargo_native_pure_countdowns_require_guarded_descent_on_every_iteration",
+    "cargo_native_pure_debits_require_the_same_balance_and_charge_on_every_path",
+    "cargo_native_pure_increasing_loops_require_space_for_every_step",
+    "cargo_native_pure_library_checks_guards_before_emitting_division",
+    "cargo_native_record_identity_and_moves_survive_same_shape_imports",
+    "cargo_native_verified_wide_arithmetic_links_without_panic_helpers",
+    "native_startup_preserves_cleanup_and_retained_graph_checks"
+  ],
+  "installed_suite": {
+    "early_returns": [
+      "cargo_native_consumer_tracks_a_host_proc_macro"
+    ],
+    "exercised_successes": 85,
+    "failed": [
+      "cargo_builds_a_host_proc_macro_with_the_pinned_compiler",
+      "cargo_compiles_foreign_functions_attributes_strings_and_callbacks",
+      "cargo_freestanding_executable_combines_native_objects_and_rust",
+      "cargo_generic_library_uses_rust_metadata_and_lust_scalar_code",
+      "cargo_libraries_with_unrepresented_native_metadata_keep_default_profiles",
+      "cargo_library_accepts_an_explicit_rust_archive",
+      "cargo_preserves_unions_crate_policies_and_target_features",
+      "cargo_retains_only_proven_local_impl_facts_across_client_edits",
+      "cargo_runs_proc_macro_unit_tests_with_the_matching_rust_runtime",
+      "cargo_static_library_combines_native_objects_with_rust_async_code",
+      "installed_rust_driver_handles_ordinary_cargo_options_outside_the_native_adapter",
+      "installed_rust_reports_the_requested_non_host_target",
+      "mixed_cargo_keeps_native_integer_signatures_across_rust_async_calls",
+      "mixed_cargo_link_reuse_tracks_transitive_rust_archives",
+      "mixed_native_function_retains_original_rust_type_alias",
+      "ordinary_cargo_checks_unsafe_in_the_pinned_rust_compiler",
+      "ordinary_cargo_compiles_a_native_function_with_rust_async_code",
+      "ordinary_cargo_resolves_transitive_rust_metadata",
+      "ordinary_cargo_retains_native_conditional_bodies_in_a_mixed_program",
+      "ordinary_cargo_runs_mixed_procedural_macros_once",
+      "ordinary_cargo_uses_the_rust_context_for_unrepresented_dependencies",
+      "rust_attribute_named_test_can_change_the_mixed_crate_namespace"
+    ],
+    "passed": [
+      "cargo_compiles_the_original_async_callers_without_the_rust_driver",
+      "cargo_debug_test_units_keep_module_locations_and_rebuild_on_edits",
+      "cargo_discovery_accepts_freestanding_link_settings",
+      "cargo_documentation_tests_use_native_link_and_check_requests",
+      "cargo_library_retains_multiple_renamed_dependencies",
+      "cargo_local_reference_family_preserves_lifetimes_and_definition_order",
+      "cargo_native_async_captures_imported_method_receiver_between_polls",
+      "cargo_native_async_polls_and_cancels_retained_frames",
+      "cargo_native_async_resumes_only_the_selected_child",
+      "cargo_native_async_resumes_sequential_children_and_drops_live_locals",
+      "cargo_native_bool_char_signatures_are_distinct_from_same_width_integers",
+      "cargo_native_const_ceil_half_preserves_full_width_without_panic_runtime",
+      "cargo_native_const_literals_preserve_scalar_width_and_signed_minima",
+      "cargo_native_const_partition_uses_guarded_debits_and_rounded_halves",
+      "cargo_native_const_predicates_preserve_operands_types_and_edits",
+      "cargo_native_const_projections_evaluate_in_both_readers_after_edits",
+      "cargo_native_consumer_tracks_a_host_proc_macro",
+      "cargo_native_debug_describes_scoped_sync_storage",
+      "cargo_native_generic_records_substitute_across_crates_and_edits",
+      "cargo_native_inherent_methods_keep_owner_and_move_receiver",
+      "cargo_native_library_exports_narrow_rust_integers",
+      "cargo_native_library_inventory_separates_templates_from_generated_instances",
+      "cargo_native_library_keeps_crlf_source_and_rust_metadata",
+      "cargo_native_multiple_inherent_impls_keep_method_identity_after_reordering",
+      "cargo_native_named_records_cross_a_renamed_dependency_and_track_field_edits",
+      "cargo_native_named_records_have_typed_fields_in_rust_metadata",
+      "cargo_native_nested_records_preserve_applied_types_and_forward_references",
+      "cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs",
+      "cargo_native_pure_countdown_steps_require_current_lower_bounds",
+      "cargo_native_pure_countdowns_require_guarded_descent_on_every_iteration",
+      "cargo_native_pure_debits_require_the_same_balance_and_charge_on_every_path",
+      "cargo_native_pure_increasing_loops_require_space_for_every_step",
+      "cargo_native_pure_library_checks_guards_before_emitting_division",
+      "cargo_native_record_identity_and_moves_survive_same_shape_imports",
+      "cargo_native_release_thin_lto_and_strip_follow_the_profile",
+      "cargo_native_tests_register_only_items_and_compare_sequences_once",
+      "cargo_native_verified_wide_arithmetic_links_without_panic_helpers",
+      "cargo_preserves_bool_and_char_associated_referents",
+      "cargo_preserves_original_function_documentation_in_rust_metadata",
+      "cargo_preserves_the_implementation_outlives_clause",
+      "cargo_runs_a_selected_integration_test_target",
+      "cargo_runs_the_crates_custom_test_main",
+      "cargo_selects_library_unit_test_source",
+      "cargo_std_library_retains_a_native_no_std_dependency",
+      "cargo_test_links_a_native_dev_dependency",
+      "cargo_tests_a_no_std_library_with_the_core_prelude",
+      "default_cargo_debug_records_native_enum_variants",
+      "default_cargo_links_debug_from_a_native_no_std_provider",
+      "default_cargo_links_debug_from_a_native_standard_provider",
+      "default_cargo_test_reports_native_termination",
+      "default_debug_cargo_preserves_unwind_behavior",
+      "host_discovery_uses_the_installed_native_facts_without_a_child",
+      "large_valid_native_argument_lists_use_the_original_process",
+      "native_debug_distinguishes_zero_sized_function_items_from_pointers",
+      "native_debug_records_iterator_storage_after_cargo_edits",
+      "native_file_tests_preserve_single_execution",
+      "native_library_conditional_bodies_and_deny_unsafe_code",
+      "native_library_inactive_modules_do_not_request_shipped_functions",
+      "native_library_instance_edits_keep_source_slots_and_body_checks_distinct",
+      "native_library_selection_survives_process_startup",
+      "native_nested_derived_debug_preserves_type_parameter_bounds",
+      "native_output_failure_does_not_become_success",
+      "native_startup_preserves_cleanup_and_retained_graph_checks",
+      "no_std_child_macro_tracks_the_crate_root_alloc_binding",
+      "no_std_module_extern_macros_do_not_escape_to_the_prelude",
+      "ordinary_cargo_checks_and_links_associated_lifetimes_across_native_crates",
+      "ordinary_cargo_checks_release_profile_cfg",
+      "ordinary_cargo_executes_native_tests_with_libtest",
+      "ordinary_cargo_links_a_transitive_native_library",
+      "ordinary_cargo_links_code_from_the_same_crate_as_an_associated_type",
+      "ordinary_cargo_links_rust_debug_information",
+      "ordinary_cargo_preserves_build_script_cfg_across_edits",
+      "ordinary_cargo_preserves_resolved_features",
+      "ordinary_cargo_preserves_unsized_referents_of_associated_types",
+      "ordinary_cargo_resolves_a_renamed_dependency_feature",
+      "ordinary_cargo_uses_generated_build_script_inputs",
+      "ordinary_cargo_uses_the_outer_lock_for_path_dependencies",
+      "ordinary_cargo_uses_the_same_cfg_flags_for_discovery_and_compilation",
+      "public_entries_keep_ambiguous_daemon_failures_terminal",
+      "retained_debug_edits_restore_indirect_abi_edges",
+      "rustc_compiles_anonymous_stdin_with_its_original_source_behavior",
+      "rustc_consumes_a_rust_archive_with_embedded_metadata",
+      "rustc_preserves_an_explicit_host_target_and_uncolored_diagnostics",
+      "rustc_preserves_doctest_stdin_paths_and_diagnostic_lines",
+      "rustc_reads_line_based_argument_files_before_handling_requests",
+      "rustc_resolves_transitive_rust_archives_without_metadata_sidecars"
+    ]
+  },
+  "linked_bool_char_input_function_pairs": 13344768,
+  "linked_partition": {
+    "argument_bits": [
+      64,
+      64,
+      64
+    ],
+    "function_bytes": 35,
+    "mutation_counterexamples": 3
+  },
+  "metadata_encoder_tests": 14,
+  "native_campaign": {
+    "lust_core": 446,
+    "retained_runtime_results": 6815952,
+    "revision": "a09ee0d4aa2e3ce2bbe3002ea90893e5fd892bae"
+  },
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "c2966b09312206276995a6589731494f54b9cd6a3e93cd5fa6d9fd054650de17",
+      "bin/lust-core": "bc02b618597f87d619e3735c62799e4d331e9722ee959687981f3a3d9c6437d6",
+      "bin/lustr": "5885523939991fd88b7276cc48cd2d382a5b54c0134a41a80e71c2e362fd4182",
+      "lib/liblustr_native_core.so": "b248d96a4bcd79042614018289e326a303e7281c392c66fa9d4c90bad9fecba0"
+    },
+    "source_commit": "a09ee0d4aa2e3ce2bbe3002ea90893e5fd892bae",
+    "source_tree": "3386a3e48aa6aa29299f61672d9dc06810bea0bc"
+  },
+  "performance_qualified": false,
+  "platform": {
+    "debug": {
+      "trace": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ]
+    },
+    "library_build": {
+      "inventory": {
+        "collected": 1354,
+        "files": 24,
+        "provider": {
+          "closures": 5,
+          "instances": 3,
+          "plain": 76,
+          "stubs": 0,
+          "templates": 39,
+          "unclassified": 0
+        },
+        "provider_const_fns": 17,
+        "provider_enums": 23,
+        "provider_impls": 44,
+        "provider_structs": 42,
+        "provider_traits": 0,
+        "scanned": 1169,
+        "shipped": {
+          "closures": 12,
+          "instances": 73,
+          "plain": 784,
+          "stubs": 73,
+          "templates": 289,
+          "unclassified": 0
+        }
+      },
+      "status": 101
+    },
+    "library_check": {
+      "inventory": {
+        "collected": 1291,
+        "files": 24,
+        "provider": {
+          "closures": 5,
+          "instances": 0,
+          "plain": 76,
+          "stubs": 0,
+          "templates": 39,
+          "unclassified": 0
+        },
+        "provider_const_fns": 17,
+        "provider_enums": 23,
+        "provider_impls": 44,
+        "provider_structs": 42,
+        "provider_traits": 0,
+        "scanned": 1169,
+        "shipped": {
+          "closures": 0,
+          "instances": 25,
+          "plain": 784,
+          "stubs": 73,
+          "templates": 289,
+          "unclassified": 0
+        }
+      },
+      "status": 101
+    },
+    "passed_per_profile": 21,
+    "private_source": true,
+    "release": {
+      "trace": [
+        {
+          "engine": "lust",
+          "entry": "daemon"
+        }
+      ]
+    },
+    "same_tests_as_sdk": true
+  },
+  "profile": "debug",
+  "schema": "lustr-native-library-evidence-v1",
+  "universal_verification": false,
+  "verus": {
+    "mutations_rejected": 25,
+    "verified": 31
+  }
+}
