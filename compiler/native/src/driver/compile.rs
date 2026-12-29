@@ -2949,6 +2949,7 @@ impl PreparedRequest<'_> {
         }) { return None; }
         let mut used = program.resolved.as_ref()?.executable_import_uses.clone()?;
         used.extend(program.const_imports.iter().copied());
+        used.extend(program.ast.constant_routes.iter().copied());
         let caches = &self.session.caches;
         for &slot in &self.session.front.fn_slot {
             if let Some(Some(reads)) = caches.slot_reads.get(slot as usize) {
@@ -3128,6 +3129,7 @@ fn update_imported_generation(session: &mut Session, definitions: &dyn super::im
         None => Generation::Inputs(definitions.dependencies()),
     };
     if session.imported_generation.as_ref().is_some_and(|previous| *previous != generation) {
+        session.imported_epoch = session.imported_epoch.checked_add(1).expect("import generation exhausted");
         // Recollect signatures from the new metadata. Keep the slots, types,
         // and read sets: the normal full-mode walk reuses bodies whose
         // signature and other dependencies still hold.
@@ -3996,6 +3998,13 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     // slots. Body hashes do not hold the fn's line, so a shift does not move it.
     let const_fns = {
         let mut h = crate::intern::FxHasher::default();
+        // Generated instances and closure slots can bake imported values
+        // into their IR even when no local token moved. Include the session's
+        // exact import generation in the same read-replay gate as const fn
+        // edits. A check must not consume the next build's invalidation.
+        if session.imported_epoch != 0 {
+            std::hash::Hash::hash(&session.imported_epoch, &mut h);
+        }
         for (i, &(item, sub)) in front.fn_loc.iter().enumerate().take(fn_count) {
             if fn_def_at(&front.ast, item, sub).qual.is_const {
                 std::hash::Hash::hash(&(i, body_hashes_all.get(i)), &mut h);
@@ -5490,7 +5499,7 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
     let layout_tag = cgen::layout_phase();
     cgen::clear_extern_pool();
     let library_llvm = library_functions.as_deref().map_or_else(Default::default, |functions| {
-        super::library::completion::llvm_scalar_bodies(functions)
+        super::library::completion::llvm_scalar_bodies(&program, functions)
     });
     let (outs, cg_noted): (Vec<_>, Vec<_>) = par_map(&bodies, |(i, b)| {
         check::derive_delta::scoped(program.record_reads, || {

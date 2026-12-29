@@ -195,6 +195,50 @@ struct Installed {
     metadata_reader: metadata_query::MetadataReader,
 }
 
+// Bound resident memory even for the 200 MiB LLVM library. Each byte must
+// still match the receipt, including the end of the last partial buffer.
+fn archive_input_matches(
+    mut reader: impl std::io::Read,
+    expected_size: u64,
+    expected_hash: &str,
+    buffer: &mut [u8],
+) -> std::io::Result<bool> {
+    if buffer.is_empty() {
+        return Ok(false);
+    }
+    let mut remaining = expected_size;
+    let mut digest = Sha256::new();
+    while remaining != 0 {
+        let len = remaining.min(buffer.len() as u64) as usize;
+        reader.read_exact(&mut buffer[..len])?;
+        digest.update(&buffer[..len]);
+        remaining -= len as u64;
+    }
+    if reader.read(&mut buffer[..1])? != 0 {
+        return Ok(false);
+    }
+    let actual: String = digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(actual == expected_hash)
+}
+
+#[test]
+fn archive_receipt_rejects_changes_truncation_and_extra_bytes() {
+    let bytes = b"abcde";
+    let expected = hash(bytes);
+    let matches = |input: &[u8]| archive_input_matches(input, 5, &expected, &mut [0; 2]);
+    assert!(matches(bytes).unwrap());
+    assert!(!matches(b"abcdE").unwrap());
+    assert!(!matches(b"abcdef").unwrap());
+    assert_eq!(
+        matches(b"abcd").unwrap_err().kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+}
+
 struct ArchiveToolInput {
     path: PathBuf,
     size: u64,
@@ -272,9 +316,12 @@ impl Installed {
 
     fn verify_archive_tools(&self) -> Result<(), String> {
         self.archive_verification.get_or_init(|| {
+            let mut buffer = vec![0; 128 * 1024];
             for tool in &self.archive_inputs {
-                let data = fs::read(&tool.path).map_err(|error| format!("artifact tool closure {}: {error}", tool.path.display()))?;
-                if data.len() as u64 != tool.size || hash(&data) != tool.sha256 {
+                let matches = fs::File::open(&tool.path)
+                    .and_then(|file| archive_input_matches(file, tool.size, &tool.sha256, &mut buffer))
+                    .map_err(|error| format!("artifact tool closure {}: {error}", tool.path.display()))?;
+                if !matches {
                     return Err("artifact tool closure differs from original exact bytes".into());
                 }
             }
@@ -427,7 +474,7 @@ impl Owner {
             }
             self.installed.unchanged()?;
             if !check {
-                if self.imported.as_ref().is_some_and(|imported| !imported.has_direct_scalar_abi(req.library_options.debug.native_rust())) {
+                if self.imported.as_ref().is_some_and(|imported| !imported.has_direct_scalar_abi(cfg!(feature = "exclusive-native") || req.library_options.debug.native_rust())) {
                     response.code = 4;
                     response.stderr = "error: unrepresented linked integer ABI in Cargo extern metadata\n".into();
                     report["phase"] = json!("native-completion");

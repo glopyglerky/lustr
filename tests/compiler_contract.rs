@@ -7556,3 +7556,113 @@ fn cargo_native_public_aliases_keep_generic_record_identity() {
     f.source("src/main.rs", &consumer.replace("field", "renamed").replace("42u32", "43u32"));
     f.compare_library_readers("edit", "provider", "model", &main, &exe, b"43\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_reexport_follows_original_constant_across_three_crates() {
+    let f = Fixture::new("constant-forward");
+    f.source("Cargo.toml", "[package]\nname='dep_program'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nprovider={path='provider'}\n");
+    f.source("provider/Cargo.toml", "[package]\nname='provider'\nversion='0.1.0'\nedition='2024'\n[dependencies]\nvalue={path='../value'}\n");
+    f.source("value/Cargo.toml", "[package]\nname='value'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("provider/src/lib.rs", "#![no_std]\npub use value::OFFSET;\n");
+    let source = r#"
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn mask(input: u16) -> u16 { input ^ 19 }
+
+async fn evaluate() -> u16 {
+    let input = std::future::ready(42).await;
+    mask(input) ^ provider::OFFSET
+}
+
+fn main() {
+    let mut task = pin!(evaluate());
+    let mut context = Context::from_waker(Waker::noop());
+    let Poll::Ready(value) = task.as_mut().poll(&mut context) else { unreachable!() };
+    println!("{value}");
+}
+"#;
+    let reader = f.source("src/main.rs", source);
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    let mut prior = None;
+    for (label, mask, key, expected) in [
+        ("cold", 19, 13, b"52\n"), ("edit", 18, 13, b"53\n"),
+        ("dependency", 18, 14, b"54\n"), ("second", 19, 14, b"55\n"),
+    ] {
+        if label != "dependency" {
+            f.source("src/main.rs", &source.replace("input ^ 19", &format!("input ^ {mask}")));
+        }
+        if label == "cold" || label == "dependency" {
+            f.source("value/src/lib.rs", &format!("#![no_std]\npub const OFFSET: u16 = {key};\n"));
+        }
+        let checked = f.succeeds(&format!("{label}-check"), f.native_cargo().args(["check", "--offline"]));
+        assert!(!String::from_utf8_lossy(&checked.stderr).contains("unused dependency `provider`"));
+        let built = f.succeeds(&format!("{label}-build"),
+            f.native_cargo().args(["build", "--offline", "--message-format=json"]));
+        let archive = cargo_library_archive(&built, "provider");
+        let leaf = cargo_library_archive(&built, "value");
+        let meta = archive.with_extension("rmeta");
+        let identity = std::fs::read(&meta).unwrap()[24..40].to_vec();
+        if let Some(last) = &prior { assert_eq!(last == &identity, label != "dependency"); }
+        prior = Some(identity);
+        let oracle = f.root.join("reader");
+        f.succeeds(&format!("{label}-sdk"), Command::new(&sdk).env_remove("LD_LIBRARY_PATH")
+            .arg("--edition=2024").arg(&reader)
+            .arg("--extern").arg(format!("provider={}", archive.display()))
+            .arg("--extern").arg(format!("provider={}", meta.display()))
+            .arg("-L").arg(format!("dependency={}", leaf.parent().unwrap().display()))
+            .arg("-o").arg(&oracle));
+        for (who, exe) in [("native", f.root.join("target/debug/dep_program")), ("sdk", oracle)] {
+            assert_eq!(f.succeeds(&format!("{label}-{who}-run"), &mut Command::new(exe)).stdout, expected);
+        }
+    }
+    // Access through the public binding must not add the transitive
+    // dependency to the client's extern prelude.
+    f.source("src/main.rs", &source.replace("provider::OFFSET", "value::OFFSET"));
+    let hidden = f.invoke("transitive-hidden", f.native_cargo().args(["check", "--offline"]));
+    let error = String::from_utf8_lossy(&hidden.stderr);
+    assert_eq!(hidden.status.code(), Some(101), "{error}");
+    assert!(error.contains("value"), "{error}");
+    f.source("src/main.rs", source);
+    for (label, bad, word) in [
+        ("private", "const OFFSET: u16 = 14;\npub fn read() -> u16 { OFFSET }", "OFFSET"),
+        ("wrong", "pub const OFFSET: bool = true;", "bool"),
+    ] {
+        f.source("value/src/lib.rs", &format!("#![no_std]\n{bad}\n"));
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{err}");
+            assert!(err.contains(word), "{err}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_library_calls_narrow_imports_from_wide_functions() {
+    let f = Fixture::new("wide-client");
+    f.source("Cargo.toml", "[package]\nname='consumer'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nprovider={path='provider'}\n[profile.dev]\ndebug=0\n");
+    f.source("provider/Cargo.toml", "[package]\nname='provider'\nversion='0.1.0'\nedition='2024'\n[dependencies]\nleaf={path='../leaf'}\n");
+    f.source("leaf/Cargo.toml", "[package]\nname='leaf'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("leaf/src/lib.rs", "#![no_std]\npub fn narrow(n: i16) -> i16 { n }\n");
+    f.source("provider/src/lib.rs", "#![no_std]\nuse leaf::narrow;\npub fn wide() -> u64 { if narrow(-321) == -321 { 42 } else { 0 } }\n");
+    let main = f.source("src/main.rs", "fn main() { println!(\"{}\", provider::wide()); }\n");
+    f.succeeds("check", f.native_cargo().args(["check", "--offline"]));
+    let built = f.succeeds("build", f.native_cargo().args(["build", "--offline", "--message-format=json"]));
+    let archive = cargo_library_archive(&built, "provider");
+    let leaf = cargo_library_archive(&built, "leaf");
+    let oracle = f.root.join("independent");
+    f.succeeds("sdk", Command::new(std::env::var_os("LUSTR_TEST_ORACLE").unwrap())
+        .env_remove("LD_LIBRARY_PATH").arg("--edition=2024").arg(&main)
+        .arg("--extern").arg(format!("provider={}", archive.display()))
+        .arg("--extern").arg(format!("provider={}", archive.with_extension("rmeta").display()))
+        .arg("-L").arg(format!("dependency={}", leaf.parent().unwrap().display()))
+        .arg("-o").arg(&oracle));
+    for (label, exe) in [("native", f.root.join("target/debug/consumer")), ("sdk-run", oracle)] {
+        assert_eq!(f.succeeds(label, &mut Command::new(exe)).stdout, b"42\n");
+    }
+}

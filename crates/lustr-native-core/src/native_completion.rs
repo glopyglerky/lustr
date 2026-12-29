@@ -206,6 +206,7 @@ impl Types {
 /// The collector has already type-checked and evaluated the initializer.
 /// Store its checked primitive value, never a textual reconstruction.
 pub(crate) struct Constant {
+    pub public: bool,
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
     pub ty: ScalarType,
@@ -223,6 +224,7 @@ pub(crate) enum ExportTarget {
     Function(def::DiskDefId),
     Constant(usize),
     Record(usize),
+    ImportedConstant(def::DiskDefId),
 }
 
 pub(crate) struct Record {
@@ -338,7 +340,7 @@ pub(crate) fn complete_types(
         let ast::ItemKind::Const(c) = &item.kind else { continue; };
         let (Some(name), Some(value)) = (c.name, c.value) else { return Err(unsupported); };
         let text = p.interner.get(name);
-        if item.vis != ast::Vis::Public
+        if !matches!(item.vis, ast::Vis::Public | ast::Vis::Private)
             // Free initializers have no body read set yet. Refuse to lose
             // a dependency when an initializer can read another crate.
             || !p.imported_crates.is_empty()
@@ -356,7 +358,7 @@ pub(crate) fn complete_types(
         let Some(bits) = scalar_bits(ty, &checked.value) else { return Err(unsupported); };
         let docs = item.attrs.iter().map(|attr| doc_comment(p, source, attr)).collect::<Result<_, _>>()?;
         constants.push(Constant {
-            docs,
+            public: item.vis == ast::Vis::Public, docs,
             definition: NamedDefinition { name: text.into(), name_span: c.name_span, span: item.span },
             ty, bits, value_span: p.ast.expr_span(value), type_span: p.ast.ty_span(c.ty),
         });
@@ -384,8 +386,10 @@ pub(crate) fn complete_types(
             if !matches!(binding.vis, VisKind::Pub) { continue; }
             let Target::Def(id) = binding.target else { return Err(unsupported); };
             let Some(info) = tables.def_info.get(&id) else { return Err(unsupported); };
-            if id.krate != p.krate || info.module != root { return Err(unsupported); }
-            if info.flat == name { continue; }
+            if id.krate == p.krate {
+                if info.module != root { return Err(unsupported); }
+                if info.flat == name { continue; }
+            }
             let Some(span) = origins.remove(&name) else { return Err(unsupported); };
             let text = p.interner.get(name);
             let Some(lo) = span.hi.checked_sub(text.len() as u32) else { return Err(unsupported); };
@@ -394,7 +398,11 @@ pub(crate) fn complete_types(
                 || !matches!(info.vis, VisKind::Pub) || binding.rank != 2 {
                 return Err(unsupported);
             }
-            let target = if let Some(&slot) = slots.get(&id) {
+            let target = if id.krate != p.krate {
+                let Some(&krate) = p.imported_crates.get(&id.krate) else { return Err(unsupported); };
+                if p.const_by_def(id).is_none() { return Err(unsupported); }
+                ExportTarget::ImportedConstant(def::DiskDefId { krate, hash: id.hash })
+            } else if let Some(&slot) = slots.get(&id) {
                 ExportTarget::Record(slot as usize)
             } else if let Some(local) = p.local_def(id.hash).filter(|&f| p.def_id(f) == id) {
                 ExportTarget::Function(p.disk_id(local))
@@ -1193,10 +1201,25 @@ pub(crate) fn require_library_scalar_abi(functions: &[Function]) -> Result<(), E
 /// on x86-64. Rust bool also uses i1 at the ABI boundary, with i8
 /// storage internally. Emit both these definitions and their
 /// immediate native callers through the existing LLVM scalar library path.
-pub(crate) fn llvm_scalar_bodies(functions: &[Function]) -> BTreeSet<def::LocalDefId> {
-    let rust_abi: BTreeSet<_> = functions.iter().filter(|function| {
+pub(crate) fn llvm_scalar_bodies(p: &check::collect::Program, functions: &[Function]) -> BTreeSet<def::LocalDefId> {
+    let mut rust_abi: BTreeSet<_> = functions.iter().filter(|function| {
         function.receiver.is_some() || function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.needs_llvm_abi())
     }).map(Function::definition).collect();
+    // A library can import a narrow Rust ABI even when its own signatures
+    // are wide. Select only actual callers, using their checked callee IDs.
+    // An unused export must never block resolution of an unrelated item.
+    if !p.imported_crates.is_empty() {
+        let needs_llvm = |t| scalar_type(p.tys.kind(t)).is_ok_and(ScalarType::needs_llvm_abi);
+        for call in functions.iter().flat_map(Function::calls) {
+            let Some((&krate, _)) = p.imported_crates.iter().find(|(_, stable)| **stable == call.krate) else { continue };
+            let id = def::DefId { krate, hash: call.hash };
+            if let Some((params, ret, _)) = p.native_fn(id)
+                && (needs_llvm(ret) || params.iter().copied().any(needs_llvm))
+            {
+                rust_abi.insert(*call);
+            }
+        }
+    }
     if rust_abi.is_empty() {
         return BTreeSet::new();
     }

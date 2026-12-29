@@ -59,6 +59,8 @@ pub struct Ast {
     /// the rewrite to mark (`use Trait as _;` binds no name), so the
     /// resolved targets ride here instead (`Ctx::trait_scopes`).
     pub use_traits: Vec<(Span, UseTrait)>,
+    /// Direct extern used to reach an imported constant before path flattening.
+    pub constant_routes: Vec<crate::def::CrateId>,
     /// Expressions that were written in parentheses, sorted by id.
     /// The parser drops the parens themselves; the distinction
     /// still matters for a const parameter used as a const
@@ -1644,6 +1646,7 @@ pub struct ChunkSpan {
     items: (u32, u32),
     inner_attrs: (u32, u32),
     use_traits: (u32, u32),
+    constant_routes: (u32, u32),
     paren_exprs: (u32, u32),
     paren_tys: (u32, u32),
     anon_consts: (u32, u32),
@@ -1664,6 +1667,7 @@ impl ChunkSpan {
             items: next(self.items, lens.items),
             inner_attrs: next(self.inner_attrs, lens.inner_attrs),
             use_traits: next(self.use_traits, lens.use_traits),
+            constant_routes: next(self.constant_routes, lens.constant_routes),
             paren_exprs: next(self.paren_exprs, lens.paren_exprs),
             paren_tys: next(self.paren_tys, lens.paren_tys),
             anon_consts: next(self.anon_consts, lens.anon_consts),
@@ -1757,6 +1761,7 @@ impl Ast {
             shipped: Vec::new(),
             lang_methods: (0, 0),
             use_traits: Vec::new(),
+            constant_routes: Vec::new(),
             paren_exprs: Vec::new(),
             paren_tys: Vec::new(),
             anon_consts: Vec::new(),
@@ -1799,6 +1804,7 @@ impl Ast {
                 out.strings.append(&mut c.strings);
                 out.blobs.append(&mut c.blobs);
                 out.use_traits.append(&mut c.use_traits);
+                out.constant_routes.append(&mut c.constant_routes);
                 out.paren_exprs.append(&mut c.paren_exprs);
                 out.paren_tys.append(&mut c.paren_tys);
                 out.anon_consts.append(&mut c.anon_consts);
@@ -1837,6 +1843,7 @@ impl Ast {
             items: n(self.items.len()),
             inner_attrs: n(self.inner_attrs.len()),
             use_traits: n(self.use_traits.len()),
+            constant_routes: n(self.constant_routes.len()),
             paren_exprs: n(self.paren_exprs.len()),
             paren_tys: n(self.paren_tys.len()),
             anon_consts: n(self.anon_consts.len()),
@@ -1866,6 +1873,7 @@ impl Ast {
             shipped: Vec::new(),
             lang_methods: (0, 0),
             use_traits: part(&self.use_traits, at.use_traits),
+            constant_routes: part(&self.constant_routes, at.constant_routes),
             paren_exprs: part(&self.paren_exprs, at.paren_exprs),
             paren_tys: part(&self.paren_tys, at.paren_tys),
             anon_consts: part(&self.anon_consts, at.anon_consts),
@@ -1924,6 +1932,7 @@ impl Ast {
         self.strings.append(&mut o.strings);
         self.blobs.append(&mut o.blobs);
         self.use_traits.append(&mut o.use_traits);
+        self.constant_routes.append(&mut o.constant_routes);
         self.paren_exprs.append(&mut o.paren_exprs);
         self.paren_tys.append(&mut o.paren_tys);
         self.anon_consts.append(&mut o.anon_consts);

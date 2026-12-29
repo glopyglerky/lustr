@@ -73,11 +73,13 @@ pub enum ExportTarget {
     Function(NativeId),
     Constant(usize),
     Record(usize),
+    ImportedConstant(NativeId),
 }
 
 /// A checked, evaluated root constant with no runtime initializer.
 #[derive(Clone, Debug)]
 pub struct Constant {
+    pub public: bool,
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
     pub ty: ScalarType,
@@ -583,7 +585,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     }
     let mut record_names = BTreeSet::new();
     let mut end = 0;
-    let mut count = input.functions.len().saturating_add(input.constants.len());
+    let mut count = input.functions.len().saturating_add(input.constants.len()).saturating_add(input.reexports.len());
     for record in input.records {
         count = count.saturating_add(1).saturating_add(record.fields.len());
         let item = &record.definition;
@@ -645,7 +647,6 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         Ok(())
     };
     let mut previous = 0;
-    if input.reexports.len() > 65_535 { return Err(failure("too many reexports")); }
     for export in input.reexports {
         let item = &export.definition;
         let fresh = match export.target {

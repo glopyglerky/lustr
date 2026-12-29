@@ -222,6 +222,7 @@ pub struct RecordDefinition<'a> {
 
 #[derive(Debug)]
 pub struct ScalarConstant<'a> {
+    pub index: u32,
     pub name: &'a str,
     pub path_hash: u64,
     pub ty: crate::ScalarType,
@@ -230,9 +231,12 @@ pub struct ScalarConstant<'a> {
 
 #[derive(Debug)]
 pub struct ScalarCrate<'a> {
+    pub code_free: bool,
     pub constants: Vec<ScalarConstant<'a>>,
     /// Root aliases reference existing definitions, never new symbols.
     pub reexports: Vec<(&'a str, u64)>,
+    /// Deferred joins to the validated dependency list and its original DefIndex.
+    pub imported_constants: Vec<(&'a str, usize, u32)>,
     pub name: &'a str,
     pub stable_id: u64,
     pub svh: [u8; 16],
@@ -245,6 +249,7 @@ pub struct ScalarCrate<'a> {
 
 #[derive(Debug)]
 pub struct ScalarDependency<'a> {
+    ordinal: usize,
     pub name: &'a str,
     pub svh: [u8; 16],
     pub filename_suffix: &'a str,
@@ -612,7 +617,7 @@ fn read_index<'a>(bytes: &'a [u8], sdk: &Sdk, link: bool) -> Option<IndexedCrate
             matched += 1;
         } else {
             (link && valid_identifier(name) && kind == 2 && is_private == 0).then_some(())?;
-            dependencies.push(ScalarDependency { name, svh, filename_suffix });
+            dependencies.push(ScalarDependency { ordinal: index + 1, name, svh, filename_suffix });
         }
     }
     (matched == sdk_dependencies.len()).then_some(())?;
@@ -644,7 +649,7 @@ fn read_index<'a>(bytes: &'a [u8], sdk: &Sdk, link: bool) -> Option<IndexedCrate
     (count == 2 && Read::new(data, mitigations).take(6)? == [0, 1, 0, 1, 0, 0]).then_some(())?;
     // No special runtime roles or specialization, symbol ABI is original V0.
     (r.take(8)? == [0, 0, 0, 0, 0, 0, 1, 0] && r.at == unhashed).then_some(())?;
-    let identity = ScalarCrate { constants: Vec::new(), reexports: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), records: Vec::new(), dependencies };
+    let identity = ScalarCrate { code_free: false, constants: Vec::new(), reexports: Vec::new(), imported_constants: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), records: Vec::new(), dependencies };
     Some(IndexedCrate { identity, data, tables, traits, trait_impls })
 }
 
@@ -670,8 +675,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     (krate.traits.1 == 0 && krate.trait_impls.1 == 0).then_some(())?;
     let data = krate.data;
     let (children_at, child_count) = krate.array("module_children_non_reexports", 0)?;
-    (child_count > 0
-        && child_count <= 65_535
+    (child_count <= 65_535
         && krate.array("ambig_module_children", 0)?.1 == 0
         && krate.array("attributes", 0)?.1 == 0)
         .then_some(())?;
@@ -692,6 +696,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
         inventory.push((index, kind));
     }
     let mut constants = Vec::new();
+    let mut private_constants = 0;
     let mut public_targets = BTreeMap::new();
     let mut fields = FieldReader { krate: &krate, slots, remaining: crate::MAX_FIELD_NODES };
     for (index, kind) in inventory {
@@ -701,9 +706,14 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                 (key.byte()? == 1 && key.leb()? == 0 && key.byte()? == 6).then_some(())?;
                 let name = key.symbol()?;
                 let path_hash = crate::identity::function_path_hash(krate.identity.stable_id, name);
+                let mut visibility = krate.record("visibility", index)?;
+                let public = match visibility.byte()? {
+                    0 => true,
+                    1 if visibility.leb()? == 0 => false,
+                    _ => return None,
+                };
                 (valid_identifier(name) && names.insert(name) && key.leb()? == 0
                     && krate.value("def_path_hashes", index)? == path_hash.to_le_bytes()
-                    && krate.record("visibility", index)?.byte()? == 0
                     && krate.record("generics_of", index)?.take(7)? == [0; 7]
                     && krate.record("explicit_clauses_of", index)?.take(2)? == [0; 2]).then_some(())?;
                 read_doc_comments(&krate, index)?;
@@ -712,8 +722,12 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                 let crate::ScalarBody::Expression(steps) = read_const_body(&krate, index, &[], ty)? else { return None; };
                 let [crate::ScalarStep::Literal(kind, bits)] = steps.as_slice() else { return None; };
                 (*kind == ty && ty.valid_bits(*bits)).then_some(())?;
+                if !public {
+                    private_constants += 1;
+                    continue;
+                }
                 public_targets.insert(index, (12, path_hash));
-                constants.push(ScalarConstant { name, path_hash, ty, bits: *bits });
+                constants.push(ScalarConstant { index: index.try_into().ok()?, name, path_hash, ty, bits: *bits });
             }
             [12] => {
                 if let Some(function) = read_scalar_function(&krate, index)? {
@@ -732,7 +746,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
         }
     }
     // Private code alone cannot be inferred to have an empty link inventory.
-    let data_items = records.len() + constants.len();
+    let data_items = records.len() + constants.len() + private_constants;
     let reexports = krate.value("module_children_reexports", 0)?;
     let prelude = if sdk.standard { "std" } else { "core" };
     if only_implicit_prelude_reexport(data, reexports, prelude) != Some(true) {
@@ -749,10 +763,22 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
             child.take(width)?;
             (child.byte()? == 0).then_some(())?; // Res::Def
             let kind = child.byte()?;
-            let &(expected, hash) = public_targets.get(&child.local_def()?)?;
+            let origin = child.leb()?;
+            let target = child.leb()?;
+            let expected = if origin == 0 {
+                let &(expected, hash) = public_targets.get(&target)?;
+                krate.identity.reexports.push((alias, hash));
+                expected
+            } else {
+                let dep = krate.identity.dependencies.iter().position(|d| d.ordinal == origin)?;
+                (target != 0).then_some(())?;
+                krate.identity.imported_constants.push((alias, dep, target.try_into().ok()?));
+                12
+            };
             let namespace = if expected == 1 { &mut type_names } else { &mut names };
             namespace.insert(alias).then_some(())?;
-            // Only public, single-hop reexports of known local definitions.
+            // Single-hop public uses only. A foreign DefIndex must still join
+            // its owner through the executable's exact dependency graph.
             (kind == expected && child.take(3)? == [0, 1, 0]).then_some(())?;
             let usage = child.local_def()?;
             let mut key = krate.record("def_keys", usage)?;
@@ -761,15 +787,16 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                 && krate.record("visibility", usage)?.byte()? == 0
                 && key.take(3)? == [1, 0, 3] && key.leb()? == ordinal
                 && krate.value("def_path_hashes", usage)? == path.to_le_bytes()).then_some(())?;
-            krate.identity.reexports.push((alias, hash));
         }
     }
+    (child_count > 0 || !krate.identity.imported_constants.is_empty()).then_some(())?;
     krate.identity.constants = constants;
     (data_items == 0 || !functions.is_empty() || data_items == child_count).then_some(())?;
     if ordinals.iter().copied().ne(0..ordinals.len() as u32) { return None; }
     crate::valid_fields(&records.iter().map(|record| (
         record.parameters.len(), record.fields.iter().map(|(_, ty)| ty).collect(),
     )).collect::<Vec<_>>()).then_some(())?;
+    krate.identity.code_free = data_items == child_count && records.iter().all(|r| r.methods.is_empty());
     krate.identity.records = records;
     krate.identity.functions = functions;
     Some(krate.identity)

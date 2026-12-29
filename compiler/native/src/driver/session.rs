@@ -458,6 +458,8 @@ pub struct Session {
     /// Validated facts for the retained imported generation. Changed facts
     /// force declaration refresh and replay of native semantic reads.
     pub(crate) imported_generation: Option<super::imports::Generation>,
+    /// Changes only when the exact imported declaration generation changes.
+    pub(crate) imported_epoch: u64,
 }
 
 impl Front {
@@ -600,6 +602,7 @@ impl Session {
             cache_tried: artifact_mode,
             imported_request: false,
             imported_generation: None,
+            imported_epoch: 0,
         }
     }
     pub fn obj_dir(&self) -> &Path {

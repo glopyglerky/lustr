@@ -1,4 +1,4 @@
-use alloc::{collections::BTreeSet, string::String, vec::Vec};
+use alloc::{collections::{BTreeMap, BTreeSet}, string::String, vec::Vec};
 
 use crate::{NativeId, ScalarCrate};
 
@@ -23,6 +23,7 @@ pub struct Sdk {
     pub(crate) dependencies: Vec<SdkDependency>,
     pub(crate) receipt_hash: [u8; 32],
     pub(crate) dependency_functions: BTreeSet<NativeId>,
+    pub(crate) dependency_constants: BTreeMap<NativeId, (u32, u32)>,
     pub(crate) direct_dependency: Vec<[u8; 16]>,
     pub(crate) standard: bool,
     pub(crate) core_size_traits: Option<[usize; 2]>,
@@ -33,6 +34,7 @@ pub struct Sdk {
 pub struct ScalarImport {
     dependency: SdkDependency,
     functions: Vec<NativeId>,
+    constants: Vec<(NativeId, u32)>,
 }
 
 impl ScalarImport {
@@ -43,6 +45,9 @@ impl ScalarImport {
                 name: leaf.name.into(), hash: leaf.svh, host_hash: None,
                 kind: 2, is_private: false, extra_filename: leaf.filename_suffix.into(),
             },
+            constants: leaf.constants.iter().map(|c| (NativeId {
+                krate: leaf.stable_id, path: c.path_hash,
+            }, c.index)).collect(),
             functions: leaf.functions.iter().map(|function| NativeId {
                 krate: leaf.stable_id, path: function.path_hash,
             }).collect(),
@@ -71,7 +76,7 @@ impl Sdk {
                 return Err("metadata SDK dependency facts differ from the qualified scope".into());
             }
         }
-        Ok(Self { cfg_version, dependencies, receipt_hash, dependency_functions: BTreeSet::new(),
+        Ok(Self { cfg_version, dependencies, receipt_hash, dependency_functions: BTreeSet::new(), dependency_constants: BTreeMap::new(),
             direct_dependency: Vec::new(), standard: false, core_size_traits: None })
     }
 
@@ -115,7 +120,7 @@ impl Sdk {
         {
             return Err("standard metadata SDK facts differ from the pinned dependency closure".into());
         }
-        Ok(Self { cfg_version, dependencies, receipt_hash, dependency_functions: BTreeSet::new(),
+        Ok(Self { cfg_version, dependencies, receipt_hash, dependency_functions: BTreeSet::new(), dependency_constants: BTreeMap::new(),
             direct_dependency: Vec::new(), standard: true, core_size_traits: None })
     }
 
@@ -137,6 +142,12 @@ impl Sdk {
         if self.dependencies.iter().any(|dep| dep.name == import.dependency.name) {
             return None;
         }
+        // SDK slots are zero based. Encoded crate zero is the provider itself.
+        let krate = u32::try_from(ordinal + 1).ok()?;
+        if import.constants.iter().any(|(id, _)| self.dependency_constants.contains_key(id)) { return None; }
+        for &(id, index) in &import.constants {
+            self.dependency_constants.insert(id, (krate, index));
+        }
         self.dependencies.insert(ordinal, import.dependency.clone());
         self.dependency_functions.extend(import.functions.iter().copied());
         self.direct_dependency.push(import.dependency.hash);
@@ -157,11 +168,16 @@ mod tests {
         };
         let sdk = Sdk {
             cfg_version: String::new(), dependencies: alloc::vec![dependency("core", false), dependency("compiler_builtins", true)],
-            receipt_hash: [0; 32], dependency_functions: BTreeSet::new(), direct_dependency: Vec::new(),
+            receipt_hash: [0; 32], dependency_functions: BTreeSet::new(), dependency_constants: BTreeMap::new(), direct_dependency: Vec::new(),
             standard: false, core_size_traits: None,
         };
         let leaf = |name, id| ScalarCrate {
-            name, stable_id: id, svh: [id as u8; 16], filename_suffix: "-hash", requires_abort: false, records: Vec::new(), constants: Vec::new(), reexports: Vec::new(),
+            code_free: false,
+            name, stable_id: id, svh: [id as u8; 16], filename_suffix: "-hash", requires_abort: false, records: Vec::new(), reexports: Vec::new(), imported_constants: Vec::new(),
+            constants: alloc::vec![crate::extern_metadata::ScalarConstant {
+                index: 2, name: "LIMIT", path_hash: id + 200,
+                ty: crate::ScalarType::Integer(IntegerType::U64), bits: 42,
+            }],
             functions: alloc::vec![ScalarFunction { const_body: None, impl_ordinal: 0, name: "run", path_hash: id + 100,
                 parameters: alloc::vec![crate::ScalarType::Integer(IntegerType::U64)], result: crate::ScalarType::Integer(IntegerType::U64) }], dependencies: Vec::new(),
         };
@@ -170,6 +186,9 @@ mod tests {
         assert_eq!(second.dependencies.iter().map(|dep| dep.name.as_str()).collect::<Vec<_>>(),
             ["core", "left", "right", "compiler_builtins"]);
         assert_eq!(second.direct_dependency, [[10;16], [20;16]]);
+        assert_eq!(second.dependency_constants[&NativeId { krate: 10, path: 210 }], (2, 2));
+        assert_eq!(second.dependency_constants[&NativeId { krate: 20, path: 220 }], (3, 2));
+        assert!(second.with_scalar_leaf(&leaf("collision", 10)).is_none());
         assert!(second.dependency_functions.contains(&NativeId { krate: 10, path: 110 }));
         assert!(second.dependency_functions.contains(&NativeId { krate: 20, path: 120 }));
         assert!(second.with_scalar_leaf(&leaf("left", 30)).is_none());

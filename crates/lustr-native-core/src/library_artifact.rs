@@ -275,6 +275,7 @@ fn mapped_reexports(types: Option<&Types>) -> Vec<metadata::Reexport> {
             ExportTarget::Function(id) => metadata::ExportTarget::Function(native_id(id)),
             ExportTarget::Constant(index) => metadata::ExportTarget::Constant(index),
             ExportTarget::Record(index) => metadata::ExportTarget::Record(index),
+            ExportTarget::ImportedConstant(id) => metadata::ExportTarget::ImportedConstant(native_id(id)),
         },
     }).collect()
 }
@@ -282,6 +283,7 @@ fn mapped_reexports(types: Option<&Types>) -> Vec<metadata::Reexport> {
 fn mapped_constants(types: Option<&Types>) -> Vec<metadata::Constant> {
     let Some(Types::Items { constants, .. }) = types else { return Vec::new(); };
     constants.iter().map(|c| metadata::Constant {
+        public: c.public,
         definition: definition(&c.definition),
         docs: c.docs.iter().map(|doc| metadata::DocComment {
             span: span(doc.span), text: doc.text.clone(), block: doc.block,

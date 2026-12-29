@@ -277,12 +277,15 @@ pub(crate) fn encode(
         cx.table("def_kind").set(i, &[13]); // DefKind::Const in pinned table.rs
         cx.fact("def_span", i, |cx| cx.span(item.span));
         cx.fact("def_ident_span", i, |cx| cx.span(item.name_span));
-        cx.doc_comments(i, &constant.docs);
+        if constant.public { cx.doc_comments(i, &constant.docs); }
         // rustc_middle::mir::ConstQualifs. The value was admitted only
         // after checking primitive type, canonical bits and Qualif::NONE.
         // No interior mutability, drop, non-const drop or error taint.
         cx.fact("mir_const_qualif", i, |cx| cx.opaque.emit_raw_bytes(&[0; 4]));
-        cx.fact("visibility", i, |cx| cx.opaque.emit_u8(0));
+        cx.fact("visibility", i, |cx| {
+            cx.opaque.emit_u8(if constant.public { 0 } else { 1 });
+            if !constant.public { cx.local_def(0); }
+        });
         cx.fact("generics_of", i, |cx| cx.opaque.emit_raw_bytes(&[0; 7]));
         cx.fact("explicit_clauses_of", i, |cx| cx.opaque.emit_raw_bytes(&[0; 2]));
         cx.fact("type_of", i, |cx| cx.opaque.emit_raw_bytes(constant.ty.metadata_tags()));
@@ -303,12 +306,16 @@ pub(crate) fn encode(
         let first_use = first_const + input.constants.len() as u32;
         let mut exports = Vec::with_capacity(input.reexports.len());
         for (ordinal, reexport) in input.reexports.iter().enumerate() {
-            let (kind, target) = match reexport.target {
-                crate::ExportTarget::Function(id) => (11, *public.get(&id).ok_or("reexported function is not public")?),
-                crate::ExportTarget::Constant(slot) if slot < input.constants.len() => (12, first_const + slot as u32),
+            let (kind, krate, target) = match reexport.target {
+                crate::ExportTarget::Function(id) => (11, 0, *public.get(&id).ok_or("reexported function is not public")?),
+                crate::ExportTarget::Constant(slot) if input.constants.get(slot).is_some_and(|c| c.public) => (12, 0, first_const + slot as u32),
+                crate::ExportTarget::ImportedConstant(id) => {
+                    let &(krate, target) = sdk.dependency_constants.get(&id).ok_or("missing constant dependency")?;
+                    (12, krate, target)
+                }
                 crate::ExportTarget::Record(slot) => {
                     let record = input.records.get(slot).ok_or("reexported record is absent")?;
-                    (1, owners[&record.definition.name].0)
+                    (1, 0, owners[&record.definition.name].0)
                 }
                 _ => return Err("reexported constant is absent".into()),
             };
@@ -329,14 +336,15 @@ pub(crate) fn encode(
             cx.fact("def_ident_span", i, |cx| cx.span(item.name_span));
             cx.fact("visibility", i, |cx| cx.opaque.emit_u8(0));
             cx.fact("expn_that_defined", i, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
-            exports.push((item, kind, target, index));
+            exports.push((item, kind, krate, target, index));
         }
-        cx.array_fact("module_children_reexports", 0, &exports, |cx, &(item, kind, target, index)| {
+        cx.array_fact("module_children_reexports", 0, &exports, |cx, &(item, kind, krate, target, index)| {
             cx.symbol(&item.name);
             cx.span(item.name_span);
             cx.opaque.emit_u8(0); // Res::Def
             cx.opaque.emit_u8(kind);
-            cx.def(target);
+            cx.opaque.emit_u32(krate);
+            cx.local_def(target);
             cx.opaque.emit_u8(0); // Public
             cx.opaque.emit_usize(1);
             cx.opaque.emit_u8(0); // Reexport::Single

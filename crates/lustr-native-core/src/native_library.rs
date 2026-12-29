@@ -539,6 +539,14 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
         return Ok(definitions.clone());
     }
     let types = completion::complete_types(p, map, source)?.map(Arc::new);
+    // An exported constant dependency is live even in a code-free library.
+    if let Some(completion::Types::Items { reexports, .. }) = types.as_deref() {
+        for export in reexports {
+            if let completion::ExportTarget::ImportedConstant(id) = export.target {
+                constant_inputs.insert(id);
+            }
+        }
+    }
     // The original parser starts a plain parameter's span at its name token
     // (parser.rs: plain parameter branch), retaining that token's context.
     // Completion excludes patterns, attributes, mutation and non-ASCII source.

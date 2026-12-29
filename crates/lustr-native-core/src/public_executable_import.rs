@@ -27,6 +27,9 @@ struct ExecutableCrate {
 pub(super) struct ExecutableImports {
     crates: Vec<ExecutableCrate>,
     direct: usize,
+    // Only owners of reexported declarations join the semantic environment.
+    // Other transitive archives still participate in linking and validation.
+    indirect: BTreeSet<usize>,
     searched: Vec<(PathBuf, Option<Stamp>)>,
     objects: Vec<ImportedObject>,
     rust_debug: bool,
@@ -87,6 +90,28 @@ impl ExecutableImports {
             index += 1;
         }
         require_acyclic(&crates, &indices)?;
+        let mut indirect = BTreeSet::new();
+        // Resolve raw crate numbers and definition slots only within this exact
+        // metadata graph. Persist the joined DefId alongside the binding so a
+        // changed owner invalidates callers even if the numeric slots coincide.
+        for from in 0..direct {
+            let pending = std::mem::take(&mut crates[from].definitions.pending_constants);
+            for (alias, dep, index) in pending {
+                let dependency = crates[from].definitions.dependencies.get(dep).ok_or("unknown constant dependency")?;
+                let owner = *indices.get(dependency).ok_or("missing constant dependency")?;
+                let facts = &crates[owner].definitions.facts;
+                let target = facts.constants.iter().find(|c| c.index == index)
+                    .ok_or("constant reexport does not name a public constant in the declared dependency")?;
+                if owner >= direct { indirect.insert(owner); }
+                let id = def::DefId { krate: facts.index, hash: target.hash };
+                Arc::get_mut(&mut crates[from].definitions.facts).ok_or("shared unresolved provider")?
+                    .imported_constants.push((alias, id));
+            }
+        }
+        for &index in &indirect {
+            Arc::get_mut(&mut crates[index].definitions.facts).ok_or("shared unresolved dependency")?
+                .transitive = true;
+        }
 
         let mut objects = Vec::new();
         let mut import_llvm = false;
@@ -137,7 +162,7 @@ impl ExecutableImports {
         if !required.is_subset(&defined) {
             return Err("the supplied Cargo archives do not close the imported object references".into());
         }
-        let resolved = Self { crates, direct, searched, objects, rust_debug, import_llvm, macros };
+        let resolved = Self { crates, direct, indirect, searched, objects, rust_debug, import_llvm, macros };
         if !resolved.unchanged(inputs, linking, rust_debug) { return Err("Cargo dependencies changed while loading their metadata graph".into()); }
         Ok(resolved)
     }
@@ -165,6 +190,10 @@ impl ExecutableImports {
                     }
             })
             && self.searched.iter().all(|(path, old)| search_stamp(path).is_ok_and(|current| &current == old))
+    }
+
+    fn owners(&self) -> impl Iterator<Item = &Import> {
+        (0..self.direct).chain(self.indirect.iter().copied()).map(|i| &self.crates[i].definitions)
     }
 
     fn direct_crates(&self) -> &[ExecutableCrate] {
@@ -323,22 +352,31 @@ impl Definitions for ExecutableImports {
 
     fn mount(&self, tables: &mut ResolvedTables, interner: &Interner) -> Result<(), Diag> {
         tables.executable_import_uses = Some(BTreeSet::new());
-        for item in self.direct_crates() {
-            item.definitions.mount(tables, interner)?;
+        let mut deferred = Vec::new();
+        for owner in self.owners() {
+            let root = owner.mount_owner(tables, interner)?;
+            if !owner.facts.imported_constants.is_empty() {
+                deferred.push((root, &owner.facts.imported_constants));
+            }
+        }
+        for (root, aliases) in deferred {
+            for (alias, id) in aliases {
+                Import::mount_export(tables, interner, root, alias, *id)?;
+            }
         }
         Ok(())
     }
 
     fn install(&self, program: &mut Program) -> Result<(), Vec<Diag>> {
-        for item in self.direct_crates() {
-            item.definitions.install(program)?;
+        for owner in self.owners() {
+            owner.install(program)?;
         }
         Ok(())
     }
 
     fn validate_checked(&self, program: &Program) -> Result<(), String> {
-        for item in self.direct_crates() {
-            item.definitions.validate_checked(program)?;
+        for owner in self.owners() {
+            owner.validate_checked(program)?;
         }
         Ok(())
     }
@@ -361,7 +399,7 @@ impl Definitions for ExecutableImports {
 
     fn cargo_definitions(&self) -> Option<Vec<Arc<CargoDefinitions>>> {
         if self.macros.is_some() { return None; }
-        Some(self.direct_crates().iter().map(|item| item.definitions.facts.clone()).collect())
+        Some(self.owners().map(|owner| owner.facts.clone()).collect())
     }
 
     fn procedural_macros(&self) -> Option<Arc<dyn crate::expand::ProceduralMacros>> {

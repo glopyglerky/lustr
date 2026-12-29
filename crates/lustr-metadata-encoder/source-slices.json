@@ -636,7 +636,7 @@
         "ModChild",
         "Reexport"
       ],
-      "adaptation": "Decode the restricted implicit prelude or public single-hop bindings to validated local declarations. Resolve the DefId and check the use chain, visibility, definition key and path hash.",
+      "adaptation": "Decode the restricted implicit prelude or public single-hop bindings to validated local declarations and imported constants. Resolve the DefId and check the use chain, visibility, definition key and path hash.",
       "semantic_owner": "Pinned scalar metadata reader",
       "necessity": "Required to resolve actual Cargo check dependencies in the existing native checker without a source replay or compiler subprocess."
     },
@@ -834,7 +834,7 @@
         "ModChild",
         "Reexport"
       ],
-      "adaptation": "Write module bindings and single-use chains from the resolved provider. A reexport carries the original definition identity and no duplicate symbol.",
+      "adaptation": "Write module bindings and single-use chains from the resolved provider. Imported constants use the exact dependency ordinal and original definition index. A reexport carries the original definition identity and no duplicate symbol.",
       "semantic_owner": "Pinned nominal and scalar metadata encoder",
       "necessity": "Publish the same local reexport to independent Rust and native readers."
     },
@@ -1128,12 +1128,12 @@
     "production_source_authored": true
   },
   "adapted_sources_sha256": {
-    "src/encode.rs": "e654349a21942f7cfafa1c6481405f0bd1677278c6780c5e5aceb959628a8b7f",
+    "src/encode.rs": "c705c3e3d3e9f023bc9bf0d9a18c3a0db82bc9cef2fb6f9c0918766c0f6dbdfa",
     "src/encode_projection.rs": "24ae70000da53df79375d74eb64de5d91259e940312d71035ada1a30b6c89997",
-    "src/extern_metadata.rs": "58622ee06b4ec3ece7564a7e45538be9af2c0e69dca7c752e1eabdbf39c66cbf",
+    "src/extern_metadata.rs": "dfde44722d80d6b7e33860293c8ad91fdeac9cb7caa90ebfda57e1cd5fae4d2c",
     "src/identity.rs": "7dbe417afa4e1b20825559daad253d37f308df7dcf467c4eb2db13cc0a67d1a0",
-    "src/lib.rs": "f8a33e9f3163a7f526c62501b5436272955b47968ed0ea01072456796885490f",
-    "src/sdk.rs": "d2a7154afbd8b7d91fe0f8a7634c43c443380f341bd03b5c846acb55069f8744",
+    "src/lib.rs": "12dd1bf198294f4a6dbe359e763ecebf39e91c6b6af5bf0fba8093db9df42194",
+    "src/sdk.rs": "233b33dc1a163e08b888ccb5cba83e7adccf5f5dcf64061428815c620651c0c3",
     "src/table.rs": "5ad2fa46decc550bfd5f7d23cc051c7087d4ef1f5b361b154630c122097c92bb",
     "src/upstream/codec.rs": "916922c930d3dc46c7003d65d920b6c84efa780ac5b0c06eec1586ead0216a7a",
     "src/upstream/int_overflow.rs": "bf1667be8b077b770ecc1850c3bc141dc685f4b3f2470009dc2e062ef08ca0ae",
