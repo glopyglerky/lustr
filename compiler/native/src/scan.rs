@@ -326,6 +326,7 @@ pub enum OutlineVis {
 #[allow(dead_code)] // Fields are read by the resolve worklist as it lands.
 #[derive(Clone, Debug)]
 pub struct ModDecl {
+    pub name_span: crate::diag::Span,
     pub name: Sym,
     pub vis: OutlineVis,
     /// The value of a `#[path = "..."]` attribute, when written.
@@ -572,6 +573,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
                         mod_brace_for = Some(name);
                     }
                     out.mods.push(ModDecl {
+                        name_span: toks[i + 1].span,
                         name,
                         vis: pending_vis,
                         path_attr: pending.path_attr.take(),

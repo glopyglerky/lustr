@@ -8038,3 +8038,56 @@ pub fn share(n: u64, d: u64) -> u64 { if d == 0 { 0 } else { n / d } }
     assert!(f.root.join("librelay.rmeta").is_file());
     assert_eq!(std::fs::read_to_string(proof).unwrap().lines().count(), 2);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_file_module_reexports_keep_identity_and_invalidate_both_readers() {
+    let f = Fixture::new("file-module-provider");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let root = "#![no_std]\nmod budget;\nmod limits;\npub use budget::allocate;\npub use limits::allocate as reserve;\npub fn forward(value: u64) -> u64 { allocate(value) }\n";
+    f.source("policy/src/lib.rs", root);
+    let budget = "policy/src/budget.rs";
+    let child = "pub fn allocate(value: u64) -> u64 { value ^ 19 }\r\n";
+    f.source(budget, child);
+    f.source("policy/src/limits.rs", "pub fn allocate(value: u64) -> u64 { value ^ 17 }\n");
+    let app = "fn main() { println!(\"{} {} {}\", model::allocate(57), model::reserve(57), model::forward(57)); }\n";
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 40 42\n");
+    f.source(budget, &child.replace("19", "18"));
+    f.compare_library_readers("edited", "policy", "model", &main, &exe, b"43 40 43\n");
+    for (label, invalid) in [
+        ("private", app.replace("model::allocate", "model::budget::allocate")),
+        ("wrong", app.replace("model::reserve(57)", "model::reserve(false)")),
+    ] {
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let result = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            assert_eq!(result.status.code(), Some(101), "{label}-{op}");
+        }
+    }
+    f.source("src/main.rs", app);
+    f.source(budget, child);
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 40 42\n");
+    let direct = || {
+        let mut cmd = f.command("rustc");
+        cmd.env("LUSTR_DENY_RUST_DRIVER", "1")
+            .args(["--crate-type=rlib", "--edition=2024", "--lustr-verify=pure", "--crate-name=policy",
+                   "--emit=metadata", "policy/src/lib.rs", "-o"]);
+        cmd
+    };
+    let metadata = f.root.join("libpolicy.rmeta");
+    let alias = f.invoke("input-alias", direct().arg(budget));
+    assert!(!alias.status.success() && String::from_utf8_lossy(&alias.stderr).contains("also a compiler input"));
+    let sink = f.invoke("proof-alias", direct().arg(&metadata).env("LUSTR_PROOF_PATH", f.root.join(budget)));
+    assert!(!sink.status.success() && String::from_utf8_lossy(&sink.stderr).contains("verification record aliases"));
+    assert_eq!(std::fs::read_to_string(f.root.join(budget)).unwrap(), child);
+    let proofs = f.root.join("proofs");
+    f.succeeds("verified", direct().arg(&metadata).env("LUSTR_PROOF_PATH", &proofs));
+    let row: serde_json::Value = serde_json::from_slice(&std::fs::read(proofs).unwrap()).unwrap();
+    assert_eq!(row["functions"], 3);
+    assert_eq!(row["module_sources"].as_array().unwrap().len(), 2);
+    assert_eq!(row["backend_verified"], false);
+}

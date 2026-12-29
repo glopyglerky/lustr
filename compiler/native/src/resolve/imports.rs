@@ -205,6 +205,8 @@ pub struct DefInfo {
 /// name path inside that crate.
 #[derive(Clone, Debug)]
 pub struct ModuleInfo {
+    /// Identifier token from the original module outline, absent on synthetic roots.
+    pub name_span: Option<Span>,
     pub parent: Option<ModuleId>,
     /// The module's own name (the crate name for a crate root).
     pub name: Sym,
@@ -491,7 +493,7 @@ impl ResolvedTables {
     pub fn new(crate_name: Sym) -> ResolvedTables {
         ResolvedTables {
             modules: vec![ModuleInfo {
-                parent: None,
+                name_span: None, parent: None,
                 name: crate_name,
                 path: Vec::new(),
                 vis: VisKind::Pub,
@@ -549,7 +551,7 @@ impl ResolvedTables {
         self.module_index = std::sync::OnceLock::new();
         let id = ModuleId(self.modules.len() as u32);
         self.modules.push(ModuleInfo {
-            parent: None,
+            name_span: None, parent: None,
             name,
             path: Vec::new(),
             vis: VisKind::Pub,
@@ -664,7 +666,7 @@ impl ResolvedTables {
         let no_prelude = self.modules[parent.0 as usize].no_prelude;
         let krate_root = self.modules[parent.0 as usize].krate_root;
         let id = ModuleId(self.modules.len() as u32);
-        self.modules.push(ModuleInfo { parent: Some(parent), name, path, vis, span, no_prelude, krate_root, macro_use: false });
+        self.modules.push(ModuleInfo { name_span: None, parent: Some(parent), name, path, vis, span, no_prelude, krate_root, macro_use: false });
         self.maps.push(Default::default());
         self.module_defs.push(DefId::PLACEHOLDER);
         id

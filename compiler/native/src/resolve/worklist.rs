@@ -2396,6 +2396,7 @@ fn outline_mods(
                 tables.add_module(parent, decl.name, vis, decl.span)
             }
         };
+        if existing.is_none() { tables.modules[child.0 as usize].name_span = Some(decl.name_span); }
         tables.modules[child.0 as usize].macro_use |= decl.macro_use;
         if decl.inline {
             let mut key = decl.container.clone();

@@ -52,6 +52,7 @@ pub struct NativeId {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Span {
+    pub file: u32,
     pub lo: u32,
     pub hi: u32,
 }
@@ -372,6 +373,8 @@ impl ScalarBody {
 /// checks the remaining declaration and body obligations.
 #[derive(Clone, Debug)]
 pub struct Function {
+    /// Source module slot, distinct from the root and impl namespaces.
+    pub module: Option<u32>,
     /// Nominal owner and enclosing impl span. Parameter zero carries the
     /// physical ABI of the single field, not the nominal signature type.
     pub receiver: Option<(String, Span)>,
@@ -416,7 +419,14 @@ pub struct ObjectMember {
     pub definitions: Vec<NativeId>,
 }
 
+pub struct Module<'a> {
+    pub definition: NamedDefinition,
+    pub path: &'a str,
+    pub source: &'a str,
+}
+
 pub struct Input<'a> {
+    pub modules: &'a [Module<'a>],
     pub crate_name: &'a str,
     pub metadata: &'a str,
     pub extra_filename: &'a str,
@@ -543,25 +553,39 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         || input.source.as_bytes().iter().enumerate().any(|(at, &byte)| {
             byte == b'\r' && input.source.as_bytes().get(at + 1) != Some(&b'\n')
         })
-        || input.root_span != (Span { lo: 0, hi: input.source.len() as u32 })
+        || input.root_span != (Span { file: 0, lo: 0, hi: input.source.len() as u32 })
     {
         return Err(failure("source normalization/span context is unrepresented"));
     }
     let named = |item: &NamedDefinition| {
-        identifier(&item.name)
+        identifier(&item.name) && item.span.file == 0 && item.name_span.file == 0
             && item.span.lo <= item.name_span.lo
             && item.name_span.hi <= item.span.hi
             && input.source.get(item.span.lo as usize..item.span.hi as usize).is_some()
             && input.source.get(item.name_span.lo as usize..item.name_span.hi as usize) == Some(item.name.as_str())
     };
+    if !input.modules.is_empty() {
+        let mut paths = BTreeSet::from([input.source_path]);
+        let mut module_names = BTreeSet::new();
+        if projection.is_some() || !input.records.is_empty() || !input.constants.is_empty() ||
+            input.modules.iter().any(|module| !named(&module.definition)
+                || !module_names.insert(&module.definition.name)
+                || !module.path.starts_with('/') || module.path.contains('\0') || !paths.insert(module.path)
+                || module.source.len() > 2 * 1024 * 1024 || !module.source.is_ascii()
+                || module.source.as_bytes().iter().enumerate().any(|(i, &c)|
+                    c == b'\r' && module.source.as_bytes().get(i + 1) != Some(&b'\n'))) {
+            return Err(failure("invalid file module identity or source"));
+        }
+    }
     if let Some(family) = projection {
-        let lifetime = |name: &str, span: Span| name.strip_prefix('\'').is_some_and(identifier)
+        let lifetime = |name: &str, span: Span| span.file == 0 && name.strip_prefix('\'').is_some_and(identifier)
             && input.source.get(span.lo as usize..span.hi as usize) == Some(name);
         if !input.records.is_empty() || sdk.standard || sdk.dependencies.len() != 2 || sdk.core_size_traits.is_none()
             || family.receiver.name == family.family.name
             || ![&family.receiver, &family.family, &family.item].into_iter().all(named)
             || !lifetime(&family.lifetime, family.lifetime_span)
             || family.implementation.as_ref().is_some_and(|implementation| {
+                if implementation.span.file != 0 || implementation.receiver_outlives.is_some_and(|s| s.file != 0) { return true; }
                 !named(&implementation.item) || implementation.item.name != family.item.name
                     || !lifetime(&implementation.lifetime, implementation.lifetime_span)
                     || implementation.receiver_outlives.is_some_and(|span| {
@@ -581,7 +605,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     }
     let mut record_names = BTreeSet::new();
     let mut end = 0;
-    let mut count = input.functions.len().saturating_add(input.constants.len()).saturating_add(input.reexports.len());
+    let mut count = input.modules.len().saturating_add(input.functions.len()).saturating_add(input.constants.len()).saturating_add(input.reexports.len());
     for record in input.records {
         count = count.saturating_add(1).saturating_add(record.fields.len());
         let item = &record.definition;
@@ -618,8 +642,13 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     }
     let mut definitions = BTreeMap::new();
     let mut names = BTreeSet::new();
-    let check_docs = |docs: &[DocComment], mut doc_end: u32, limit: u32| {
-        let text = |span: Span| input.source.get(span.lo as usize..span.hi as usize);
+    let source = |file: u32| if file == 0 { Some(input.source) }
+        else { input.modules.get(file as usize - 1).map(|m| m.source) };
+    let check_docs = |docs: &[DocComment], mut doc_end: u32, limit: u32, file: u32| {
+        let text = |span: Span| {
+            (span.file == file).then_some(())?;
+            source(file)?.get(span.lo as usize..span.hi as usize)
+        };
         for doc in docs {
             let spelled = text(doc.span).and_then(|written| {
                 if doc.block {
@@ -662,22 +691,33 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     let mut previous = 0;
     for c in input.constants {
         let item = &c.definition;
-        if projection.is_some() || !named(item) || !names.insert((None, &item.name))
+        if projection.is_some() || !named(item) || c.value_span.file != 0 || c.type_span.file != 0 || !names.insert((None, &item.name))
             || item.span.lo < previous || !c.ty.valid_bits(c.bits)
             || c.type_span.lo <= item.name_span.hi || c.type_span.lo >= c.type_span.hi
             || c.value_span.lo < c.type_span.hi || c.value_span.lo >= c.value_span.hi
             || c.value_span.hi > item.span.hi
         { return Err(failure("constant type, value or span differs from checked declaration")); }
-        check_docs(&c.docs, previous, item.name_span.lo)?;
+        check_docs(&c.docs, previous, item.name_span.lo, 0)?;
         previous = item.span.hi;
     }
     let mut implementation: Option<(&String, &Span)> = None;
     let mut last_span_end = 0;
+    let mut last_file = 0;
+    let mut module_names = BTreeSet::new();
     for function in input.functions {
-        let text = |span: Span| input.source.get(span.lo as usize..span.hi as usize);
+        let file = function.span.file;
+        if file < last_file || file.checked_sub(1) != function.module
+            || file != 0 && function.receiver.is_some() {
+            return Err(failure("wrong function module or source order"));
+        }
+        if file != last_file { last_span_end = 0; last_file = file; }
+        let text = |span: Span| {
+            (span.file == file).then_some(())?;
+            source(file)?.get(span.lo as usize..span.hi as usize)
+        };
         if let Some((program, value, result)) = &function.const_body {
             let params: Vec<_> = function.parameters.iter().map(|p| p.ty).collect();
-            if function.receiver.is_some() || !function.calls.is_empty()
+            if value.file != file || result.file != file || function.receiver.is_some() || !function.calls.is_empty()
                 || !program.valid(&params, function.result)
                 || matches!(program, ScalarBody::Argument(slot)
                     if text(*value) != Some(function.parameters[*slot].name.as_str()))
@@ -704,7 +744,8 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             }
         }
         if !identifier(&function.name)
-            || !names.insert((function.receiver.as_ref().map(|r| &r.0), &function.name))
+            || !(if file == 0 { names.insert((function.receiver.as_ref().map(|r| &r.0), &function.name)) }
+                else { module_names.insert((file, &function.name)) })
             || definitions.insert(function.definition, function).is_some()
             || function.span.lo < last_span_end
             || function.span.lo >= function.span.hi
@@ -716,7 +757,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         {
             return Err(failure("definition identity, order, name or span differs from completed source"));
         }
-        check_docs(&function.docs, last_span_end, function.name_span.lo)?;
+        check_docs(&function.docs, last_span_end, function.name_span.lo, file)?;
         last_span_end = function.span.hi;
         if link && !function.result.has_direct_native_abi() {
             return Err(failure("unrepresented linked integer result ABI"));

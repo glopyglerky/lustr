@@ -211,6 +211,9 @@ impl Table {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ScalarFunction<'a> {
+    /// For a reexported module item the public binding may differ from
+    /// both path components used by the provider's actual v0 symbol.
+    pub module_item: Option<(&'a str, &'a str)>,
     pub const_body: Option<crate::ScalarBody>,
     pub impl_ordinal: u32,
     pub name: &'a str,
@@ -289,6 +292,14 @@ pub struct ScalarDependency<'a> {
 impl ScalarCrate<'_> {
     pub fn method_symbol(&self, owner: &str, method: &ScalarFunction<'_>) -> String {
         crate::identity::value_symbol(method.name, self.name, self.stable_id, Some((owner, method.impl_ordinal)))
+    }
+
+    pub fn function_symbol(&self, function: &ScalarFunction<'_>) -> String {
+        if let Some((module, name)) = function.module_item {
+            crate::identity::nested_value_symbol(name, self.name, self.stable_id, None, Some(module))
+        } else {
+            self.symbol(function.name)
+        }
     }
 
     pub fn symbol(&self, name: &str) -> String {
@@ -750,9 +761,39 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     let mut constants = Vec::new();
     let mut private_constants = 0;
     let mut public_targets = BTreeMap::new();
+    let mut module_items = BTreeMap::new();
+    let mut module_count = 0;
     let mut fields = FieldReader { krate: &krate, slots, remaining: crate::MAX_FIELD_NODES };
     for (index, kind) in inventory {
         match kind {
+            [1] => {
+                // A private module is not a root binding for its children.
+                // Accept only checked child identities exported by a root use.
+                let mut key = krate.record("def_keys", index)?;
+                (key.take(3)? == [1, 0, 5]).then_some(())?;
+                let name = key.symbol()?;
+                let hash = crate::identity::type_path_hash(krate.identity.stable_id, name);
+                (valid_identifier(name) && type_names.insert(name) && key.leb()? == 0
+                    && krate.value("def_path_hashes", index)? == hash.to_le_bytes()
+                    && krate.record("visibility", index)?.take(2)? == [1, 0]
+                    && krate.array("attributes", index)?.1 == 0
+                    && krate.array("ambig_module_children", index)?.1 == 0
+                    && krate.array("module_children_reexports", index)?.1 == 0).then_some(())?;
+                let (at, n) = krate.array("module_children_non_reexports", index)?;
+                (n != 0 && n <= 65_535usize.checked_sub(indices.len())?).then_some(())?;
+                let mut members = Read::new(data, at);
+                let mut local_names = BTreeSet::new();
+                for _ in 0..n {
+                    let id = members.leb()?;
+                    (id != 0 && indices.insert(id) && krate.value::<1>("def_kind", id)? == [12]).then_some(())?;
+                    if let Some(function) = read_callable(&krate, id, None, Some((index, name)))? {
+                        local_names.insert(function.name).then_some(())?;
+                        public_targets.insert(id, (PublicKind::Function, function.path_hash));
+                        module_items.insert(id, function);
+                    }
+                }
+                module_count += 1;
+            }
             [13] => {
                 let mut key = krate.record("def_keys", index)?;
                 (key.byte()? == 1 && key.leb()? == 0 && key.byte()? == 6).then_some(())?;
@@ -819,7 +860,12 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
             let target = child.leb()?;
             let expected = if origin == 0 {
                 let &(expected, hash) = public_targets.get(&target)?;
-                krate.identity.reexports.push((alias, hash));
+                if let Some(mut function) = module_items.remove(&target) {
+                    function.name = alias;
+                    functions.push(function);
+                } else {
+                    krate.identity.reexports.push((alias, hash));
+                }
                 expected
             } else {
                 let dep = krate.identity.dependencies.iter().position(|d| d.ordinal == origin)?;
@@ -841,6 +887,9 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
         }
     }
     (child_count > 0 || !krate.identity.imported_exports.is_empty()).then_some(())?;
+    // Every publicly visible item in an admitted private module must
+    // have been accounted for. Never expose a raw module child at root.
+    (module_items.is_empty() && (module_count == 0 || !functions.is_empty())).then_some(())?;
     krate.identity.public_items = public_targets;
     krate.identity.constants = constants;
     (data_items == 0 || !functions.is_empty() || data_items == child_count).then_some(())?;
@@ -1073,7 +1122,7 @@ fn read_record<'a>(
                 let method = ids.leb()?;
                 (method != 0 && indices.insert(method) && krate.value::<1>("def_kind", method)? == [15]
                     && krate.record("assoc_container", method)?.byte()? == 1).then_some(())?;
-                let function = read_callable(krate, method, Some((implementation, ordinal, scalar, &receiver)))??;
+                let function = read_callable(krate, method, Some((implementation, ordinal, scalar, &receiver)), None)??;
                 method_names.insert(function.name).then_some(())?;
                 record.methods.push(function);
             }
@@ -1083,19 +1132,19 @@ fn read_record<'a>(
 }
 
 fn read_scalar_function<'a>(krate: &IndexedCrate<'a>, index: usize) -> Option<Option<ScalarFunction<'a>>> {
-    read_callable(krate, index, None)
+    read_callable(krate, index, None, None)
 }
 
 type Receiver<'a, 'r> = (usize, u32, crate::ScalarType, &'r dyn Fn(&mut Read<'a>) -> Option<()>);
 
-fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Receiver<'a, '_>>) -> Option<Option<ScalarFunction<'a>>> {
+fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Receiver<'a, '_>>, module: Option<(usize, &'a str)>) -> Option<Option<ScalarFunction<'a>>> {
     match krate.record("visibility", index)?.byte()? {
         0 => {}
         1 => return Some(None),
         _ => return None,
     }
     let mut key = krate.record("def_keys", index)?;
-    let (parent, impl_ordinal) = receiver.map_or((0, 0), |(id, ordinal, _, _)| (id, ordinal));
+    let (parent, impl_ordinal) = receiver.map_or((module.map_or(0, |m| m.0), 0), |(id, ordinal, _, _)| (id, ordinal));
     (key.byte()? == 1 && key.leb()? == parent && key.byte()? == 6).then_some(())?;
     let function_name = key.symbol()?;
     (valid_identifier(function_name) && key.leb()? == 0).then_some(())?;
@@ -1109,7 +1158,7 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Re
         crate::identity::impl_path_hash(krate.identity.stable_id, impl_ordinal)
     } else {
         (generics.byte()? == 0 && clauses.byte()? == 0).then_some(())?;
-        krate.identity.stable_id
+        module.map_or(krate.identity.stable_id, |(_, name)| crate::identity::type_path_hash(krate.identity.stable_id, name))
     };
     let constness = krate.value::<1>("constness", index)?;
     (generics.take(6)? == [0; 6] && clauses.byte()? == 0).then_some(())?;
@@ -1140,7 +1189,7 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Re
         [0] if receiver.is_none() => Some(read_const_body(krate, index, &parameters, result)?),
         _ => return None,
     };
-    Some(Some(ScalarFunction { const_body, impl_ordinal, name: function_name, parameters, result, path_hash }))
+    Some(Some(ScalarFunction { module_item: module.map(|(_, name)| (name, function_name)), const_body, impl_ordinal, name: function_name, parameters, result, path_hash }))
 }
 
 /// Admit only a complete post-cleanup body whose single statement copies

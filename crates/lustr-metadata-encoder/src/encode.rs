@@ -8,7 +8,7 @@ use core::hash::{Hash, Hasher};
 use md5::{Digest, Md5};
 use twox_hash::XxHash3_128;
 
-use crate::identity::{function_path_hash, impl_path_hash, stable_crate_id, value_symbol};
+use crate::identity::{function_path_hash, impl_path_hash, stable_crate_id};
 use crate::table::{Table, TableBuilder};
 use crate::upstream::codec::Encoder;
 use crate::upstream::mem_encoder::MemEncoder;
@@ -35,7 +35,7 @@ struct Context {
     symbols: BTreeMap<String, usize>,
     spans: BTreeMap<Span, usize>,
     tables: Vec<TableBuilder>,
-    normalized_positions: Vec<(u32, u32)>,
+    normalized_positions: Vec<Vec<(u32, u32)>>,
 }
 
 impl Context {
@@ -43,7 +43,7 @@ impl Context {
         Self { opaque: MemEncoder::new(), lazy_state: LazyState::NoNode,
             symbols: BTreeMap::new(), spans: BTreeMap::new(), tables: Vec::new(), normalized_positions: Vec::new() }
     }
-    fn new(normalized_positions: Vec<(u32, u32)>) -> Self {
+    fn new(normalized_positions: Vec<Vec<(u32, u32)>>) -> Self {
         Self { tables: TABLE_FIELDS.iter().map(|_| TableBuilder::default()).collect(),
             normalized_positions, ..Self::empty() }
     }
@@ -110,11 +110,12 @@ impl Context {
     fn span(&mut self, span: Span) {
         // SourceFile::normalized_byte_pos maps the native offsets in the
         // original file to the coordinates serialized in Rust metadata.
+        let positions = &self.normalized_positions[span.file as usize];
         let offset = |original| {
-            let count = self.normalized_positions.partition_point(|&(pos, diff)| pos + diff <= original);
-            original - count.checked_sub(1).map_or(0, |index| self.normalized_positions[index].1)
+            let count = positions.partition_point(|&(pos, diff)| pos + diff <= original);
+            original - count.checked_sub(1).map_or(0, |index| positions[index].1)
         };
-        let span = Span { lo: offset(span.lo), hi: offset(span.hi) };
+        let span = Span { lo: offset(span.lo), hi: offset(span.hi), ..span };
         if let Some(&last) = self.spans.get(&span) {
             let offset = self.opaque.position() - last;
             let relative = offset < last;
@@ -132,7 +133,7 @@ impl Context {
             self.opaque.emit_u8(4 | ((len.min(31) as u8) << 3)); // Local/root.
             self.opaque.emit_u32(span.lo);
             if len >= 31 { self.opaque.emit_u32(len); }
-            self.opaque.emit_u32(0); // Exact single source file.
+            self.opaque.emit_u32(span.file);
         }
     }
     fn doc_comments(&mut self, index: usize, docs: &[crate::DocComment]) {
@@ -174,10 +175,20 @@ pub(crate) fn encode(
     let mut inherent = BTreeMap::new();
     let mut owner_impls = BTreeMap::<u32, Vec<u32>>::new();
     let mut children = Vec::new();
+    let mut members = alloc::vec![Vec::new(); input.modules.len()];
+    // File modules have a type namespace DefKey. Both the function's
+    // DefPathHash and its v0 symbol descend from that same module.
+    let first_module = next_id + input.constants.len() as u32 + input.reexports.len() as u32;
     for (n, function) in input.functions.iter().enumerate() {
         let index = first_function + n as u32;
         let mut receiver = None;
-        let parent = if let Some((name, span)) = &function.receiver {
+        let module = function.module.map(|slot| {
+            members[slot as usize].push(index);
+            input.modules[slot as usize].definition.name.as_str()
+        });
+        let parent = if let Some(name) = module {
+            crate::identity::type_path_hash(stable_id, name)
+        } else if let Some((name, span)) = &function.receiver {
             let &(owner, record) = owners.get(name).ok_or("missing inherent impl record")?;
             let ordinal = inherent.len() as u32;
             let implementation = inherent.entry(span.lo).or_insert_with(|| {
@@ -200,11 +211,16 @@ pub(crate) fn encode(
         if link {
             mappings.push(SymbolMapping { definition: function.definition, rust_def_index: index,
                 rust_def_path_hash: hash, native_symbol: emitted[&function.definition].clone(),
-                rust_symbol: value_symbol(&function.name, input.crate_name, stable_id, receiver), public: function.public });
+                rust_symbol: crate::identity::nested_value_symbol(&function.name, input.crate_name, stable_id, receiver, module), public: function.public });
         }
     }
 
-    let (normalized_source, normalized_positions) = normalize_source(input.source);
+    let sources = core::iter::once((input.source_path, input.source))
+        .chain(input.modules.iter().map(|module| (module.path, module.source)));
+    let (files, normalized_positions): (Vec<_>, Vec<_>) = sources.map(|(path, source)| {
+        let (normalized, positions) = normalize_source(source);
+        ((path, source, normalized), positions)
+    }).unzip();
     let mut cx = Context::new(normalized_positions);
     cx.metadata_header(sdk);
 
@@ -238,7 +254,8 @@ pub(crate) fn encode(
         cx.table("def_path_hashes").set(index, &hash.to_le_bytes());
         cx.fact("def_keys", index, |cx| {
             cx.opaque.emit_u8(1);
-            cx.local_def(function.receiver.as_ref().map_or(0, |(_, span)| inherent[&span.lo].id));
+            cx.local_def(function.receiver.as_ref().map_or_else(
+                || function.module.map_or(0, |slot| first_module + slot), |(_, span)| inherent[&span.lo].id));
             cx.opaque.emit_u8(6); // Original DefPathData::ValueNs
             cx.symbol(&function.name);
             cx.opaque.emit_u32(0);
@@ -351,6 +368,27 @@ pub(crate) fn encode(
             cx.def(index);
         });
     }
+    for (slot, module) in input.modules.iter().enumerate() {
+        let id = first_module + slot as u32;
+        let index = id as usize;
+        let item = &module.definition;
+        let hash = crate::identity::type_path_hash(stable_id, &item.name);
+        if path_map.insert(&hash, &id).is_some() { return Err("duplicate module identity".into()); }
+        children.push(id);
+        cx.table("def_kind").set(index, &[1]);
+        cx.table("def_path_hashes").set(index, &hash.to_le_bytes());
+        cx.fact("def_keys", index, |cx| {
+            cx.opaque.emit_raw_bytes(&[1, 0, 5]);
+            cx.symbol(&item.name);
+            cx.opaque.emit_u32(0);
+        });
+        cx.fact("visibility", index, |cx| cx.opaque.emit_raw_bytes(&[1, 0]));
+        cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+        cx.fact("def_span", index, |cx| cx.span(item.span));
+        cx.fact("def_ident_span", index, |cx| cx.span(item.name_span));
+        cx.array_fact::<()>("attributes", index, &[], |_, _| unreachable!());
+        cx.array_fact("module_children_non_reexports", index, &members[slot], |cx, &id| cx.local_def(id));
+    }
     cx.array_fact("module_children_non_reexports", 0, &children, |cx, &id| cx.local_def(id));
     cx.table("def_kind").set(0, &[1]); // FixedSizeEncoding: Mod + 1.
     cx.fact("def_span", 0, |cx| cx.span(input.root_span));
@@ -373,7 +411,7 @@ pub(crate) fn encode(
         cx.doc_comments(index, docs);
         cx.fact("visibility", index, |cx| {
             cx.opaque.emit_u8(if function.public { 0 } else { 1 });
-            if !function.public { cx.local_def(0); }
+            if !function.public { cx.local_def(function.module.map_or(0, |slot| first_module + slot)); }
         });
         cx.fact("codegen_fn_attrs", index, |cx| codegen_attrs(cx, function.inline_never));
         cx.array_fact::<()>("variances_of", index, &[], |_, _| unreachable!());
@@ -460,9 +498,9 @@ pub(crate) fn encode(
     let root_expansion = cx.node(|cx| {
         cx.opaque.emit_u8(0); // ExpnKind::Root
         cx.opaque.emit_u32(0); cx.opaque.emit_u32(0); // parent root
-        cx.span(Span { lo: 0, hi: 0 });
+        cx.span(Span { file: 0, lo: 0, hi: 0 });
         cx.opaque.emit_u32(0); // disambiguator
-        cx.span(Span { lo: 0, hi: 0 });
+        cx.span(Span { file: 0, lo: 0, hi: 0 });
         cx.opaque.emit_u8(0); // allow_internal_unstable
         cx.opaque.emit_u8(3); // Edition2024
         cx.opaque.emit_u8(1); cx.def(0); // macro_def_id = crate root
@@ -481,8 +519,11 @@ pub(crate) fn encode(
         cx.opaque.emit_usize(bytes.len()); cx.opaque.emit_raw_bytes(bytes);
         cx.opaque.emit_usize(0); // No nondeterministically allocated definitions.
     });
-    let source_file = cx.node(|cx| encode_source_file(cx, input, &normalized_source, stable_id));
-    let mut source_map = TableBuilder::default(); source_map.set_position(0, source_file);
+    let mut source_map = TableBuilder::default();
+    for (file, (path, source, normalized)) in files.iter().enumerate() {
+        let position = cx.node(|cx| encode_source_file(cx, input, path, source, normalized, file, stable_id));
+        source_map.set_position(file, position);
+    }
     let source_map = source_map.encode(&mut cx.opaque);
     // Original add_target_modifiers always records TargetFeatures, including
     // an empty value. The admitted x86_64 Linux hard-float context has no CPU
@@ -646,8 +687,8 @@ fn normalize_source(source: &str) -> (Cow<'_, str>, Vec<(u32, u32)>) {
     (Cow::Owned(normalized), positions)
 }
 
-fn encode_source_file(cx: &mut Context, input: &Input<'_>, normalized_source: &str, stable_id: u64) {
-    let source_path = input.source_path;
+fn encode_source_file(cx: &mut Context, input: &Input<'_>, source_path: &str, source: &str,
+    normalized_source: &str, file: usize, stable_id: u64) {
     let working_directory = input.working_directory;
     cx.opaque.emit_u8(0); // FileName::Real
     cx.opaque.emit_u8(0); // RealFileName.local removed by update_for_crate_metadata
@@ -657,11 +698,11 @@ fn encode_source_file(cx: &mut Context, input: &Input<'_>, normalized_source: &s
     cx.opaque.emit_u8(0); // No remap scopes in this original request.
     cx.opaque.emit_u8(0); // SourceFileHashAlgorithm::Md5
     cx.opaque.emit_usize(32);
-    cx.opaque.emit_raw_bytes(&Md5::digest(input.source.as_bytes()));
+    cx.opaque.emit_raw_bytes(&Md5::digest(source.as_bytes()));
     cx.opaque.emit_raw_bytes(&[0; 16]);
     cx.opaque.emit_u8(0); // checksum_hash None
     cx.opaque.emit_u32(normalized_source.len() as u32);
-    cx.opaque.emit_u32(input.source.len() as u32); // Original unnormalized_source_len.
+    cx.opaque.emit_u32(source.len() as u32); // Original unnormalized_source_len.
 
     // Original SourceFile difference-list encoding and normalized UTF-8 positions.
     let mut lines = vec![0u32];
@@ -685,16 +726,16 @@ fn encode_source_file(cx: &mut Context, input: &Input<'_>, normalized_source: &s
         cx.opaque.emit_u32(position);
         cx.opaque.emit_u8(bytes);
     }
-    cx.opaque.emit_raw_bytes(&source_file_id(input, stable_id));
-    cx.opaque.emit_usize(cx.normalized_positions.len());
-    for &(position, difference) in &cx.normalized_positions {
+    cx.opaque.emit_raw_bytes(&source_file_id(input, source_path, stable_id));
+    cx.opaque.emit_usize(cx.normalized_positions[file].len());
+    for &(position, difference) in &cx.normalized_positions[file] {
         cx.opaque.emit_u32(position);
         cx.opaque.emit_u32(difference);
     }
     cx.opaque.emit_u32(0); // local crate
 }
 
-fn source_file_id(input: &Input<'_>, stable_id: u64) -> [u8; 16] {
+fn source_file_id(input: &Input<'_>, source_path: &str, stable_id: u64) -> [u8; 16] {
     use crate::upstream::stable_hash::{FromStableHash, SipHasher128Hash, StableSipHasher128};
     struct Hash128([u64; 2]);
     impl FromStableHash for Hash128 {
@@ -707,9 +748,9 @@ fn source_file_id(input: &Input<'_>, stable_id: u64) -> [u8; 16] {
     let mut hash = StableSipHasher128::new();
     hash.write_u8(0); // FileName::Real
     hash.write_u8(0); // local None
-    stable_path(input.source_path, &mut hash);
+    stable_path(source_path, &mut hash);
     stable_path(input.working_directory, &mut hash);
-    stable_path(input.source_path, &mut hash);
+    stable_path(source_path, &mut hash);
     hash.write_u8(0); // scopes
     hash.write_u8(1); hash.write_u64(stable_id); // Some(StableCrateId)
     let Hash128([a, b]) = hash.finish::<Hash128>();
@@ -744,6 +785,13 @@ fn semantic_fingerprint(input: &Input<'_>, sdk: &Sdk, link: bool) -> [u8; 16] {
         input.crate_name.as_bytes(), input.metadata.as_bytes(), crate::TARGET.as_bytes(),
         sdk.receipt_hash.as_slice()] {
         digest.write_u64(part.len() as u64); digest.write(part);
+    }
+    for module in input.modules {
+        digest.write(b"lustr-module-source-v1");
+        for part in [module.definition.name.as_bytes(), module.source.as_bytes()] {
+            digest.write_u64(part.len() as u64);
+            digest.write(part);
+        }
     }
     for dependency in &sdk.direct_dependency {
         digest.write(b"lustr-direct-dependency");
@@ -870,7 +918,7 @@ fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter
     }
     cx.opaque.emit_u8(0); // no trailing records
     cx.opaque.emit_u8(1); // Some(terminator)
-    location(cx, Span { lo: item.hi, hi: item.hi });
+    location(cx, Span { lo: item.hi, ..item });
     cx.opaque.emit_u8(4); // TerminatorKind::Return
     cx.opaque.emit_u8(0); // not a cleanup
     cx.opaque.emit_u8(2); // MirPhase::Runtime

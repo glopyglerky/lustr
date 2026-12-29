@@ -117,7 +117,7 @@ struct ProofRecord {
 impl ProofRecord {
     fn prepare<'a>(
         req: &'a driver::Request, proof: &driver::purity::Certificate,
-        source_sha256: &str, inputs: &[VerifiedInput], digests: &[String],
+        source_sha256: &str, modules: Option<&crate::diag::SourceMap>, inputs: &[VerifiedInput], digests: &[String],
         protected_paths: impl IntoIterator<Item = &'a Path>,
     ) -> Result<Option<Self>, String> {
         let Some((_, path)) = req.client.env.iter().flatten().find(|(k, _)| k == "LUSTR_PROOF_PATH")
@@ -159,7 +159,7 @@ impl ProofRecord {
                 return Err("incomplete verification record at end of proof log".into());
             }
         }
-        let mut line = serde_json::to_vec(&json!({
+        let mut record = json!({
             "schema": "lustr-purity-v1", "crate": req.session.library.as_ref().unwrap().crate_name,
             "mode": if req.cmd == driver::Cmd::Check { "check" } else { "build" },
             "root_source_sha256": source_sha256,
@@ -170,7 +170,22 @@ impl ProofRecord {
                                "evaluator_verified": false },
             "artifact_sha256": digests,
             "scope": "scalar-ir-total-pure", "backend_verified": false,
-        })).map_err(|e| format!("encode verification record: {e}"))?;
+        });
+        // Bind the source snapshots actually checked, not a late reread of
+        // whatever is on disk when a worker finishes linking.
+        if let Some(modules) = modules.filter(|map| map.file_count() > 1) {
+            let mut files = Vec::new();
+            for index in 1..modules.file_count() {
+                let file = crate::diag::FileId(index as u32);
+                let path = Path::new(modules.path(file));
+                if path.as_os_str().is_empty() { continue; }
+                let text = modules.text(file).ok_or("missing verified module input")?;
+                files.push(json!({"file":index, "path":path.strip_prefix(&key.working_directory).unwrap_or(path),
+                    "sha256":hash(text.as_bytes())}));
+            }
+            record["module_sources"] = Value::Array(files);
+        }
+        let mut line = serde_json::to_vec(&record).map_err(|e| format!("encode verification record: {e}"))?;
         line.push(b'\n');
         Ok(Some(Self { file, target, offset, line }))
     }
@@ -600,14 +615,19 @@ impl Owner {
             if let Some(start)=artifact_start{report["timings_ns"]["artifact"]=json!(start.elapsed().as_nanos().min(u64::MAX as u128) as u64);}
             report["phase"]=json!("publication");
             let publication_start=observed.then(std::time::Instant::now);
-            // The admitted completion proves exactly one original source file,
-            // no imported source and no env!/include! reads.
-            let input=req.client.shown.as_deref().unwrap_or(&req.file);
+            let modules = types.and_then(|t| t.modules()).map(|m| &m.sources);
+            let mut inputs = vec![req.client.shown.as_deref().unwrap_or(&req.file).to_owned()];
+            if let Some(map) = modules {
+                for i in 1..map.file_count() {
+                    let path = Path::new(map.path(crate::diag::FileId(i as u32)));
+                    inputs.push(path.to_owned());
+                }
+            }
             let dep = if key.standalone {
-                prepare_direct_outputs(req, paths)?;
+                prepare_direct_outputs(req, paths, &inputs[1..])?;
                 Vec::new()
             } else {
-                dep_info(paths,&[input.to_path_buf()],&BTreeMap::new())?
+                dep_info(paths, &inputs, &BTreeMap::new())?
             };
             let check_bytes;
             let build_bytes;
@@ -627,7 +647,7 @@ impl Owner {
                 let hashes = published.iter().map(|bytes| hash(bytes)).collect::<Vec<_>>();
                 let record = ProofRecord::prepare(req, proof,
                     verified_source.as_deref().ok_or("missing verified library input")?,
-                    &verified_inputs, &hashes, paths.iter().map(PathBuf::as_path)
+                    modules, &verified_inputs, &hashes, paths.iter().chain(&inputs[1..]).map(PathBuf::as_path)
                         .chain(self.imported.iter().flat_map(|group| group.crates[group.direct..].iter())
                             .map(|item| Path::new(&item.artifact_identity))))?;
                 Some((hashes, record))
@@ -770,7 +790,7 @@ impl Owner {
             let (dependencies, output) = key.executable_outputs(&req.out, check).ok_or("executable output plan changed")?;
             let filename = output.file_name().ok_or("executable output filename absent")?;
             let parent = output.parent().ok_or("executable output parent absent")?;
-            if key.standalone { prepare_direct_outputs(req, std::slice::from_ref(&output))?; }
+            if key.standalone { prepare_direct_outputs(req, std::slice::from_ref(&output), &[])?; }
             let stage = parent.join(format!(".lustr-executable-{}-{serial}", std::process::id()));
             let staged_output = stage.join(filename);
             fs::create_dir(&stage).map_err(|error| format!("stage native executable: {error}"))?;
@@ -778,6 +798,7 @@ impl Owner {
                 let mut staged = req.clone();
                 staged.out = staged_output;
                 let mut verified_source = None;
+                let mut verified_modules = None;
                 let mut checked = 0;
                 let mut reused = false;
                 let mut source = None;
@@ -793,6 +814,9 @@ impl Owner {
                         driver::Preparation::Ready(mut prepared) => {
                             if req.library_options.verify_pure {
                                 verified_source = Some(hash(prepared.source().as_bytes()));
+                                if prepared.source_map().file_count() > 1 {
+                                    verified_modules = Some(prepared.source_map().clone());
+                                }
                             }
                             let observed = prepared.executable_source_inputs()?;
                             inputs.extend(observed.files);
@@ -866,7 +890,7 @@ impl Owner {
                     };
                     ProofRecord::prepare(req, &proof,
                         verified_source.as_deref().ok_or("missing verified executable input")?,
-                        &verified_inputs, &[digest], dependencies.iter().chain([&output]).chain(inputs.iter().skip(1))
+                        verified_modules.as_ref(), &verified_inputs, &[digest], dependencies.iter().chain([&output]).chain(inputs.iter().skip(1))
                             .map(PathBuf::as_path).chain(executable.indirect_paths()))?
                 } else { None };
                 let directory = publication::OutputDirectory::lock(&output)
@@ -925,13 +949,13 @@ fn version_supported(req:&driver::Request)->bool {
         None=>std::env::var_os("RUSTC_FORCE_RUSTC_VERSION").is_none_or(|value|value==VERSION),
     }
 }
-fn prepare_direct_outputs(req: &driver::Request, paths: &[PathBuf]) -> Result<(), String> {
+fn prepare_direct_outputs(req: &driver::Request, paths: &[PathBuf], modules: &[PathBuf]) -> Result<(), String> {
     let key = req.session.library.as_ref().ok_or("missing direct artifact context")?;
     let parent = req.out.parent().ok_or("output directory absent")?;
     if req.library_options.create_out_dir {
         fs::create_dir_all(parent).map_err(|error| format!("create output directory: {error}"))?;
     }
-    let inputs = std::iter::once(&req.file).chain(key.external.iter().map(|input| &input.artifact))
+    let inputs = std::iter::once(&req.file).chain(modules).chain(key.external.iter().map(|input| &input.artifact))
         .chain(key.executable_dependencies.iter().flatten().flat_map(|input| {
             std::iter::once(&input.metadata.artifact).chain(input.archive.iter())
         }));

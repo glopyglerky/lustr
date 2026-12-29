@@ -1,7 +1,7 @@
 reference_revision = "240e08d91d4aed0299639f6f11fd522912b248f9"
 reference_tree = "0ab1b09815802894e6078de0af59273cbdf46cb0"
-patch_blob = "18f846ad3f34a610f59c57f8d25ce258530b2489"
-integrated_tree = "efb41590eb7e96d847c895aa09beefc37b9b1e3b"
+patch_blob = "4a5ca3cd6113cb72d22787ef9702fb016c104d96"
+integrated_tree = "db800a93472a5cff31436cea962f0647bea44608"
 status = "candidate"
 # December 29 candidate reconciles collected slots, primitive constant metadata, direct archives and generic async calls. Qualification applies only to the cited builds.
 # The host-macro path uses the locked source-built expansion component and direct native consumer integration.

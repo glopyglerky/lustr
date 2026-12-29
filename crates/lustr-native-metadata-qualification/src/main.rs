@@ -40,7 +40,7 @@ fn native_id(id: def::DiskDefId) -> metadata::NativeId {
     metadata::NativeId { krate: id.krate.0, path: id.hash.0 }
 }
 fn span(value: diag::Span) -> metadata::Span {
-    metadata::Span { lo: value.lo, hi: value.hi }
+    metadata::Span { file: value.file.0, lo: value.lo, hi: value.hi }
 }
 fn invocation(source: &Path, output: &Path) -> Result<Vec<String>, String> {
     let source = source.to_str().ok_or("native metadata source path is not Unicode")?;
@@ -226,7 +226,7 @@ fn compile(source: &Path, root: &Path, receipt: &Path, sysroot: &Path, report: &
                 .to_str()
                 .ok_or("native working directory is not Unicode")?,
             source: prepared.source(),
-            root_span,
+            root_span, modules: &[],
             profile: metadata::Profile { overflow_checks: prepared.overflow_checks(),
                 debug_assertions: prepared.debug_assertions(), panic_abort: true },
             functions: &functions,

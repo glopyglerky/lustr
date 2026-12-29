@@ -25550,7 +25550,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..39a4d7181544df715c298b703868ec1d
  
      #[test]
 diff --git a/src/resolve/imports.rs b/src/resolve/imports.rs
-index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630796530ef 100644
+index 05fa1af6472a45f59b544080121faf48c73f55eb..f4c3439792449b8de67b28c9f4c2f9b925d37bd6 100644
 --- a/src/resolve/imports.rs
 +++ b/src/resolve/imports.rs
 @@ -22,7 +22,7 @@ use crate::diag::{Diag, Span};
@@ -25562,7 +25562,16 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
  
  /// `ResolvedTables::glob_src`, keyed by (module, namespace, name): one map
  /// per module, so the writes of a glob copy stay in its importer's map. One
-@@ -265,6 +265,8 @@ pub struct ResolvedTables {
+@@ -205,6 +205,8 @@ pub struct DefInfo {
+ /// name path inside that crate.
+ #[derive(Clone, Debug)]
+ pub struct ModuleInfo {
++    /// Identifier token from the original module outline, absent on synthetic roots.
++    pub name_span: Option<Span>,
+     pub parent: Option<ModuleId>,
+     /// The module's own name (the crate name for a crate root).
+     pub name: Sym,
+@@ -265,6 +267,8 @@ pub struct ResolvedTables {
      /// part of any answer.
      pub ambiguous_keys: FxMap<(ModuleId, u8, Sym), ()>,
      pub externs: Vec<ExternInfo>,
@@ -25571,7 +25580,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
      /// Adt def -> associated fn name -> (vis, defining module).
      pub assoc_vis: FxMap<DefId, FxMap<Sym, (VisKind, ModuleId)>>,
      /// Adt def -> (field name -> vis) plus the defining module, for the
-@@ -276,6 +278,9 @@ pub struct ResolvedTables {
+@@ -276,6 +280,9 @@ pub struct ResolvedTables {
      /// Adt def -> variant names, for variant imports and `use E::*`.
      pub variants: FxMap<DefId, Vec<Sym>>,
      pub def_info: FxMap<DefId, DefInfo>,
@@ -25581,7 +25590,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
      /// The defining module of each const, static, and associated
      /// const item, keyed by the item's span. The const evaluator in
      /// collect reads it to check field privacy in initializers:
-@@ -411,6 +416,10 @@ pub struct ResolvedTables {
+@@ -411,6 +418,10 @@ pub struct ResolvedTables {
      /// only there (and in shipped std source) does `alloc` name the
      /// alloc crate, as in rustc edition 2024 (`extern_in_scope`).
      pub alloc_roots: Vec<ModuleId>,
@@ -25592,7 +25601,16 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
      /// The file each `mod name;` without `#[path]` did not take:
      /// `name/mod.rs` beside the `name.rs` it loaded, or the reverse. Once
      /// one appears a cold resolve rejects that module (L0502); the body
-@@ -495,11 +504,13 @@ impl ResolvedTables {
+@@ -482,7 +493,7 @@ impl ResolvedTables {
+     pub fn new(crate_name: Sym) -> ResolvedTables {
+         ResolvedTables {
+             modules: vec![ModuleInfo {
+-                parent: None,
++                name_span: None, parent: None,
+                 name: crate_name,
+                 path: Vec::new(),
+                 vis: VisKind::Pub,
+@@ -495,11 +506,13 @@ impl ResolvedTables {
              glob_log: Vec::new(),
              ambiguous_keys: FxMap::default(),
              externs: Vec::new(),
@@ -25606,7 +25624,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
              const_init_module: FxMap::default(),
              display_names: FxMap::default(),
              module_defs: vec![DefId::PLACEHOLDER],
-@@ -525,6 +536,8 @@ impl ResolvedTables {
+@@ -525,6 +538,8 @@ impl ResolvedTables {
              std_splice_lo: None,
              std_ranges: Vec::new(),
              alloc_roots: Vec::new(),
@@ -25615,7 +25633,25 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
              module_alts: Vec::new(),
              module_index: std::sync::OnceLock::new(),
          }
-@@ -795,7 +808,7 @@ impl ResolvedTables {
+@@ -536,7 +551,7 @@ impl ResolvedTables {
+         self.module_index = std::sync::OnceLock::new();
+         let id = ModuleId(self.modules.len() as u32);
+         self.modules.push(ModuleInfo {
+-            parent: None,
++            name_span: None, parent: None,
+             name,
+             path: Vec::new(),
+             vis: VisKind::Pub,
+@@ -651,7 +666,7 @@ impl ResolvedTables {
+         let no_prelude = self.modules[parent.0 as usize].no_prelude;
+         let krate_root = self.modules[parent.0 as usize].krate_root;
+         let id = ModuleId(self.modules.len() as u32);
+-        self.modules.push(ModuleInfo { parent: Some(parent), name, path, vis, span, no_prelude, krate_root, macro_use: false });
++        self.modules.push(ModuleInfo { name_span: None, parent: Some(parent), name, path, vis, span, no_prelude, krate_root, macro_use: false });
+         self.maps.push(Default::default());
+         self.module_defs.push(DefId::PLACEHOLDER);
+         id
+@@ -795,7 +810,7 @@ impl ResolvedTables {
  
      /// True when the region of `vis` (at `def_module`) is inside the
      /// region of `outer` (at `outer_module`).
@@ -25624,7 +25660,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
          let (ra, ma) = self.vis_region(vis, def_module, interner);
          let (rb, mb) = self.vis_region(outer, outer_module, interner);
          if rb == 2 {
-@@ -1472,6 +1485,12 @@ impl ResolvedTables {
+@@ -1472,6 +1487,12 @@ impl ResolvedTables {
          for m in &self.alloc_roots {
              fold!(0x49, |h: &mut crate::intern::FxHasher| h.write_u64(m.0 as u64));
          }
@@ -25637,7 +25673,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
          for (name, m) in &self.std_modules {
              fold!(0x48, |h: &mut crate::intern::FxHasher| {
                  h.write_u64(name.0 as u64);
-@@ -1720,6 +1739,19 @@ pub fn in_std_prelude(name: &str, ns: Namespace) -> bool {
+@@ -1720,6 +1741,19 @@ pub fn in_std_prelude(name: &str, ns: Namespace) -> bool {
      }
  }
  
@@ -25657,7 +25693,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
  /// The canonical path (after the crate root) of one std prelude name:
  /// what `std::prelude` re-exports it from. Import resolution reads
  /// it to tell a glob-brought re-export of the prelude item itself
-@@ -1815,6 +1847,9 @@ impl ResolvedTables {
+@@ -1815,6 +1849,9 @@ impl ResolvedTables {
      /// modules of the splice (rustc E0433 otherwise).
      fn extern_in_scope(&self, from: ModuleId, name: &str) -> Option<u32> {
          let i = self.extern_by_name(from, name)?;
@@ -25667,7 +25703,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
          if name != "alloc" || !self.externs[i as usize].is_std_lib {
              return Some(i);
          }
-@@ -1832,6 +1867,24 @@ impl ResolvedTables {
+@@ -1832,6 +1869,24 @@ impl ResolvedTables {
          None
      }
  
@@ -25692,7 +25728,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
      /// True when `alloc` is a std extern of `from`'s crate that paths
      /// written in `from` cannot name (no root `extern crate alloc;`).
      pub fn alloc_out_of_scope(&self, from: ModuleId) -> bool {
-@@ -1993,6 +2046,18 @@ impl ResolvedTables {
+@@ -1993,6 +2048,18 @@ impl ResolvedTables {
          }
      }
  
@@ -25711,7 +25747,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
      /// Looks up one first segment and checks visibility from `from`.
      /// Checks `from` itself, then the extern prelude, then the std
      /// prelude. Both modes read only `from`: as in rustc, items of a
-@@ -2012,7 +2077,7 @@ impl ResolvedTables {
+@@ -2012,7 +2079,7 @@ impl ResolvedTables {
          if let Some(i) = self.extern_in_scope(from, name_str) {
              return PathRes::Done(self.extern_target(i));
          }
@@ -25720,7 +25756,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
              return PathRes::Prelude;
          }
          PathRes::Absent
-@@ -2046,7 +2111,7 @@ impl ResolvedTables {
+@@ -2046,7 +2113,7 @@ impl ResolvedTables {
          // different item is ambiguous with either.
          let outer: Option<SegBind> = if let Some(i) = self.extern_in_scope(from, name_str) {
              Some(SegBind::Extern(i))
@@ -25729,7 +25765,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
              Some(SegBind::Prelude(name))
          } else {
              None
-@@ -2382,11 +2447,19 @@ pub fn flatten_use(tree: &ast::UseTree, module: ModuleId, vis: VisKind, out: &mu
+@@ -2382,11 +2449,19 @@ pub fn flatten_use(tree: &ast::UseTree, module: ModuleId, vis: VisKind, out: &mu
  /// rewrite pass leaves those paths to the std compat layer, and binding
  /// queries for them answer through the extern flat record the worklist
  /// adds.
@@ -25750,7 +25786,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
      tables.pending_single.clear();
      tables.ambig_single.clear();
      tables.single_binds.clear();
-@@ -2495,6 +2568,17 @@ pub fn run_imports(tables: &mut ResolvedTables, imports: &[Import], interner: &I
+@@ -2495,6 +2570,17 @@ pub fn run_imports(tables: &mut ResolvedTables, imports: &[Import], interner: &I
          if resolved[*i] {
              continue;
          }
@@ -25768,7 +25804,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
          let (path, glob) = match &imp.kind {
              ImportKind::Single { path, .. } | ImportKind::CheckPath { path } | ImportKind::BadLeading { path } => (path, false),
              ImportKind::Glob { path } => (path, true),
-@@ -2529,14 +2613,18 @@ pub fn run_imports(tables: &mut ResolvedTables, imports: &[Import], interner: &I
+@@ -2529,14 +2615,18 @@ pub fn run_imports(tables: &mut ResolvedTables, imports: &[Import], interner: &I
      {
          let mut seen: FxMap<(crate::diag::Span, Sym), ()> = FxMap::default();
          for imp in imports {
@@ -25790,7 +25826,7 @@ index 05fa1af6472a45f59b544080121faf48c73f55eb..56d32e8c8341c64d6ffbb72c9dcdc630
              if matches!(interner.get(first), "crate" | "self" | "super" | "Self") || tables.crate_magic.contains_key(&first) {
                  continue;
              }
-@@ -2553,6 +2641,13 @@ pub fn run_imports(tables: &mut ResolvedTables, imports: &[Import], interner: &I
+@@ -2553,6 +2643,13 @@ pub fn run_imports(tables: &mut ResolvedTables, imports: &[Import], interner: &I
                  if info.glob && matches!(info.bind, SegBind::Ambiguous) && seen.insert((imp.span, first), ()).is_none() {
                      diags.push(ambiguous_diag(interner.get(first), imp.span));
                  }
@@ -25843,7 +25879,7 @@ index fc01334135114510c734e64d61334ecbfc3ce108..247c3b8dcf032bdc1f57382d0112f4a6
  pub mod stdpaths;
  pub mod worklist;
 diff --git a/src/resolve/worklist.rs b/src/resolve/worklist.rs
-index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae97c1b4862 100644
+index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..5291f512ebdc0954c28c8d9606c2211545a76a71 100644
 --- a/src/resolve/worklist.rs
 +++ b/src/resolve/worklist.rs
 @@ -32,7 +32,7 @@ use crate::driver::graph::Namespace;
@@ -26363,7 +26399,15 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
                  let mut key = decl.container.clone();
                  key.push(decl.name);
                  disabled_containers.push(key);
-@@ -2301,7 +2466,25 @@ fn outline_mods(
+@@ -2231,6 +2396,7 @@ fn outline_mods(
+                 tables.add_module(parent, decl.name, vis, decl.span)
+             }
+         };
++        if existing.is_none() { tables.modules[child.0 as usize].name_span = Some(decl.name_span); }
+         tables.modules[child.0 as usize].macro_use |= decl.macro_use;
+         if decl.inline {
+             let mut key = decl.container.clone();
+@@ -2301,7 +2467,25 @@ fn outline_mods(
              }
          }
      }
@@ -26390,7 +26434,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
  }
  
  /// Binds one outline's textual macro names in the macro namespace:
-@@ -2373,7 +2556,6 @@ fn process_disc_orig(
+@@ -2373,7 +2557,6 @@ fn process_disc_orig(
          Some(lo) if file_id == FileId(0) => text.get(..lo as usize).unwrap_or(&text),
          _ => &text,
      };
@@ -26398,7 +26442,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
      let lexed = match cache.raw(&file_key, text_hash, file_id) {
          Some(l) => l,
          None => match lex_file(&text, file_id, interner) {
-@@ -2382,6 +2564,7 @@ fn process_disc_orig(
+@@ -2382,6 +2565,7 @@ fn process_disc_orig(
                  l
              }
              Err(d) => {
@@ -26406,7 +26450,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
                  diags.push(d);
                  return;
              }
-@@ -2395,7 +2578,15 @@ fn process_disc_orig(
+@@ -2395,7 +2579,15 @@ fn process_disc_orig(
              o
          }
      };
@@ -26423,7 +26467,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
      bind_outline_macros(&outline, module, &inline, job, tables, interner);
      discs[di].use_sites = cache.use_sites(&file_key, text_hash, file_id, &tables.modules[module.0 as usize].path);
      discs[di].outline = outline;
-@@ -2479,7 +2670,7 @@ struct UseSite {
+@@ -2479,7 +2671,7 @@ struct UseSite {
  fn use_seg_sym(tok: crate::lexer::Tok, interner: &Interner) -> Option<Sym> {
      use crate::lexer::Tok;
      Some(match tok {
@@ -26432,7 +26476,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
          Tok::SelfLower => interner.intern("self"),
          Tok::Super => interner.intern("super"),
          Tok::Crate => interner.intern("crate"),
-@@ -2562,7 +2753,7 @@ fn parse_use_trees(
+@@ -2562,7 +2754,7 @@ fn parse_use_trees(
              }
              Some(Tok::As) => {
                  match tok(i + 1) {
@@ -26441,7 +26485,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
                      Some(Tok::Underscore) => underscore = true,
                      _ => return,
                  }
-@@ -2663,7 +2854,7 @@ fn restricted_vis(inner: &[crate::lexer::TokenTree], module: &[Sym]) -> Option<V
+@@ -2663,7 +2855,7 @@ fn restricted_vis(inner: &[crate::lexer::TokenTree], module: &[Sym]) -> Option<V
              Tok::Super => {
                  out.pop();
              }
@@ -26450,7 +26494,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              _ => return Some(module.to_vec()),
          }
      }
-@@ -2687,7 +2878,7 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
+@@ -2687,7 +2879,7 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
                      TokenTree::Token(t) => t.span,
                      _ => unreachable!(),
                  };
@@ -26459,7 +26503,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
                  i += 2;
                  continue;
              }
-@@ -2740,10 +2931,10 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
+@@ -2740,10 +2932,10 @@ fn rewrite_dollar_crate(tokens: &[crate::lexer::Token], magic: Sym) -> Vec<crate
  fn rename_macro_token(tokens: &mut [crate::lexer::Token], alias: Sym) {
      use crate::lexer::Tok;
      if let Some(t) = tokens.get_mut(2)
@@ -26472,7 +26516,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
      }
  }
  
-@@ -2900,7 +3091,7 @@ impl MacroEnv {
+@@ -2900,7 +3092,7 @@ impl MacroEnv {
                  collect(&disc.outline, orig, &mut owned);
              }
              if let Some(Some(exp)) = expanded.get(di)
@@ -26481,7 +26525,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              {
                  // Only `outline.macros` feeds this collect, and a
                  // macro definition needs a `macro_rules`
-@@ -3329,8 +3520,13 @@ impl MacroEnv {
+@@ -3329,8 +3521,13 @@ impl MacroEnv {
                      .collect();
                  names.sort_by(|a, b| interner.get(a.0).cmp(interner.get(b.0)));
                  for (name, src_idx) in names {
@@ -26497,7 +26541,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
                      let key = (site.module.clone(), name);
                      match found.iter_mut().find(|(k, _)| *k == key) {
                          Some((_, (_, s, a))) => *a |= amb || *s != src_idx,
-@@ -3488,6 +3684,8 @@ fn resolve_one(
+@@ -3488,6 +3685,8 @@ fn resolve_one(
      client: &crate::expand::ClientView,
      interner: &Interner,
      known: &Known,
@@ -26506,7 +26550,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
  ) -> Result<CrateOut, OneError> {
      let input = &job.input;
      let mut timings: Vec<(&'static str, f64)> = Vec::new();
-@@ -3520,6 +3718,20 @@ fn resolve_one(
+@@ -3520,6 +3719,20 @@ fn resolve_one(
      if !diags.is_empty() {
          return Err(OneError { diags, seen: seen_of(&discs), std_asks });
      }
@@ -26527,7 +26571,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
      lap!("resolve: discovery");
      // Unknown cfg names (L0520) are checked on the original tokens of
      // every file before expansion can strip the item that carries one, on
-@@ -3565,8 +3777,10 @@ fn resolve_one(
+@@ -3565,8 +3778,10 @@ fn resolve_one(
          // file of the crate). An expansion that read outside data (`env!`,
          // the `include!` family) comes back only while each of those reads
          // reads the same (`expand::deps_stale_in`).
@@ -26540,7 +26584,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
          // Each macro source's hash and the seeds it names, and each file's reachable seeds
          // (`MacroEnv::reach`) and key, on the pool.
          let seed_index = keep.then(|| crate::expand::SeedReach::new(&menv.seeds, interner));
-@@ -3625,10 +3839,12 @@ fn resolve_one(
+@@ -3625,10 +3840,12 @@ fn resolve_one(
                  real_path: path.clone(),
                  cargo_env: input.cargo_env.clone(),
                  src: &text,
@@ -26554,7 +26598,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
                  client,
              };
              let spliced = menv.splice(di, orig, job.magic);
-@@ -3691,7 +3907,7 @@ fn resolve_one(
+@@ -3691,7 +3908,7 @@ fn resolve_one(
          let macro_rules = interner.intern("macro_rules");
          let outlines = par_map(&indices, |&di| {
              let exp = expanded[di].as_ref()?;
@@ -26563,7 +26607,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
                  true => scan::outline(exp, interner),
                  false => scan::Outline::default(),
              })
-@@ -3699,7 +3915,7 @@ fn resolve_one(
+@@ -3699,7 +3916,7 @@ fn resolve_one(
          for (di, outline) in outlines.into_iter().enumerate() {
              let (Some(exp), Some(outline)) = (expanded[di].as_ref(), outline) else { continue };
              let disc_module = discs[di].module;
@@ -26572,7 +26616,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              bind_outline_macros(&outline, disc_module, &inline, job, tables, interner);
          }
          while let Some(di) = new_queue.pop() {
-@@ -3734,7 +3950,7 @@ fn resolve_one(
+@@ -3734,7 +3951,7 @@ fn resolve_one(
          }
      }
      // The local crate's files for its `FileExpander` (stored at the end).
@@ -26581,7 +26625,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
      let seen_files: Vec<(FileId, (usize, Vec<Sym>, PathBuf))> = match keep_expander {
          true => discs.iter().enumerate().map(|(di, d)| (d.file_id, (di, tables.modules[d.module.0 as usize].path.clone(), d.path.clone()))).collect(),
          false => Vec::new(),
-@@ -3759,7 +3975,7 @@ fn resolve_one(
+@@ -3759,7 +3976,7 @@ fn resolve_one(
      // hashes (0 keys nothing).
      let mut order: Vec<usize> = (0..discs.len()).collect();
      order.sort_by_key(|&di| discs[di].file_id.0);
@@ -26590,7 +26634,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
      let exp_hashes = if keep {
          par_map(&order, |&di| match (exp_known.get(di).copied().flatten(), expanded[di].as_ref(), discs[di].lexed.as_ref()) {
              (Some(h), Some(_), _) => h,
-@@ -3792,7 +4008,11 @@ fn resolve_one(
+@@ -3792,7 +4009,11 @@ fn resolve_one(
          // its missing `;` ends at the cut), and the answer must be the
          // one-piece answer.
          let segments = if keep { vec![0..lexed.tokens.len()] } else { item_segments(&lexed.tokens, interner) };
@@ -26603,7 +26647,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              vec![parser::parse(&lexed, interner, known)?]
          } else {
              // Later segments start under the file's inner allows, as
-@@ -3894,7 +4114,7 @@ fn resolve_one(
+@@ -3894,7 +4115,7 @@ fn resolve_one(
          );
      }
      lap!("resolve: strip+register");
@@ -26612,7 +26656,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
          Ok(ds) => inner_diags.extend(ds),
          Err(e) => inner_diags.push(Diag::new("L0506", Span::default(), e, "This is a lust bug; report it.")),
      }
-@@ -4299,6 +4519,7 @@ fn resolve_one(
+@@ -4299,6 +4520,7 @@ fn resolve_one(
          cache.file_expander = Some(std::sync::Arc::new(FileExpander {
              resolve: cache.resolves,
              menv,
@@ -26620,7 +26664,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              magic: job.magic,
              env: input.env.clone(),
              cargo_env: input.cargo_env.clone(),
-@@ -4428,7 +4649,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
+@@ -4428,7 +4650,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
                      j += 1;
                  }
                  if toks.get(j).map(|t| t.tok) == Some(Tok::LBracket) {
@@ -26629,7 +26673,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
                          && interner.get(s) == "macro_use"
                      {
                          pending = true;
-@@ -4455,7 +4676,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
+@@ -4455,7 +4677,7 @@ fn extern_macro_use_events(lexed: &lexer::Lexed, interner: &Interner) -> Vec<(u3
              Tok::Extern if depth == 0 => {
                  if pending
                      && toks.get(i + 1).map(|t| t.tok) == Some(Tok::Crate)
@@ -26638,7 +26682,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
                  {
                      out.push((toks[i].span.lo, interner.get(name).to_string()));
                  }
-@@ -5284,11 +5505,20 @@ fn register_items(
+@@ -5284,11 +5506,20 @@ fn register_items(
                  {
                      tables.alloc_roots.push(module);
                  }
@@ -26659,7 +26703,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
                  if e.name == interner.intern("self") && e.rename.is_none() {
                      diags.push(Diag::new(
                          "L0001",
-@@ -6318,6 +6548,21 @@ impl Rewrite<'_> {
+@@ -6318,6 +6549,21 @@ impl Rewrite<'_> {
      /// path's own span for diagnostics; `ns` and `scopes` are the
      /// namespace and frames the checker will read the rewritten path in.
      fn apply(&mut self, segs: &mut Vec<PathSeg>, res: PathRes, span: Span, module: ModuleId, ns: Namespace, scopes: &[Frame]) {
@@ -26681,7 +26725,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
          match res {
              PathRes::Done(Target::Def(def)) => {
                  if let Some(info) = self.tables.def_info.get(&def) {
-@@ -6594,6 +6839,29 @@ impl Rewrite<'_> {
+@@ -6594,6 +6840,29 @@ impl Rewrite<'_> {
          true
      }
  
@@ -26711,7 +26755,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
      /// Rewrites one written path (segments borrowed out of the arena by
      /// the caller, then put back through `set`).
      fn rewrite_path(&mut self, segs: &mut Vec<PathSeg>, ns: Namespace, span: Span, module: ModuleId, scopes: &[Frame], ast: &mut Ast) {
-@@ -6623,6 +6891,7 @@ impl Rewrite<'_> {
+@@ -6623,6 +6892,7 @@ impl Rewrite<'_> {
                  return;
              }
              let res = self.tables.resolve_path(module, &names[1..], ns, PathMode::Lexical, true, self.interner);
@@ -26719,7 +26763,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              match res {
                  PathRes::Partial(Target::Extern(i), _) | PathRes::Done(Target::Extern(i)) if self.tables.externs[i as usize].is_std_lib => {
                      segs.remove(0);
-@@ -6668,6 +6937,7 @@ impl Rewrite<'_> {
+@@ -6668,6 +6938,7 @@ impl Rewrite<'_> {
              return;
          }
          let (res, local) = self.resolve(&names, ns, module, scopes);
@@ -26727,7 +26771,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
          if self.std_glob_ambiguous(&names, ns, module, scopes) {
              self.diags.push(crate::resolve::imports::ambiguous_diag(self.interner.get(names[0]), span));
              return;
-@@ -7108,6 +7378,21 @@ impl Rewrite<'_> {
+@@ -7108,6 +7379,21 @@ impl Rewrite<'_> {
      /// before any statement, so both cover the whole block.
      fn stmt_item(&mut self, ast: &mut Ast, idx: u32, module: ModuleId, scopes: &mut Vec<Frame>) {
          let Some(item) = ast.stmt_items.get(idx as usize) else { return };
@@ -26749,7 +26793,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
          // A nested item binds its name in this block at explicit rank, so
          // an explicit `use` of the same name in the block (either order)
          // is a duplicate. Item-to-item duplicates also fire here; collect
-@@ -8802,7 +9087,7 @@ mod tests {
+@@ -8802,7 +9088,7 @@ mod tests {
          let interner = Interner::default();
          let src = "fn a() { \"x\"; 1.5; }\nmacro_rules! m { () => { (\"y\", 2.5, 'c') } }\nfn b() { \"z\"; }";
          let lexed = lexer::lex(src, FileId(0), 0, &interner).unwrap();
@@ -26758,7 +26802,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
          let (lo, hi) = macro_tok_range(&lexed.tokens, at);
          let (toks, strings) = own_def_strings(&lexed.tokens[lo..hi], &lexed.strings);
          assert!(strings.len() < lexed.strings.len(), "{strings:?} vs {:?}", lexed.strings);
-@@ -8943,6 +9228,7 @@ mod tests {
+@@ -8943,6 +9229,7 @@ mod tests {
          let root = dir.join("main.rs");
          std::fs::write(&root, text).unwrap();
          let input = CrateInput {
@@ -26766,7 +26810,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              root_path: root,
              root_text: text.to_string(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9083,6 +9369,7 @@ mod tests {
+@@ -9083,6 +9370,7 @@ mod tests {
          let known = Known::new(&interner);
          let root = dir.join("main.rs");
          let input = CrateInput {
@@ -26774,7 +26818,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              root_path: root.clone(),
              root_text: std::fs::read_to_string(&root).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9116,6 +9403,7 @@ mod tests {
+@@ -9116,6 +9404,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = |dir: &std::path::Path| CrateInput {
@@ -26782,7 +26826,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9200,6 +9488,7 @@ mod tests {
+@@ -9200,6 +9489,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -26790,7 +26834,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9249,6 +9538,7 @@ mod tests {
+@@ -9249,6 +9539,7 @@ mod tests {
              let root = format!("mod m;\n#[path = \"x.rs\"]\nmod {name};\nfn main() {{ println!(\"{{}}\", {name}::v() + {name}::h!()); }}\n");
              std::fs::write(dir.join("main.rs"), &root).unwrap();
              let input = CrateInput {
@@ -26798,7 +26842,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
                  root_path: dir.join("main.rs"),
                  root_text: root,
                  env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9288,6 +9578,7 @@ mod tests {
+@@ -9288,6 +9579,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -26806,7 +26850,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9328,6 +9619,7 @@ mod tests {
+@@ -9328,6 +9620,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -26814,7 +26858,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae9
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9382,6 +9674,8 @@ mod tests {
+@@ -9382,6 +9675,8 @@ mod tests {
              build_check_cfgs: Vec::new(),
              features: Vec::new(),
              deps: Vec::new(),
@@ -28888,7 +28932,7 @@ index 6b5053f1cc059ba82df93f7e97f36383b11a1484..db4c885b94b3edeca9ad36f2624ed3ea
 +    {0x0, 0x1f}, {0x7f, 0x9f},
  };
 diff --git a/src/scan.rs b/src/scan.rs
-index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e1ec8ea9a 100644
+index ec6baa3f3e7ea92824a21635d99044a90a6303db..677d1ce4335cd48cb0318c8d1a605d7b92141cf4 100644
 --- a/src/scan.rs
 +++ b/src/scan.rs
 @@ -50,12 +50,12 @@ pub fn env_hash<'a>(items: impl Iterator<Item = &'a ItemScan>) -> u64 {
@@ -28960,7 +29004,15 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e
              && let Some((f, nidents)) = nested_fn_scan(lexed, i)
          {
              item_nested.push(nested_fns.len());
-@@ -342,6 +342,8 @@ pub struct ModDecl {
+@@ -326,6 +326,7 @@ pub enum OutlineVis {
+ #[allow(dead_code)] // Fields are read by the resolve worklist as it lands.
+ #[derive(Clone, Debug)]
+ pub struct ModDecl {
++    pub name_span: crate::diag::Span,
+     pub name: Sym,
+     pub vis: OutlineVis,
+     /// The value of a `#[path = "..."]` attribute, when written.
+@@ -342,6 +343,8 @@ pub struct ModDecl {
      pub cfg_attr: Vec<Vec<crate::lexer::TokenTree>>,
      /// True for `mod m { ... }`, false for `mod m;`.
      pub inline: bool,
@@ -28969,7 +29021,7 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e
      /// True when a `#[macro_use]` attribute is present.
      pub macro_use: bool,
      /// The inline module path that contains this declaration (empty at the
-@@ -447,6 +449,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+@@ -447,6 +450,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
      let mut pending_vis = OutlineVis::Private;
      // (name span, container depth) of a `mod name` whose `{` is still coming.
      let mut mod_brace_for: Option<Sym> = None;
@@ -28977,7 +29029,7 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e
      let mut i = 0;
      let at_item_level = |braces: &[Option<Sym>]| braces.iter().all(|b| b.is_some());
      let container_of = |braces: &[Option<Sym>]| braces.iter().filter_map(|b| *b).collect::<Vec<Sym>>();
-@@ -455,11 +458,15 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+@@ -455,11 +459,15 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
          match t {
              Tok::Eof => break,
              Tok::LBrace => {
@@ -28995,7 +29047,7 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e
                  pending = PendingAttrs::default();
                  pending_vis = OutlineVis::Private;
                  mod_brace_for = None;
-@@ -494,7 +501,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+@@ -494,7 +502,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
                  }
                  let body = &toks[body_start..j.saturating_sub(1).max(body_start)];
                  let name = body.first().and_then(|t| match t.tok {
@@ -29004,7 +29056,7 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e
                      _ => None,
                  });
                  if inner && braces.is_empty() && name.as_deref() == Some("macro_use") {
-@@ -542,7 +549,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+@@ -542,7 +550,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
                      Some("macro_export") => {
                          pending.macro_export = true;
                          pending.local_inner =
@@ -29013,7 +29065,7 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e
                      }
                      _ => {}
                  }
-@@ -555,7 +562,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+@@ -555,7 +563,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
              Tok::Mod => {
                  let span = toks[i].span;
                  let name = match toks.get(i + 1).map(|t| t.tok) {
@@ -29022,7 +29074,15 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e
                      _ => None,
                  };
                  if let Some(name) = name {
-@@ -572,6 +579,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+@@ -565,6 +573,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+                         mod_brace_for = Some(name);
+                     }
+                     out.mods.push(ModDecl {
++                        name_span: toks[i + 1].span,
+                         name,
+                         vis: pending_vis,
+                         path_attr: pending.path_attr.take(),
+@@ -572,6 +581,7 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
                          cfg: std::mem::take(&mut pending.cfg),
                          cfg_attr: std::mem::take(&mut pending.cfg_attr),
                          inline,
@@ -29030,7 +29090,7 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e
                          macro_use: pending.macro_use,
                          container: container_of(&braces),
                          span,
-@@ -590,8 +598,8 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
+@@ -590,8 +600,8 @@ pub fn outline(lexed: &Lexed, interner: &crate::intern::Interner) -> Outline {
                  pending_vis = OutlineVis::Private;
                  i += 1;
              }
@@ -29041,7 +29101,7 @@ index ec6baa3f3e7ea92824a21635d99044a90a6303db..9f1db780059c5cfc061b6aa63494e68e
                      let container = container_of(&braces);
                      out.macros.push(MacroDecl {
                          name,
-@@ -732,7 +740,7 @@ fn main() {
+@@ -732,7 +742,7 @@ fn main() {
              .map(|f| {
                  let pos = lexed.tokens.iter().position(|t| t.span.lo == f.fn_offset).unwrap();
                  match lexed.tokens[pos + 1].tok {

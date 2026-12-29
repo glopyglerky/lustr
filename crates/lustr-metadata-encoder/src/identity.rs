@@ -95,7 +95,12 @@ pub(crate) fn function_symbol(name: &str, crate_name: &str, stable_id: u64) -> S
 /// Ordinary rlibs use the source-order Impl DefKey disambiguator. Its
 /// variable width also moves the crate path that the self type references.
 pub(crate) fn value_symbol(name: &str, crate_name: &str, stable_id: u64, owner: Option<(&str, u32)>) -> String {
+    nested_value_symbol(name, crate_name, stable_id, owner, None)
+}
+
+pub(crate) fn nested_value_symbol(name: &str, crate_name: &str, stable_id: u64, owner: Option<(&str, u32)>, module: Option<&str>) -> String {
     let mut out = String::from("_RNv");
+    if module.is_some() { out.push_str("Nt"); }
     if let Some((_, ordinal)) = owner {
         out.push('M');
         if ordinal > 0 {
@@ -112,6 +117,7 @@ pub(crate) fn value_symbol(name: &str, crate_name: &str, stable_id: u64, owner: 
         out.push('_');
     }
     push_ident(crate_name, &mut out);
+    if let Some(module) = module { push_ident(module, &mut out); }
     if let Some((owner, _)) = owner {
         out.push_str("NtB");
         push_integer_62(crate_start as u64, &mut out);

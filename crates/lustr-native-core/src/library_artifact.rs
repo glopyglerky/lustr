@@ -121,7 +121,7 @@ fn native_id(id: def::DiskDefId) -> metadata::NativeId {
     metadata::NativeId { krate: id.krate.0, path: id.hash.0 }
 }
 fn span(value: diag::Span) -> metadata::Span {
-    metadata::Span { lo: value.lo, hi: value.hi }
+    metadata::Span { file: value.file.0, lo: value.lo, hi: value.hi }
 }
 fn command(root: &Path, label: &str, command: &mut std::process::Command, report: &mut Value) -> Result<Vec<u8>, String> {
     let record = format!("{command:?}");
@@ -216,7 +216,7 @@ fn definition_name(snapshot:&Snapshot,id:def::DiskDefId)->Value {
     json!({"name":name,"native_id":id_value(id)})
 }
 pub(crate) fn mapped_functions(functions: &[Function]) -> Vec<metadata::Function> {
-    functions.iter().map(|f|metadata::Function {definition:native_id(f.definition()),name:f.name().into(),
+    functions.iter().map(|f|metadata::Function {module:f.module,definition:native_id(f.definition()),name:f.name().into(),
         receiver:f.receiver.as_ref().map(|(owner, item)| (owner.clone(), span(*item))),
         name_span:span(f.name_span()),span:span(f.span()),public:f.visibility()==crate::driver::library::completion::Visibility::Public,
         docs:f.docs().iter().map(|doc|metadata::DocComment{span:span(doc.span),text:doc.text.clone(),block:doc.block}).collect(),
@@ -265,6 +265,15 @@ fn mapped_field(ty: &crate::driver::imports::FieldType) -> metadata::FieldType {
         FieldType::Tuple(items) => metadata::FieldType::Tuple(items.iter().map(mapped_field).collect()),
         FieldType::Record(owner, args) => metadata::FieldType::Record(*owner, args.iter().map(mapped_field).collect()),
     }
+}
+
+fn mapped_modules(types: Option<&Types>) -> Vec<metadata::Module<'_>> {
+    let Some(modules) = types.and_then(Types::modules) else { return Vec::new(); };
+    modules.declarations.iter().map(|&(file, ref item)| {
+        let file = diag::FileId(file);
+        metadata::Module { definition: definition(item), path: modules.sources.path(file),
+            source: modules.sources.text(file).expect("matched file module") }
+    }).collect()
 }
 
 fn mapped_reexports(types: Option<&Types>) -> Vec<metadata::Reexport> {
@@ -451,7 +460,8 @@ impl Service {
             source_path: self.context.source.to_str().ok_or("source path is not Unicode")?,
             working_directory: &self.context.cwd,
             source,
-            root_span: metadata::Span { lo: 0, hi: source.len() as u32 },
+            modules: &mapped_modules(types),
+            root_span: metadata::Span { file: 0, lo: 0, hi: source.len() as u32 },
             profile: self.context.profile,
             functions: &mapped_functions(functions),
             records: &mapped_records(types),
@@ -499,7 +509,8 @@ impl Service {
             report["phase"]=json!("source-owned-encode");report["counts"]["metadata_encodes"]=json!(1);
             let input = metadata::Input {crate_name:&self.context.crate_name,metadata:&self.context.metadata,extra_filename:&self.context.extra_filename,embed_metadata,
                 source_path:self.context.source.to_str().ok_or("source path is not Unicode")?,working_directory:&self.context.cwd,
-                source:&snapshot.source,root_span:metadata::Span{lo:0,hi:snapshot.source.len() as u32},
+                modules:&mapped_modules(snapshot.types.as_deref()),
+                source:&snapshot.source,root_span:metadata::Span{file:0,lo:0,hi:snapshot.source.len() as u32},
                 records:&mapped_records(snapshot.types.as_deref()),
                 constants:&mapped_constants(snapshot.types.as_deref()),
                 reexports:&mapped_reexports(snapshot.types.as_deref()),

@@ -197,7 +197,7 @@ impl Import {
                 hash: def::DefPathHash(function.path_hash),
                 parameters: function.parameters.iter().copied().map(native_scalar_type).collect(),
                 result: native_scalar_type(function.result),
-                symbol: leaf.symbol(function.name),
+                symbol: leaf.function_symbol(function),
             })
             .collect();
         let identity = Identity { name: leaf.name.into(), svh: leaf.svh, suffix: leaf.filename_suffix.into() };

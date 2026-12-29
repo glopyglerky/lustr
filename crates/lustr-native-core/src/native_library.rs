@@ -592,7 +592,8 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
     let identifier=|name,span:diag::Span| {
         let name=p.interner.get(name);
         let hi=span.lo.checked_add(name.len().try_into().ok()?)?;
-        (hi<=span.hi && source.get(span.lo as usize..hi as usize)==Some(name))
+        let text = if span.file == diag::FileId(0) { source } else { map.text(span.file)? };
+        (hi<=span.hi && text.get(span.lo as usize..hi as usize)==Some(name))
             .then_some(diag::Span {hi,..span})
     };
     let functions = completion::complete(completion::View {program:p,source,map,bodies:&bodies,identifier:&identifier},

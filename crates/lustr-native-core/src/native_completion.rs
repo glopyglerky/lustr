@@ -191,10 +191,22 @@ pub(crate) struct NamedDefinition {
 /// Type declarations whose metadata is fully represented for this generation.
 pub(crate) enum Types {
     Family(Family),
-    Items { records: Vec<Record>, constants: Vec<Constant>, reexports: Vec<Reexport> },
+    Items { modules: Modules, records: Vec<Record>, constants: Vec<Constant>, reexports: Vec<Reexport> },
+}
+
+/// Original resolver identities and source snapshots. No second scan, path
+/// reconstruction or file read may change the universe being serialized.
+#[derive(Default)]
+pub(crate) struct Modules {
+    pub declarations: Vec<(u32, NamedDefinition)>,
+    pub sources: diag::SourceMap,
+    members: BTreeMap<def::DefId, (u32, String)>,
 }
 
 impl Types {
+    pub(crate) fn modules(&self) -> Option<&Modules> {
+        match self { Self::Items { modules, .. } => Some(modules), _ => None }
+    }
     fn item_count(&self) -> usize {
         match self {
             Self::Family(family) => 2 + usize::from(family.implementation.is_some()),
@@ -369,40 +381,86 @@ pub(crate) fn complete_types(
         if records.is_empty() && constants.is_empty() { return Ok(None); }
         return Err(Error::Failed("missing record resolver tables"));
     };
-    let unsupported = Error::Unintegrated("unrepresented module or reexport");
+    const UNSUPPORTED: Error = Error::Unintegrated("unrepresented module or reexport");
+    let mut modules = Modules::default();
+    // Only private file modules with root reexports are closed here. A public
+    // module needs an import subtree of its own, never a flattened root alias.
+    if map.file_count() > 1 {
+        if !records.is_empty() || !constants.is_empty() || !p.shipped_ranges.is_empty() {
+            return Err(UNSUPPORTED);
+        }
+        modules.sources = map.clone();
+        let mut seen = BTreeSet::new();
+        for (i, module) in tables.modules.iter().enumerate() {
+            if module.krate_root != root || module.parent.is_none() { continue; }
+            let token = module.name_span.ok_or(UNSUPPORTED)?;
+            let name = p.interner.get(module.name);
+            if module.parent != Some(root) || !matches!(module.vis, VisKind::Priv)
+                || module.macro_use || module.span.file != diag::FileId(0)
+                || token.file != module.span.file || token.ctxt != diag::CtxtId::ROOT
+                || source.get(token.lo as usize..token.hi as usize) != Some(name)
+                || !snake_case(name) { return Err(UNSUPPORTED); }
+            let mut file = None;
+            for bindings in &tables.maps[i] {
+                for (&original, binding) in bindings {
+                    let BindState::One(binding) = binding else { return Err(UNSUPPORTED); };
+                    let Target::Def(id) = binding.target else { return Err(UNSUPPORTED); };
+                    let info = tables.def_info.get(&id).ok_or(UNSUPPORTED)?;
+                    if info.module.0 as usize != i || id.krate != p.krate || !matches!(info.kind, crate::resolve::imports::ResKind::Fn) {
+                        return Err(UNSUPPORTED);
+                    }
+                    let f = p.local_def(id.hash).filter(|&f| p.def_id(f) == id).ok_or(UNSUPPORTED)?;
+                    let span = p.fn_def(f).name_span;
+                    if span.file.0 == 0 || file.replace(span.file).is_some_and(|prior| prior != span.file)
+                        || modules.members.insert(id, (span.file.0 - 1, p.interner.get(original).into())).is_some() {
+                        return Err(UNSUPPORTED);
+                    }
+                }
+            }
+            let file = file.ok_or(UNSUPPORTED)?;
+            if !seen.insert(file.0) || map.text(file).is_none_or(has_bare_carriage_return)
+                || !std::path::Path::new(map.path(file)).is_absolute() { return Err(UNSUPPORTED); }
+            modules.declarations.push((file.0, NamedDefinition {
+                name: name.into(), name_span: token, span: diag::Span { hi: token.hi, ..module.span },
+            }));
+        }
+        modules.declarations.sort_unstable_by_key(|(file, _)| *file);
+        if seen.len() + 1 != map.file_count() { return Err(UNSUPPORTED); }
+    }
     let mut origins = BTreeMap::new();
     for &(module, name, span) in &tables.public_imports {
-        if module != root || origins.insert(name, span).is_some() { return Err(unsupported); }
+        if module != root || origins.insert(name, span).is_some() { return Err(UNSUPPORTED); }
     }
     if tables.std_aliases.iter().any(|(&(module, _, _), (vis, _))| module == root && matches!(vis, VisKind::Pub)) {
-        return Err(unsupported);
+        return Err(UNSUPPORTED);
     }
     for bindings in &tables.maps[root.0 as usize] {
         for (&name, binding) in bindings {
-            let BindState::One(binding) = binding else { return Err(unsupported); };
+            let BindState::One(binding) = binding else { return Err(UNSUPPORTED); };
             if !matches!(binding.vis, VisKind::Pub) { continue; }
-            let Target::Def(id) = binding.target else { return Err(unsupported); };
-            let Some(info) = tables.def_info.get(&id) else { return Err(unsupported); };
+            let Target::Def(id) = binding.target else { return Err(UNSUPPORTED); };
+            let Some(info) = tables.def_info.get(&id) else { return Err(UNSUPPORTED); };
             if id.krate == p.krate {
-                if info.module != root { return Err(unsupported); }
-                if info.flat == name { continue; }
+                if info.module != root {
+                    if !modules.members.contains_key(&id) { return Err(UNSUPPORTED); }
+                } else if info.flat == name { continue; }
             }
-            let Some(span) = origins.remove(&name) else { return Err(unsupported); };
+            let Some(span) = origins.remove(&name) else { return Err(UNSUPPORTED); };
             let text = p.interner.get(name);
-            let Some(lo) = span.hi.checked_sub(text.len() as u32) else { return Err(unsupported); };
+            let Some(lo) = span.hi.checked_sub(text.len() as u32) else { return Err(UNSUPPORTED); };
             if span.file != diag::FileId(0) || span.ctxt != diag::CtxtId::ROOT || lo < span.lo
                 || source.get(lo as usize..span.hi as usize) != Some(text)
                 || !matches!(info.vis, VisKind::Pub) || binding.rank != 2 {
-                return Err(unsupported);
+                return Err(UNSUPPORTED);
             }
             let target = if id.krate != p.krate {
-                let Some(&krate) = p.imported_crates.get(&id.krate) else { return Err(unsupported); };
+                let Some(&krate) = p.imported_crates.get(&id.krate) else { return Err(UNSUPPORTED); };
                 use crate::resolve::imports::ResKind;
                 match info.kind {
                     ResKind::Const if p.const_by_def(id).is_some() => {}
                     ResKind::Fn if p.native_fn(id).is_some() => {}
                     ResKind::Adt if p.defs.get(id).is_some() => {}
-                    _ => return Err(unsupported),
+                    _ => return Err(UNSUPPORTED),
                 }
                 ExportTarget::ImportedItem(def::DiskDefId { krate, hash: id.hash })
             } else if let Some(&slot) = slots.get(&id) {
@@ -411,19 +469,19 @@ pub(crate) fn complete_types(
                 ExportTarget::Function(p.disk_id(local))
             } else if let Some(slot) = p.const_by_def(id) {
                 let original = p.interner.get(p.consts[slot as usize].name);
-                let Some(i) = constants.iter().position(|c| c.definition.name == original) else { return Err(unsupported); };
+                let Some(i) = constants.iter().position(|c| c.definition.name == original) else { return Err(UNSUPPORTED); };
                 ExportTarget::Constant(i)
             } else {
-                return Err(unsupported);
+                return Err(UNSUPPORTED);
             };
             let definition = NamedDefinition { name: text.into(), name_span: diag::Span { lo, ..span }, span };
             reexports.push(Reexport { definition, target });
         }
     }
-    if !origins.is_empty() { return Err(unsupported); }
-    if records.is_empty() && constants.is_empty() && reexports.is_empty() { return Ok(None); }
+    if !origins.is_empty() { return Err(UNSUPPORTED); }
+    if modules.declarations.is_empty() && records.is_empty() && constants.is_empty() && reexports.is_empty() { return Ok(None); }
     reexports.sort_by_key(|item| item.definition.span.lo);
-    Ok(Some(Types::Items { records, constants, reexports }))
+    Ok(Some(Types::Items { modules, records, constants, reexports }))
 }
 
 /// Join the original field tokens and visibility to the exact resolved ADT.
@@ -669,6 +727,7 @@ pub(crate) struct DocComment {
 /// context must create those identities and retain an explicit mapping.
 #[derive(Clone)]
 pub(crate) struct Function {
+    pub(crate) module: Option<u32>,
     pub(crate) receiver: Option<(String, diag::Span)>,
     definition: def::DiskDefId,
     local: def::LocalDefId,
@@ -797,7 +856,8 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
     if has_bare_carriage_return(prepared.source()) {
         return Err(Error::Unintegrated("bare carriage return in source"));
     }
-    if prepared.source_map().file_count() != 1 {
+    let modules = types.and_then(Types::modules).filter(|m| !m.declarations.is_empty());
+    if prepared.source_map().file_count() != 1 && modules.is_none() {
         return Err(Error::Unintegrated("multiple source-file metadata generations"));
     }
     if !syntax.stmt_items.is_empty()
@@ -917,7 +977,12 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
             return Err(Error::Unintegrated("unrepresented parameter inventory or inferred return declaration"));
         }
         let result = scalar_type(p.tys.kind(info.ret))?;
-        let name = p.interner.get(function.name);
+        let member = modules.and_then(|m| m.members.get(&p.def_id(id)));
+        let module = member.map(|m| m.0);
+        if module.is_some() != (span.file != diag::FileId(0)) || span.file != function.name_span.file {
+            return Err(Error::Failed("native function has no matching source module"));
+        }
+        let name = member.map_or_else(|| p.interner.get(function.name), |m| m.1.as_str());
         if !snake_case(name) {
             return Err(Error::Unintegrated("function naming lint diagnostics"));
         }
@@ -977,6 +1042,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
             return Err(Error::Unintegrated("generated source-function graph has unrepresented instance edges"));
         }
         functions.push(Function {
+            module,
             definition: body.definition(),
             local: id,
             name: name.into(),
@@ -995,14 +1061,30 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
     if generated {
         require_direct_integer_abi(&functions)?;
     }
-    functions.sort_by_key(|function| function.span.lo);
+    functions.sort_by_key(|function| (function.span.file.0, function.span.lo));
+    if let Some(modules) = modules {
+        let Some(Types::Items { reexports, .. }) = types else { unreachable!() };
+        let exports: BTreeSet<_> = reexports.iter().filter_map(|r| match r.target {
+            ExportTarget::Function(id) => Some(id), _ => None,
+        }).collect();
+        for f in &functions {
+            if f.module.is_some() && f.visibility == Visibility::Public && !exports.contains(&f.definition) {
+                return Err(Error::Unintegrated("unexported module function requires reachability and lint metadata"));
+            }
+        }
+        for i in 1..modules.sources.file_count() {
+            if !modules.sources.text(diag::FileId(i as u32)).is_some_and(str::is_ascii) {
+                return Err(Error::Unintegrated("Unicode outside root source"));
+            }
+        }
+    }
     let source = prepared.source();
     let content = source.strip_prefix('\u{feff}').unwrap_or(source);
     if !content.is_ascii() {
         // The admitted comments have no identifier or lint obligations.
         // Non-ASCII code still requires the corresponding source records.
         let mut cursor = source.len() - content.len();
-        for doc in functions.iter().flat_map(|function| &function.docs) {
+        for doc in functions.iter().filter(|f| f.module.is_none()).flat_map(|function| &function.docs) {
             if source.get(cursor..doc.span.lo as usize).is_none_or(|text| !text.is_ascii()) {
                 return Err(Error::Unintegrated("Unicode source outside completed function documentation"));
             }
