@@ -338,8 +338,8 @@ pub(super) fn encode_records(
     cx: &mut Context, root: u64, path_map: &mut HashTableOwned, children: &mut Vec<u32>,
     mut id: u32, records: &[Record], sdk: &Sdk,
     first_module: u32, modules: &[crate::Module<'_>], members: &mut [Vec<u32>],
-    templates: &[(&crate::Template, u32)],
-) -> Result<(), String> {
+    templates: &[(&crate::Template, u32)], traits: &[crate::Trait], mut ordinal: u32,
+) -> Result<(Array, Array), String> {
     let path = |record: &Record| {
         let owner = record.definition.span.file.checked_sub(1).map_or(root, |i|
             type_path_hash(root, &modules[i as usize].definition.name));
@@ -545,7 +545,66 @@ pub(super) fn encode_records(
         cx.fact("promoted_mir", i, |cx| cx.opaque.emit_usize(0));
         cx.fact("optimized_mir", i, |cx| transfer_body(cx, def, &TransferBody::Function(template), &inventory, false));
     }
-    Ok(())
+    if traits.is_empty() { return Ok((Array::EMPTY, Array::EMPTY)); }
+    let core = sdk.core_ordinal().ok_or("missing core")?;
+    let meta_sized = sdk.core_size_traits.ok_or("missing size traits")?[1];
+    let mut ids = Vec::new();
+    let mut groups = Vec::new();
+    // Share the record slots, DefIndex allocation and impl disambiguators
+    // with the other declarations of this same crate.
+    let mut next = first_module + modules.len() as u32;
+    for t in traits {
+        let id = next;
+        next += 1;
+        let hash = type_path_hash(root, &t.definition.name);
+        if path_map.insert(&hash, &id).is_some() { return Err("duplicate trait identity".into()); }
+        named(id, 0, 6, hash, &t.definition).write(cx);
+        cx.fact("expn_that_defined", id as usize, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+        children.push(id);
+        ids.push(id);
+        public(cx, id);
+        trait_header(cx, id, t.definition.name_span, core, meta_sized);
+        for table in ["associated_item_or_field_def_ids", "module_children_non_reexports"] {
+            cx.array_fact::<()>(table, id as usize, &[], |_, _| unreachable!());
+        }
+        let mut candidates = Vec::new();
+        for &(slot, span) in &t.implementations {
+            let implementation = next;
+            next += 1;
+            let hash = crate::identity::impl_path_hash(root, ordinal);
+            if path_map.insert(&hash, &implementation).is_some() { return Err("duplicate trait implementation identity".into()); }
+            Definition { index: implementation, parent: 0, key: 1, kind: 26, hash, name: None, span, ident_span: None }
+                .write_key(cx, ordinal, &[]);
+            ordinal += 1;
+            let index = implementation as usize;
+            let (owner, seed, record, parent) = inventory[slot as usize];
+            candidates.push((implementation, owner));
+            cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+            cx.fact("generics_of", index, empty_generics);
+            cx.fact("explicit_clauses_of", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+            cx.fact("type_of", index, |cx| record_type(cx, owner, record, seed, parent));
+            cx.fact("impl_trait_header", index, |cx| {
+                cx.def(id);
+                cx.opaque.emit_raw_bytes(&[1, 1]); // one type argument, Self
+                record_type(cx, owner, record, seed, parent);
+                cx.opaque.emit_raw_bytes(&[0, 1, 1]); // positive, safe, non-const
+            });
+            cx.array_fact::<()>("associated_item_or_field_def_ids", index, &[], |_, _| unreachable!());
+        }
+        if !candidates.is_empty() {
+            groups.push((id, cx.array(&candidates, |cx, &(implementation, owner)| {
+                cx.local_def(implementation);
+                cx.opaque.emit_raw_bytes(&[1, 5]); // Some(SimplifiedType::Adt)
+                cx.def(owner);
+            })));
+        }
+    }
+    let declared = cx.array(&ids, |cx, &id| cx.local_def(id));
+    let implementations = cx.array(&groups, |cx, &(id, items)| {
+        cx.def(id);
+        cx.array_ref(items);
+    });
+    Ok((declared, implementations))
 }
 
 fn fn_type(cx: &mut Context, def: u32, parameters: &[NamedDefinition]) {
@@ -640,6 +699,40 @@ fn transfer_body(cx: &mut Context, def: u32, body: &TransferBody<'_>, records: &
     cx.opaque.emit_raw_bytes(&[1, 0, 1, 0, 1, 0, 0, 0, 0]); // empty required/mentioned, polymorphic
 }
 
+fn trait_header(cx: &mut Context, id: u32, name: Span, core: usize, meta_sized: usize) {
+    let bound = |cx: &mut Context| {
+        cx.opaque.emit_raw_bytes(&[0, 0, 0]);
+        cx.opaque.emit_usize(core);
+        cx.opaque.emit_usize(meta_sized);
+        cx.opaque.emit_raw_bytes(&[1, 1]);
+        self_type(cx);
+        cx.opaque.emit_u8(0);
+        cx.span(name);
+    };
+    cx.fact("generics_of", id as usize, |cx| {
+        cx.opaque.emit_raw_bytes(&[0, 0, 1]);
+        cx.symbol("Self");
+        cx.def(id);
+        cx.opaque.emit_raw_bytes(&[0, 0, 1, 0, 0, 1]);
+        cx.def(id);
+        cx.opaque.emit_raw_bytes(&[0, 1, 0, 0]);
+    });
+    cx.fact("trait_def", id as usize, |cx| {
+        cx.def(id);
+        cx.opaque.emit_raw_bytes(&[0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    });
+    // The trait's Self type has no own lifetime bound. The associated
+    // item's separate Self outlives clause does not define this default.
+    cx.fact("object_lifetime_default", id as usize, |cx| cx.opaque.emit_u8(0));
+    cx.fact("explicit_clauses_of", id as usize, |cx| {
+        cx.opaque.emit_raw_bytes(&[0, 1]);
+        bound(cx);
+    });
+    for table in ["explicit_super_clauses_of", "explicit_implied_clauses_of"] {
+        cx.array_fact(table, id as usize, &[meta_sized], |cx, _| bound(cx));
+    }
+}
+
 pub(super) fn encode_family(
     cx: &mut Context, sdk: &Sdk, root: u64, path_map: &mut HashTableOwned,
     children: &mut Vec<u32>, family: &ProjectionFamily,
@@ -701,28 +794,7 @@ pub(super) fn encode_family(
     cx.array_fact::<()>("associated_item_or_field_def_ids", RECEIVER as usize, &[], |_, _| unreachable!());
     cx.array_fact("associated_item_or_field_def_ids", FAMILY as usize, &[ITEM], |cx, id| cx.local_def(*id));
     cx.array_fact("module_children_non_reexports", FAMILY as usize, &[ITEM], |cx, id| cx.local_def(*id));
-    cx.fact("generics_of", FAMILY as usize, |cx| {
-        cx.opaque.emit_raw_bytes(&[0, 0, 1]);
-        cx.symbol("Self");
-        cx.def(FAMILY);
-        cx.opaque.emit_raw_bytes(&[0, 0, 1, 0, 0, 1]);
-        cx.def(FAMILY);
-        cx.opaque.emit_raw_bytes(&[0, 1, 0, 0]);
-    });
-    cx.fact("trait_def", FAMILY as usize, |cx| {
-        cx.def(FAMILY);
-        cx.opaque.emit_raw_bytes(&[0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    });
-    // The trait's Self type has no own lifetime bound. The associated
-    // item's separate Self outlives clause does not define this default.
-    cx.fact("object_lifetime_default", FAMILY as usize, |cx| cx.opaque.emit_u8(0));
-    cx.fact("explicit_clauses_of", FAMILY as usize, |cx| {
-        cx.opaque.emit_raw_bytes(&[0, 1]);
-        size_bound(cx, meta_sized, family, false);
-    });
-    for table in ["explicit_super_clauses_of", "explicit_implied_clauses_of"] {
-        cx.array_fact(table, FAMILY as usize, &[meta_sized], |cx, &bound| size_bound(cx, bound, family, false));
-    }
+    trait_header(cx, FAMILY, family.family.name_span, 1, meta_sized);
 
     cx.fact("assoc_container", ITEM as usize, |cx| cx.opaque.emit_u8(0));
     cx.table("defaultness").set(ITEM as usize, &[1]);

@@ -8869,3 +8869,56 @@ impl Token {
     f.source("src/main.rs", client);
     f.compare_library_readers("repair", "policy", "model", &main, &exe, b"42 0 true 42 42\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_trait_implementations_follow_defining_records_and_invalidate_bounds() {
+    let f = Fixture::new("trait-predicates");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = "policy/src/lib.rs";
+    let source = r#"pub struct Token;
+pub struct Other;
+pub trait Read {}
+pub trait Write {}
+impl Read for Token {}
+impl Read for Other {}
+impl Write for Token {}
+pub fn mask(x: u64) -> u64 { x ^ 42 }
+"#;
+    let client = r#"use model::{Read, Write};
+fn reader<T: Read>(_token: T) -> u64 { 0 }
+fn writer<T: Write>(_token: T) -> u64 { 0 }
+fn main() {
+    let a = reader(model::Token);
+    let b = reader(model::Other);
+    let c = writer(model::Token);
+    println!("{}", model::mask(a ^ b ^ c));
+}
+"#;
+    f.source(provider, source);
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42\n");
+    f.source(provider, &source.replace("42", "43"));
+    f.compare_library_readers("body", "policy", "model", &main, &exe, b"43\n");
+    for (case, changed, invalid) in [
+        ("wrong-owner", source.replace("Write for Token", "Write for Other"), client.to_owned()),
+        ("missing-impl", source.replace("impl Read for Other {}", ""), client.to_owned()),
+        ("wrong-trait", source.replace("Write", "Load"), client.to_owned()),
+        ("foreign-impl", source.to_owned(), format!("{client}\nimpl model::Write for model::Other {{}}\n")),
+    ] {
+        f.source(provider, &changed);
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{case}-{op}"), f.native_cargo().args([op, "--offline"]));
+            assert_eq!(out.status.code(), Some(101), "{case} {op}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("main.rs") && !err.contains("Unintegrated"), "{err}");
+        }
+    }
+    f.source(provider, &format!("#![no_std]\n{source}"));
+    f.source("src/main.rs", client);
+    f.compare_library_readers("repair", "policy", "model", &main, &exe, b"42\n");
+}

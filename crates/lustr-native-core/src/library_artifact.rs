@@ -345,6 +345,14 @@ fn mapped_templates(types: Option<&Types>) -> Vec<metadata::Template> {
     }).collect()
 }
 
+fn mapped_traits(types: Option<&Types>) -> Vec<metadata::Trait> {
+    let Some(Types::Items { traits, .. }) = types else { return Vec::new(); };
+    traits.iter().map(|t| metadata::Trait {
+        definition: definition(&t.definition),
+        implementations: t.implementations.iter().map(|&(owner, at)| (owner, span(at))).collect(),
+    }).collect()
+}
+
 fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
     let Some(Types::Items { records, .. }) = types else { return Vec::new(); };
     records.iter().map(|record| metadata::Record {
@@ -524,6 +532,7 @@ impl Service {
             functions: &mapped_functions(functions),
             aliases: &mapped_aliases(types),
             templates: &mapped_templates(types),
+            traits: &mapped_traits(types),
             records: &mapped_records(types),
             constants: &mapped_constants(types),
             reexports: &mapped_reexports(types),
@@ -587,6 +596,7 @@ impl Service {
                 source:&snapshot.source,root_span:metadata::Span{file:0,lo:0,hi:snapshot.source.len() as u32},
                 aliases:&mapped_aliases(snapshot.types.as_deref()),
                 templates:&mapped_templates(snapshot.types.as_deref()),
+                traits:&mapped_traits(snapshot.types.as_deref()),
                 records:&mapped_records(snapshot.types.as_deref()),
                 constants:&mapped_constants(snapshot.types.as_deref()),
                 reexports:&mapped_reexports(snapshot.types.as_deref()),

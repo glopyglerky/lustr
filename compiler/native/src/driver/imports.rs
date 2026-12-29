@@ -34,6 +34,7 @@ pub struct CargoDefinitions {
     pub aliases: Vec<(String, def::DefPathHash, ScalarType)>,
     pub templates: Vec<TransferDefinition>,
     pub records: Vec<RecordDefinition>,
+    pub traits: Vec<TraitDefinition>,
     pub projection: Option<ProjectionDefinition>,
 }
 
@@ -164,6 +165,13 @@ impl ScalarType {
             Self::Char => false,
         }
     }
+}
+
+#[derive(PartialEq, Eq)]
+pub struct TraitDefinition {
+    pub name: String,
+    pub hash: def::DefPathHash,
+    pub implementations: Vec<(def::DefPathHash, u32)>,
 }
 
 #[derive(PartialEq, Eq)]

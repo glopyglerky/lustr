@@ -64,6 +64,11 @@ pub struct Parameter {
     pub ty: InputType<ScalarType>,
 }
 
+pub struct Trait {
+    pub definition: NamedDefinition,
+    pub implementations: Vec<(u32, Span)>,
+}
+
 pub struct Reexport {
     pub definition: NamedDefinition,
     pub target: ExportTarget,
@@ -523,6 +528,7 @@ pub struct Input<'a> {
     pub functions: &'a [Function],
     pub aliases: &'a [Alias],
     pub templates: &'a [Template],
+    pub traits: &'a [Trait],
     pub records: &'a [Record],
     pub constants: &'a [Constant],
     pub reexports: &'a [Reexport],
@@ -779,6 +785,21 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             previous = field.span.hi;
         }
         *end = item.span.hi;
+    }
+    for t in input.traits {
+        let item = &t.definition;
+        if projection.is_some() || !named(item) || !record_names.insert((0, &item.name)) {
+            return Err(failure("invalid or duplicate trait identity"));
+        }
+        let mut owners = BTreeSet::new();
+        for &(slot, span) in &t.implementations {
+            if !owners.insert(slot) || input.records.get(slot as usize).is_none_or(|r|
+                !r.parameters.is_empty() || r.variants.is_some() || r.definition.span.file != 0)
+                || span.file != 0 || span.lo >= span.hi || span.hi as usize > input.source.len() {
+                return Err(failure("invalid or duplicate trait implementation"));
+            }
+        }
+        count = count.saturating_add(1 + t.implementations.len());
     }
     count = count.saturating_add(input.aliases.len());
     for alias in input.aliases {

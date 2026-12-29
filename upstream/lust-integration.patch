@@ -17005,10 +17005,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..7a0b81907838c893db5c38b1445cc1c6
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1fee7e3a1521e5685e05ca9fdfcde95af0975cde
+index 0000000000000000000000000000000000000000..5f4bd94596f698a7b0da47c2d344a5ef266a1875
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,278 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -17045,6 +17045,7 @@ index 0000000000000000000000000000000000000000..1fee7e3a1521e5685e05ca9fdfcde95a
 +    pub aliases: Vec<(String, def::DefPathHash, ScalarType)>,
 +    pub templates: Vec<TransferDefinition>,
 +    pub records: Vec<RecordDefinition>,
++    pub traits: Vec<TraitDefinition>,
 +    pub projection: Option<ProjectionDefinition>,
 +}
 +
@@ -17175,6 +17176,13 @@ index 0000000000000000000000000000000000000000..1fee7e3a1521e5685e05ca9fdfcde95a
 +            Self::Char => false,
 +        }
 +    }
++}
++
++#[derive(PartialEq, Eq)]
++pub struct TraitDefinition {
++    pub name: String,
++    pub hash: def::DefPathHash,
++    pub implementations: Vec<(def::DefPathHash, u32)>,
 +}
 +
 +#[derive(PartialEq, Eq)]

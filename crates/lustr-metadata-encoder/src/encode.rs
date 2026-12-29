@@ -275,13 +275,13 @@ pub(crate) fn encode(
     }
     let (traits, impls) = if let Some(family) = family {
         projection::encode_family(&mut cx, sdk, stable_id, &mut path_map, &mut children, family)?
+    } else if !input.records.is_empty() || !templates.is_empty() || !input.traits.is_empty() {
+        projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children,
+            first_record, input.records, sdk, first_module, input.modules, &mut members, &templates,
+            input.traits, impl_counts[0])?
     } else {
         (Array::EMPTY, Array::EMPTY)
     };
-    if !input.records.is_empty() || !templates.is_empty() {
-        projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children,
-            first_record, input.records, sdk, first_module, input.modules, &mut members, &templates)?;
-    }
     for (ordinal, alias) in input.aliases.iter().enumerate() {
         let def = first_alias + ordinal as u32;
         let i = def as usize;

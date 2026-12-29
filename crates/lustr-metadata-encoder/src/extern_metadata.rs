@@ -290,6 +290,13 @@ impl PublicKind {
 }
 
 #[derive(Debug)]
+pub struct TraitDefinition<'a> {
+    pub name: &'a str,
+    pub path_hash: u64,
+    pub implementations: Vec<(u64, u32)>,
+}
+
+#[derive(Debug)]
 pub struct ScalarCrate<'a> {
     /// True only after matching the complete standard SDK dependency set.
     pub standard: bool,
@@ -309,6 +316,7 @@ pub struct ScalarCrate<'a> {
     pub functions: Vec<ScalarFunction<'a>>,
     pub aliases: Vec<(&'a str, u64, crate::ScalarType)>,
     pub templates: Vec<TransferDefinition<'a>>,
+    pub traits: Vec<TraitDefinition<'a>>,
     pub records: Vec<RecordDefinition<'a>>,
     pub dependencies: Vec<ScalarDependency<'a>>,
 }
@@ -473,13 +481,13 @@ impl<'a> IndexedCrate<'a> {
     }
 
     fn size_bound(
-        &self, clause: &mut Read<'_>, expected: usize, projection: Option<(usize, (usize, &str))>,
+        &self, clause: &mut Read<'_>, core: usize, expected: usize, projection: Option<(usize, (usize, &str))>,
     ) -> Option<()> {
         (clause.leb()? == 0).then_some(())?; // No late-bound variables in this clause.
         clause.decode_abbreviated(|clause| {
             // A plain positive Trait clause from authenticated core, with
             // exactly one type argument for Self.
-            (clause.take(3)? == [0, 0, 1] && clause.leb()? == expected && clause.take(2)? == [1, 1]).then_some(())?;
+            (clause.take(2)? == [0, 0] && clause.leb()? == core && clause.leb()? == expected && clause.take(2)? == [1, 1]).then_some(())?;
             if let Some((item, lifetime)) = projection {
                 clause.decode_abbreviated(|ty| {
                     // Alias, IsRigid::No, Projection. The arguments are the
@@ -572,11 +580,11 @@ fn read_projection_definitions<'a>(krate: &mut IndexedCrate<'a>, sdk: &Sdk) -> O
         .then_some(())?;
     let mut clauses = krate.record("explicit_clauses_of", trait_index)?;
     (clauses.take(2)? == [0, 1]).then_some(())?;
-    krate.size_bound(&mut clauses, meta_sized, None)?;
+    krate.size_bound(&mut clauses, 1, meta_sized, None)?;
     for table in ["explicit_super_clauses_of", "explicit_implied_clauses_of"] {
         let (at, count) = krate.array(table, trait_index)?;
         (count == 1).then_some(())?;
-        krate.size_bound(&mut Read::new(krate.data, at), meta_sized, None)?;
+        krate.size_bound(&mut Read::new(krate.data, at), 1, meta_sized, None)?;
     }
     let item = krate.single_associated_item(trait_index)?;
     (krate.record("assoc_container", item)?.byte()? == 0
@@ -587,7 +595,7 @@ fn read_projection_definitions<'a>(krate: &mut IndexedCrate<'a>, sdk: &Sdk) -> O
     for table in ["explicit_item_bounds", "explicit_item_self_bounds"] {
         let (at, count) = krate.array(table, item)?;
         (count == 1).then_some(())?;
-        krate.size_bound(&mut Read::new(krate.data, at), sized, Some((item, lifetime)))?;
+        krate.size_bound(&mut Read::new(krate.data, at), 1, sized, Some((item, lifetime)))?;
     }
 
     let referent = if krate.trait_impls.1 == 0 {
@@ -735,7 +743,7 @@ fn read_index<'a, 's>(
     (count == 2 && Read::new(data, mitigations).take(6)? == [0, 1, 0, 1, 0, 0]).then_some(())?;
     // No special runtime roles or specialization, symbol ABI is original V0.
     (r.take(8)? == [0, 0, 0, 0, 0, 0, 1, 0] && r.at == unhashed).then_some(())?;
-    let identity = ScalarCrate { standard: sdk.standard, code_free: false, public_items: BTreeMap::new(), constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), aliases: Vec::new(), templates: Vec::new(), records: Vec::new(), dependencies };
+    let identity = ScalarCrate { standard: sdk.standard, code_free: false, public_items: BTreeMap::new(), constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), aliases: Vec::new(), templates: Vec::new(), traits: Vec::new(), records: Vec::new(), dependencies };
     Some((IndexedCrate { identity, data, tables, traits, trait_impls }, sdk))
 }
 
@@ -759,7 +767,10 @@ pub fn read_cargo_crate<'a>(
     bytes: &'a [u8], sdk: &Sdk, standard: Option<&Sdk>, executable: bool,
 ) -> Option<(ScalarCrate<'a>, Option<ProjectionDefinitions<'a>>)> {
     let (mut index, sdk) = read_index(bytes, sdk, standard, true)?;
-    if index.traits.1 == 0 && index.trait_impls.1 == 0 {
+    // Select by the declared associated inventory. Never retry an
+    // invalid projection as an empty trait or discard impls on import.
+    if index.traits.1 == 0 || index.array("associated_item_or_field_def_ids",
+        Read::new(index.data, index.traits.0).leb()?)?.1 == 0 {
         return Some((read_scalar_index(index, sdk)?, None));
     }
     (executable && !sdk.standard && index.identity.dependencies.is_empty()).then_some(())?;
@@ -811,7 +822,7 @@ fn read_constant<'a>(
 }
 
 fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<ScalarCrate<'a>> {
-    (krate.traits.1 == 0 && krate.trait_impls.1 == 0).then_some(())?;
+    let mut declared_traits = BTreeSet::new();
     let data = krate.data;
     let (children_at, child_count) = krate.array("module_children_non_reexports", 0)?;
     (child_count <= 65_535
@@ -934,6 +945,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                     functions.push(function);
                 }
             }
+            [6] => { declared_traits.insert(index); }
             [2] | [4] => declarations.push((index, None)),
             [36] | [37] => { constructors.insert(index, 0); }
             _ => return None,
@@ -956,6 +968,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
         records.push(record);
     }
     constructors.is_empty().then_some(())?;
+    let traits = read_traits(&mut fields, sdk, declared_traits, &mut type_names, &mut indices, &mut ordinals)?;
     let mut templates = Vec::new();
     if !generic.is_empty() {
         let shapes = records.iter().map(|r| (r.parameters.len(), r.variants.is_none().then(||
@@ -971,7 +984,8 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     krate.identity.templates = templates;
     // Private code alone cannot be inferred to have an empty link inventory.
     krate.identity.aliases = aliases;
-    let data_items = alias_count + krate.identity.templates.len() + records.len() + constants.len() + private_constants;
+    krate.identity.traits = traits;
+    let data_items = krate.identity.traits.len() + alias_count + krate.identity.templates.len() + records.len() + constants.len() + private_constants;
     let reexports = krate.value("module_children_reexports", 0)?;
     let prelude = if sdk.standard { "std" } else { "core" };
     if only_implicit_prelude_reexport(data, reexports, prelude) != Some(true) {
@@ -1083,6 +1097,82 @@ fn type_parameters<'a>(
 // A field may name a later record. Validate its inline ADT against
 // that definition's tables, then decode arguments in the *outer* scope.
 // Count expanded nodes so abbreviations cannot cause unbounded expansion.
+fn read_traits<'a>(
+    fields: &mut FieldReader<'_, 'a>, sdk: &Sdk, mut declarations: BTreeSet<usize>,
+    names: &mut BTreeSet<&'a str>, indices: &mut BTreeSet<usize>,
+    ordinals: &mut BTreeMap<usize, BTreeSet<u32>>,
+) -> Option<Vec<TraitDefinition<'a>>> {
+    let krate = fields.krate;
+    (krate.traits.1 == declarations.len() && krate.trait_impls.1 <= declarations.len()).then_some(())?;
+    if declarations.is_empty() { return Some(Vec::new()); }
+    let core = sdk.core_ordinal()?;
+    let meta = sdk.core_size_traits?[1];
+    let mut items = Read::new(krate.data, krate.traits.0);
+    let mut traits = Vec::new();
+    let mut by_id = BTreeMap::new();
+    for _ in 0..krate.traits.1 {
+        let id = items.leb()?;
+        let name = krate.type_name(id, 0)?;
+        let path_hash = crate::identity::type_path_hash(krate.identity.stable_id, name);
+        let mut generics = krate.record("generics_of", id)?;
+        let mut header = krate.record("trait_def", id)?;
+        (declarations.remove(&id) && names.insert(name)
+            && krate.value("def_path_hashes", id)? == path_hash.to_le_bytes()
+            && krate.record("visibility", id)?.byte()? == 0 && krate.array("attributes", id)?.1 == 0
+            && krate.array("associated_item_or_field_def_ids", id)?.1 == 0
+            && krate.array("module_children_non_reexports", id)?.1 == 0
+            && generics.take(3)? == [0, 0, 1] && generics.symbol()? == "Self"
+            && generics.local_def()? == id && generics.take(6)? == [0, 0, 1, 0, 0, 1]
+            && generics.local_def()? == id && generics.take(4)? == [0, 1, 0, 0]
+            && header.local_def()? == id && header.take(15)? == [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            && krate.record("object_lifetime_default", id)?.byte()? == 0).then_some(())?;
+        let mut clauses = krate.record("explicit_clauses_of", id)?;
+        (clauses.take(2)? == [0, 1]).then_some(())?;
+        krate.size_bound(&mut clauses, core, meta, None)?;
+        for table in ["explicit_super_clauses_of", "explicit_implied_clauses_of"] {
+            let (at, count) = krate.array(table, id)?;
+            (count == 1).then_some(())?;
+            krate.size_bound(&mut Read::new(krate.data, at), core, meta, None)?;
+        }
+        by_id.insert(id, traits.len());
+        traits.push(TraitDefinition { name, path_hash, implementations: Vec::new() });
+    }
+    let mut groups = Read::new(krate.data, krate.trait_impls.0);
+    for _ in 0..krate.trait_impls.1 {
+        let id = groups.local_def()?;
+        let t = traits.get_mut(by_id.remove(&id)?)?;
+        let (at, count) = groups.array()?;
+        (count != 0 && indices.len().checked_add(count)? <= 65_535).then_some(())?;
+        let mut impls = Read::new(krate.data, at);
+        let mut owners = BTreeSet::new();
+        for _ in 0..count {
+            let index = impls.leb()?;
+            (impls.take(2)? == [1, 5]).then_some(())?;
+            let owner = impls.local_def()?;
+            let &(slot, parent) = fields.slots.get(&owner)?;
+            let mut key = krate.record("def_keys", index)?;
+            (key.take(3)? == [1, 0, 1]).then_some(())?;
+            let ordinal = u32::try_from(key.leb()?).ok()?;
+            let hash = crate::identity::impl_path_hash(krate.identity.stable_id, ordinal);
+            let mut header = krate.record("impl_trait_header", index)?;
+            let ty = crate::FieldType::Record(slot, Vec::new());
+            (parent == 0 && krate.value::<1>("def_kind", owner)? == [2] && owners.insert(owner)
+                && index != 0 && indices.insert(index) && ordinals.entry(0).or_default().insert(ordinal)
+                && krate.value::<1>("def_kind", index)? == [26]
+                && krate.value("def_path_hashes", index)? == hash.to_le_bytes()
+                && krate.array("associated_item_or_field_def_ids", index)?.1 == 0
+                && krate.array("attributes", index)?.1 == 0
+                && krate.record("generics_of", index)?.take(7)? == [0; 7]
+                && krate.record("explicit_clauses_of", index)?.take(2)? == [0, 0]
+                && fields.read(&mut krate.record("type_of", index)?, &[], 0)? == ty
+                && header.local_def()? == id && header.take(2)? == [1, 1]
+                && fields.read(&mut header, &[], 0)? == ty && header.take(3)? == [0, 1, 1]).then_some(())?;
+            t.implementations.push((hash, slot));
+        }
+    }
+    Some(traits)
+}
+
 struct FieldReader<'k, 'a> {
     krate: &'k IndexedCrate<'a>,
     slots: BTreeMap<usize, (u32, usize)>,

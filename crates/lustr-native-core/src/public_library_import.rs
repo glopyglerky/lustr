@@ -160,7 +160,7 @@ impl Import {
             }
             let facts = Arc::new(CargoDefinitions {
                 alias: request.alias.clone(), crate_name: interface.name.clone(), stable: interface.stable,
-                index, functions: interface.functions, constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), transitive: false, aliases: Vec::new(), templates: Vec::new(), records: Vec::new(), projection: None,
+                index, functions: interface.functions, constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), transitive: false, aliases: Vec::new(), templates: Vec::new(), records: Vec::new(), traits: Vec::new(), projection: None,
             });
             return Ok(Self {
                 facts, stamp: observed,
@@ -294,6 +294,11 @@ impl Import {
             aliases: leaf.aliases.iter().map(|&(name, hash, ty)|
                 (name.to_owned(), def::DefPathHash(hash), native_scalar_type(ty))).collect(),
             templates, records,
+            traits: leaf.traits.iter().map(|t| driver::imports::TraitDefinition {
+                name: t.name.into(),
+                hash: def::DefPathHash(t.path_hash),
+                implementations: t.implementations.iter().map(|&(hash, slot)| (def::DefPathHash(hash), slot)).collect(),
+            }).collect(),
             projection,
         });
         Ok(Self {
@@ -558,6 +563,9 @@ impl Import {
             let module = c.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);
             bind(module, &c.name, c.hash, ResKind::Const, Namespace::Value, 1)?;
         }
+        for t in &self.facts.traits {
+            bind(root, &t.name, t.hash, ResKind::Trait, Namespace::Type, 0)?;
+        }
         for (name, hash, _) in &self.facts.aliases {
             bind(root, name, *hash, ResKind::Alias, Namespace::Type, 0)?;
         }
@@ -740,6 +748,45 @@ impl driver::imports::Definitions for Import {
         for record in &self.facts.records {
             self.install_record(program, record).map_err(|message| vec![Self::failure(message)])?;
         }
+        // Install foreign predicates in the same index used for local
+        // obligations and coherence. An import does not confer locality.
+        for t in &self.facts.traits {
+            use crate::traits::index::{ImplRecord, SelfHead, Synthetic, TraitRecord};
+            let foreign = |hash| def::DefId { krate: self.facts.index, hash };
+            let id = foreign(t.hash);
+            let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&id))
+                .ok_or_else(|| vec![Self::failure("missing extern trait binding")])?;
+            if info.kind != ResKind::Trait || program.defs.get(id).is_some()
+                || program.gx.index.trait_record(id).is_some()
+                || program.gx.trait_names.insert(info.flat, id).is_some() {
+                return Err(vec![Self::failure("duplicate extern trait")]);
+            }
+            let span = Span::default();
+            let mut record = ty::defs::DefData::skeleton(ty::defs::DefKind::Trait, None, info.flat, ty::defs::Vis::Pub, span);
+            record.module = info.module;
+            record.generics.params.push(ty::ParamDef { name: program.interner.intern("Self"), kind: ty::ParamKind::Type, span });
+            program.gx.index.insert_trait(TraitRecord { def: id, name: info.flat, generics: record.generics.clone(),
+                assoc_items: Vec::new(), methods: Vec::new(), local: false, span });
+            program.gx.trait_unsafe.insert(id, false);
+            program.defs.insert(id, record);
+            for &(hash, slot) in &t.implementations {
+                let implementation = foreign(hash);
+                let owner = foreign(self.facts.records[slot as usize].hash);
+                if program.gx.index.peek_def(implementation).is_some() || program.defs.get(implementation).is_some() {
+                    return Err(vec![Self::failure("duplicate extern implementation")]);
+                }
+                let base = program.tys.intern(ty::TyKind::Adt(owner, ty::EMPTY_ARGS));
+                let args = program.tys.intern_args(&[ty::GenericArg::Ty(base)]);
+                let imp = program.gx.index.insert_impl(ImplRecord {
+                    def: implementation, trait_def: id,
+                    trait_ref: ty::TraitRef { def: id, args, bindings: ty::EMPTY_BINDINGS },
+                    generics: ty::Generics::default(), assoc_tys: Vec::new(), assoc_consts: Vec::new(),
+                    items: Vec::new(), synthetic: Synthetic::None, local: false, span,
+                    head: SelfHead::Adt(owner), blanket: None,
+                });
+                program.gx.index.name_adts(imp, &[owner]);
+            }
+        }
         for t in &self.facts.templates {
             let id = def::DefId { krate: self.facts.index, hash: t.hash };
             let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&id))
@@ -768,6 +815,21 @@ impl driver::imports::Definitions for Import {
     fn validate_checked(&self, program: &Program) -> Result<(), String> {
         if program.imported_crates.get(&self.facts.index) != Some(&self.facts.stable) {
             return Err("checked extern crate identity changed".into());
+        }
+        for t in &self.facts.traits {
+            let foreign = |hash| def::DefId { krate: self.facts.index, hash };
+            let id = foreign(t.hash);
+            let checked = program.gx.index.trait_record(id).ok_or("missing imported trait")?;
+            if checked.local || program.gx.trait_names.get(&checked.name) != Some(&id) {
+                return Err("imported trait binding changed".into());
+            }
+            for &(hash, slot) in &t.implementations {
+                let rec = program.gx.index.peek_def(foreign(hash)).ok_or("missing imported implementation")?;
+                let owner = foreign(self.facts.records[slot as usize].hash);
+                if rec.local || rec.trait_def != id || program.tys.kind(rec.self_ty(&program.tys)) != ty::TyKind::Adt(owner, ty::EMPTY_ARGS) {
+                    return Err("imported implementation changed".into());
+                }
+            }
         }
         for (_, hash, scalar) in &self.facts.aliases {
             let id = def::DefId { krate: self.facts.index, hash: *hash };

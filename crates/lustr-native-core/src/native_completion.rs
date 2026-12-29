@@ -199,7 +199,7 @@ pub(crate) struct NamedDefinition {
 /// Type declarations whose metadata is fully represented for this generation.
 pub(crate) enum Types {
     Family(Family),
-    Items { modules: Modules, aliases: Vec<Alias>, records: Vec<Record>, templates: Vec<Template>, constants: Vec<Constant>, reexports: Vec<Reexport> },
+    Items { modules: Modules, traits: Vec<Trait>, aliases: Vec<Alias>, records: Vec<Record>, templates: Vec<Template>, constants: Vec<Constant>, reexports: Vec<Reexport> },
 }
 
 /// Original resolver identities and source snapshots. No second scan, path
@@ -218,7 +218,9 @@ impl Types {
     fn item_count(&self) -> usize {
         match self {
             Self::Family(family) => 2 + usize::from(family.implementation.is_some()),
-            Self::Items { aliases, records, constants, templates, .. } => aliases.len() + records.len() + constants.len() + templates.len(),
+            Self::Items { aliases, records, constants, templates, traits, .. } =>
+                aliases.len() + records.len() + constants.len() + templates.len()
+                    + traits.iter().map(|t| 1 + t.implementations.len()).sum::<usize>(),
         }
     }
 }
@@ -423,6 +425,57 @@ pub(crate) fn constant_inputs(p: &check::collect::Program) -> Option<(usize, usi
         }
     }
     Some((local, p.consts.len() - local))
+}
+
+/// A checked trait with no associated items. Each positive impl is
+/// identified by the exact defining record slot and its source span.
+pub(crate) struct Trait {
+    pub definition: NamedDefinition,
+    pub implementations: Vec<(u32, diag::Span)>,
+}
+
+fn complete_traits(p: &check::collect::Program, slots: &BTreeMap<def::DefId, u32>) -> Result<Vec<Trait>, Error> {
+    let mut traits = Vec::new();
+    let unsupported = || Error::Unintegrated("trait with additional bounds, methods or implementation metadata");
+    let invalid = || Error::Failed("local trait or implementation lost its checked identity");
+    let mut impls = BTreeMap::new();
+    for item in &p.ast.items {
+        if let ast::ItemKind::Impl(imp) = &item.kind
+            && imp.trait_ref.is_some() && p.shipped_crate_at(item.span).is_none() {
+            impls.insert((imp.span.file.0, imp.span.lo), (item, imp));
+        }
+    }
+    for item in &p.ast.items {
+        let ast::ItemKind::Trait(t) = &item.kind else { continue; };
+        if p.shipped_crate_at(item.span).is_some() { continue; }
+        if item.span.file.0 != 0 || item.vis != ast::Vis::Public || !item.attrs.is_empty()
+            || !t.inner_attrs.is_empty() || t.is_unsafe || t.is_auto || !t.generics.params.is_empty()
+            || !t.where_clause.preds.is_empty() || !t.bounds.is_empty() || !t.fns.is_empty()
+            || !t.consts.is_empty() || !t.types.is_empty() {
+            return Err(unsupported());
+        }
+        let id = *p.gx.trait_names.get(&t.name).ok_or_else(invalid)?;
+        let checked = p.gx.index.trait_record(id).ok_or_else(invalid)?;
+        if id.krate != p.krate || !checked.local || checked.name != t.name || checked.span != t.span
+            || !checked.methods.is_empty() || !checked.assoc_items.is_empty() { return Err(invalid()); }
+        let mut implementations = Vec::new();
+        for &index in p.gx.index.impls_of_trait(id) {
+            let rec = p.gx.index.peek(index);
+            let Some((owner, imp)) = impls.remove(&(rec.span.file.0, rec.span.lo)) else { return Err(unsupported()); };
+            if !rec.local || rec.def.krate != p.krate || rec.trait_def != id || rec.span != imp.span
+                || !owner.attrs.is_empty() || !imp.inner_attrs.is_empty() || imp.is_unsafe || imp.is_negative
+                || imp.in_body || !imp.where_clause.preds.is_empty() || !imp.generics.params.is_empty()
+                || !imp.fns.is_empty() || !imp.types.is_empty() || !imp.consts.is_empty()
+                || !rec.items.is_empty() || rec.blanket.is_some() || !rec.generics.params.is_empty()
+                || rec.span.file.0 != 0 { return Err(unsupported()); }
+            let ty::TyKind::Adt(adt, ty::EMPTY_ARGS) = p.tys.kind(rec.self_ty(&p.tys)) else { return Err(unsupported()); };
+            implementations.push((*slots.get(&adt).ok_or_else(unsupported)?, owner.span));
+        }
+        traits.push(Trait { definition: NamedDefinition { name: source_name(p, t.name).into(),
+            name_span: t.name_span, span: item.span }, implementations });
+    }
+    if !impls.is_empty() { return Err(unsupported()); }
+    Ok(traits)
 }
 
 pub(crate) fn complete_types(
@@ -686,9 +739,10 @@ pub(crate) fn complete_types(
         }
     }
     if !origins.is_empty() { return Err(UNSUPPORTED); }
-    if aliases.is_empty() && templates.is_empty() && modules.declarations.is_empty() && records.is_empty() && constants.is_empty() && reexports.is_empty() { return Ok(None); }
+    let traits = if inventory.provider_traits != 0 { complete_traits(p, &slots)? } else { Vec::new() };
+    if traits.is_empty() && aliases.is_empty() && templates.is_empty() && modules.declarations.is_empty() && records.is_empty() && constants.is_empty() && reexports.is_empty() { return Ok(None); }
     reexports.sort_by_key(|item| item.definition.span.lo);
-    Ok(Some(Types::Items { modules, aliases, records, templates, constants, reexports }))
+    Ok(Some(Types::Items { modules, traits, aliases, records, templates, constants, reexports }))
 }
 
 /// Join the original field tokens and visibility to the exact resolved ADT.

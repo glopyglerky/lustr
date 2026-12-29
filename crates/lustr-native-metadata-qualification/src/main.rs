@@ -231,7 +231,7 @@ fn compile(source: &Path, root: &Path, receipt: &Path, sysroot: &Path, report: &
                 debug_assertions: prepared.debug_assertions(), panic_abort: true },
             functions: &functions,
             aliases: &[], templates: &[],
-            records: &[],
+            traits: &[], records: &[],
             constants: &[],
             reexports: &[],
             emitted: &instances,
