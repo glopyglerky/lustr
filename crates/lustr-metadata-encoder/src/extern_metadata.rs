@@ -262,7 +262,7 @@ pub struct ScalarConstant<'a> {
     pub name: &'a str,
     pub path_hash: u64,
     pub ty: crate::ScalarType,
-    pub bits: u64,
+    pub bits: crate::ConstantBits,
 }
 
 /// Pinned Res::Def tags. These differ from the DefKind table encodings.
@@ -790,13 +790,23 @@ fn read_constant<'a>(
         && krate.record("explicit_clauses_of", index)?.take(2)? == [0; 2]).then_some(())?;
     read_doc_comments(krate, index)?;
     (krate.record("mir_const_qualif", index)?.take(4)? == [0; 4]).then_some(())?;
-    let ty = krate.record("type_of", index)?.scalar_type()?;
-    let crate::ScalarBody::Expression(steps) = read_const_body(krate, index, &[], ty)? else { return None; };
-    let [crate::ScalarStep::Literal(kind, bits)] = steps.as_slice() else { return None; };
-    (*kind == ty && ty.valid_bits(*bits)).then_some(())?;
+    let mut declared = krate.record("type_of", index)?;
+    let array = declared.bytes.get(declared.at) == Some(&8);
+    if array { declared.byte()?; }
+    let ty = declared.scalar_type()?;
+    let length = if array { Some(usize::try_from(declared.array_length()?).ok()?) } else { None };
+    let bits = match read_initializer(krate, index, &[], ty, length)? {
+        Initializer::Scalar(crate::ScalarBody::Expression(steps)) if !array => {
+            let [crate::ScalarStep::Literal(kind, bits)] = steps.as_slice() else { return None; };
+            (*kind == ty && ty.valid_bits(*bits)).then_some(())?;
+            crate::ConstantBits::Scalar(*bits)
+        }
+        Initializer::Array(xs) if Some(xs.len()) == length => crate::ConstantBits::Array(xs.into()),
+        _ => return None,
+    };
     Some(public.then(|| ScalarConstant {
         module: module.map(|(_, name, hash, public)| (name, hash, public)),
-        name, path_hash, ty, bits: *bits,
+        name, path_hash, ty, bits,
     }))
 }
 
@@ -1550,9 +1560,22 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Re
 /// Admit only a complete post-cleanup body whose single statement copies
 /// a scalar argument into the return place. Never infer const semantics
 /// from the function signature, symbol or constness flag alone.
+enum Initializer {
+    Scalar(crate::ScalarBody),
+    Array(Vec<u64>),
+}
+
 fn read_const_body(
     krate: &IndexedCrate<'_>, index: usize, params: &[crate::ScalarType], result: crate::ScalarType,
 ) -> Option<crate::ScalarBody> {
+    let Initializer::Scalar(body) = read_initializer(krate, index, params, result, None)? else { return None; };
+    Some(body)
+}
+
+fn read_initializer(
+    krate: &IndexedCrate<'_>, index: usize, params: &[crate::ScalarType], result: crate::ScalarType,
+    length: Option<usize>,
+) -> Option<Initializer> {
     use crate::{ScalarOp, ScalarBody};
     fn source(r: &mut Read<'_>) -> Option<()> {
         r.skip_span()?;
@@ -1580,11 +1603,25 @@ fn read_const_body(
     (1..=128).contains(&count).then_some(())?;
     let mut ops = Vec::new();
     let mut argument = None;
+    let mut elements = None;
     for i in 0..count {
         source(&mut r)?;
         let dst = if i + 1 == count { 0 } else { params.len() + 1 + i };
         (r.byte()? == 0 && place(&mut r)? == dst).then_some(())?;
         match r.byte()? {
+            9 if count == 1 && params.is_empty() => {
+                let n = length?;
+                (n <= crate::field_type::MAX_CONSTANT_ELEMENTS && r.byte()? == 0
+                    && r.scalar_type()? == result && r.leb()? == n).then_some(())?;
+                let mut values = Vec::with_capacity(n);
+                for _ in 0..n {
+                    (r.byte()? == 2).then_some(())?;
+                    let crate::ScalarStep::Literal(kind, bits) = literal(&mut r)? else { return None; };
+                    (kind == result && result.valid_bits(bits)).then_some(())?;
+                    values.push(bits);
+                }
+                elements = Some(values);
+            }
             0 => {
                 match r.byte()? {
                     0 if count == 1 => argument = Some(place(&mut r)?.checked_sub(1)?),
@@ -1618,18 +1655,30 @@ fn read_const_body(
         }
         (r.byte()? == 0).then_some(())?;
     }
-    let body = argument.map_or(ScalarBody::Expression(ops), ScalarBody::Argument);
-    (body.valid(params, result) && r.take(2)? == [0, 1]).then_some(())?;
+    let body = if let Some(elements) = elements {
+        Initializer::Array(elements)
+    } else {
+        let body = argument.map_or(ScalarBody::Expression(ops), ScalarBody::Argument);
+        (length.is_none() && body.valid(params, result)).then_some(())?;
+        Initializer::Scalar(body)
+    };
+    (r.take(2)? == [0, 1]).then_some(())?;
     source(&mut r)?;
     (r.take(4)? == [4, 0, 2, 1] && r.leb()? == 2 // Return, Runtime(PostCleanup)
         && r.byte()? == 0 && r.local_def()? == index && r.byte()? == 0 && r.leb()? == 1).then_some(())?;
     r.skip_span()?;
     (r.take(4)? == [0; 4] && r.leb()? == params.len() + count).then_some(())?;
     for (i, &kind) in core::iter::once(&result).chain(params).enumerate() {
-        (r.byte()? == u8::from(i == 0) && r.scalar_type()? == kind && r.byte()? == 0).then_some(())?;
+        (r.byte()? == u8::from(i == 0)).then_some(())?;
+        if let Some(n) = length {
+            (i == 0 && r.byte()? == 8 && r.scalar_type()? == kind && r.array_length()? == n as u64).then_some(())?;
+        } else {
+            (r.scalar_type()? == kind).then_some(())?;
+        }
+        (r.byte()? == 0).then_some(())?;
         source(&mut r)?;
     }
-    if let ScalarBody::Expression(ops) = &body {
+    if let Initializer::Scalar(ScalarBody::Expression(ops)) = &body {
         for step in ops.iter().take(count - 1) {
             (r.byte()? == 1 && r.scalar_type()? == step.result() && r.byte()? == 0).then_some(())?;
             source(&mut r)?;

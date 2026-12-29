@@ -307,7 +307,11 @@ fn mapped_constants(types: Option<&Types>) -> Vec<metadata::Constant> {
         definition: definition(&c.definition),
         docs: mapped_docs(&c.docs),
         ty: metadata::ScalarType::from_rust_name(c.ty.name()).expect("checked constant type"),
-        bits: c.bits, type_span: span(c.type_span), value_span: span(c.value_span),
+        bits: match &c.bits {
+            crate::driver::imports::ConstantBits::Scalar(x) => metadata::ConstantBits::Scalar(*x),
+            crate::driver::imports::ConstantBits::Array(xs) => metadata::ConstantBits::Array(xs.clone()),
+        },
+        type_span: span(c.type_span), value_span: span(c.value_span),
     }).collect()
 }
 

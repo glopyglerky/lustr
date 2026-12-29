@@ -4,6 +4,16 @@
 extern crate alloc;
 use self::alloc::{boxed::Box, vec::Vec};
 
+/// Evaluated primitive data. A fixed array has one element type and
+/// its length is exactly the number of values in declaration order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConstantBits {
+    Scalar(u64),
+    Array(self::alloc::sync::Arc<[u64]>),
+}
+
+pub const MAX_CONSTANT_ELEMENTS: usize = 65_535;
+
 /// A struct with a value-namespace constructor. Braced structs have none.
 /// A zero-field tuple still takes parentheses and is distinct from a unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

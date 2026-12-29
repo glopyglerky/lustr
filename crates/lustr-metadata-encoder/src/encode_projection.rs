@@ -298,6 +298,15 @@ fn type_parameters(
     Ok(())
 }
 
+pub(super) fn array_length(cx: &mut Context, len: u64) {
+    // ConstKind::Value, usize, ValTree::Leaf(ScalarInt).
+    // This metadata SDK is pinned to x86_64-unknown-linux-gnu.
+    cx.opaque.emit_u8(5);
+    cx.opaque.emit_raw_bytes(&crate::IntegerType::Usize.metadata_tags());
+    cx.opaque.emit_raw_bytes(&[0, 8]);
+    cx.opaque.emit_raw_bytes(&len.to_le_bytes());
+}
+
 fn field_type(
     cx: &mut Context, field: &crate::FieldType, parameters: &[NamedDefinition], records: &[(u32, u64, &Record, u32)],
 ) {
@@ -307,12 +316,7 @@ fn field_type(
         crate::FieldType::Array(element, len) => {
             cx.opaque.emit_u8(8); // TyKind::Array
             field_type(cx, element, parameters, records);
-            // ConstKind::Value, usize, ValTree::Leaf(ScalarInt).
-            // This metadata SDK is pinned to x86_64-unknown-linux-gnu.
-            cx.opaque.emit_u8(5);
-            cx.opaque.emit_raw_bytes(&crate::IntegerType::Usize.metadata_tags());
-            cx.opaque.emit_raw_bytes(&[0, 8]);
-            cx.opaque.emit_raw_bytes(&len.to_le_bytes());
+            array_length(cx, *len);
         }
         crate::FieldType::Tuple(items) => {
             cx.opaque.emit_u8(22); // TyKind::Tuple, including the empty tuple

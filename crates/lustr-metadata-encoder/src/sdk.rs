@@ -183,7 +183,7 @@ mod tests {
             name, stable_id: id, svh: [id as u8; 16], filename_suffix: "-hash", requires_abort: false, aliases: Vec::new(), templates: Vec::new(), records: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(),
             constants: alloc::vec![crate::extern_metadata::ScalarConstant {
                 module: None, name: "LIMIT", path_hash: id + 200,
-                ty: crate::ScalarType::Integer(IntegerType::U64), bits: 42,
+                ty: crate::ScalarType::Integer(IntegerType::U64), bits: crate::ConstantBits::Scalar(42),
             }],
             functions: alloc::vec![ScalarFunction { module: None, const_body: None, impl_ordinal: 0, name: "run", path_hash: id + 100,
                 parameters: alloc::vec![crate::ScalarType::Integer(IntegerType::U64)], result: crate::ScalarType::Integer(IntegerType::U64) }], dependencies: Vec::new(),

@@ -45,17 +45,45 @@ pub struct ScalarConstant {
     pub name: String,
     pub hash: def::DefPathHash,
     pub ty: ScalarType,
-    pub bits: u64,
+    pub bits: ConstantBits,
 }
 
 impl ScalarConstant {
+    pub(crate) fn checked_type(&self, tys: &mut impl ty::TyIntern) -> ty::Ty {
+        let element = tys.intern(self.ty.kind());
+        let ConstantBits::Array(items) = &self.bits else { return element; };
+        let length = tys.intern_const(ty::ConstKind::Int(items.len() as u128));
+        tys.intern(ty::TyKind::Array(element, length))
+    }
+
+    pub(crate) fn matches(&self, tys: &impl ty::TyIntern, t: ty::Ty, value: &ty::consteval::ConstValue) -> bool {
+        use ty::consteval::ConstValue;
+        match (&self.bits, tys.kind(t), value) {
+            (ConstantBits::Array(bits), ty::TyKind::Array(element, len), ConstValue::Aggregate(items)) =>
+                tys.kind(element) == self.ty.kind() && bits.len() == items.len()
+                && matches!(tys.const_kind(len), ty::ConstKind::Int(n) if n == bits.len() as u128)
+                && bits.iter().zip(items).all(|(&bits, value)| self.element(bits).as_ref() == Some(value)),
+            (ConstantBits::Scalar(bits), kind, value) =>
+                kind == self.ty.kind() && self.element(*bits).as_ref() == Some(value),
+            _ => false,
+        }
+    }
+
     pub(crate) fn value(&self) -> Option<ty::consteval::ConstValue> {
+        match &self.bits {
+            ConstantBits::Scalar(bits) => self.element(*bits),
+            ConstantBits::Array(items) => Some(ty::consteval::ConstValue::Aggregate(
+                items.iter().map(|&bits| self.element(bits)).collect::<Option<_>>()?)),
+        }
+    }
+
+    fn element(&self, bits: u64) -> Option<ty::consteval::ConstValue> {
         use ty::consteval::{ConstValue, truncate_to_int};
         match self.ty {
-            ScalarType::Integer(kind) if kind.bits() <= 64 && (self.bits as u128) < 1u128 << kind.bits() =>
-                Some(ConstValue::Int(truncate_to_int(i128::from(self.bits), kind))),
-            ScalarType::Char => Some(ConstValue::Char(char::from_u32(self.bits.try_into().ok()?)?)),
-            ScalarType::Bool if self.bits <= 1 => Some(ConstValue::Bool(self.bits != 0)),
+            ScalarType::Integer(kind) if kind.bits() <= 64 && (bits as u128) < 1u128 << kind.bits() =>
+                Some(ConstValue::Int(truncate_to_int(i128::from(bits), kind))),
+            ScalarType::Char => Some(ConstValue::Char(char::from_u32(bits.try_into().ok()?)?)),
+            ScalarType::Bool if bits <= 1 => Some(ConstValue::Bool(bits != 0)),
             _ => None,
         }
     }
@@ -92,7 +120,7 @@ pub struct RecordDefinition {
 
 #[path = "field_type.rs"]
 mod field_type;
-pub use field_type::{FieldType, StructCtor, linear_transfer};
+pub use field_type::{ConstantBits, FieldType, MAX_CONSTANT_ELEMENTS, StructCtor, linear_transfer};
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a
 /// shared reference. A missing implementation is itself a fact.

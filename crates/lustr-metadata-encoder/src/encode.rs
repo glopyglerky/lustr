@@ -349,12 +349,24 @@ pub(crate) fn encode(
         });
         cx.fact("generics_of", i, |cx| cx.opaque.emit_raw_bytes(&[0; 7]));
         cx.fact("explicit_clauses_of", i, |cx| cx.opaque.emit_raw_bytes(&[0; 2]));
-        cx.fact("type_of", i, |cx| cx.opaque.emit_raw_bytes(constant.ty.metadata_tags()));
+        let length = match &constant.bits {
+            crate::ConstantBits::Scalar(_) => None,
+            crate::ConstantBits::Array(xs) => Some(xs.len()),
+        };
+        cx.fact("type_of", i, |cx| constant_type(cx, constant.ty, length));
         cx.fact("const_conditions", i, |cx| cx.opaque.emit_raw_bytes(&[0; 2]));
         cx.fact("promoted_mir", i, |cx| cx.opaque.emit_usize(0));
-        let program = crate::ScalarBody::Expression(vec![crate::ScalarStep::Literal(constant.ty, constant.bits)]);
-        cx.fact("mir_for_ctfe", i, |cx| const_body(cx, index, item.span, &[], constant.ty, &program,
-            constant.value_span, constant.type_span));
+        cx.fact("mir_for_ctfe", i, |cx| {
+            let scalar;
+            let program = match &constant.bits {
+                crate::ConstantBits::Scalar(bits) => {
+                    scalar = crate::ScalarBody::Expression(vec![crate::ScalarStep::Literal(constant.ty, *bits)]);
+                    Initializer::Scalar(&scalar)
+                }
+                crate::ConstantBits::Array(xs) => Initializer::Array(xs),
+            };
+            const_body(cx, index, item.span, &[], constant.ty, program, constant.value_span, constant.type_span);
+        });
     }
     // A public use is a distinct definition, not another function or
     // symbol. ModChild.res references the original definition. Its
@@ -505,7 +517,7 @@ pub(crate) fn encode(
                 cx.opaque.emit_usize(0);
             });
             cx.fact("promoted_mir", index, |cx| cx.opaque.emit_usize(0));
-            cx.fact("mir_for_ctfe", index, |cx| const_body(cx, def_index, function.span, &function.parameters, function.result, program, *value, *ret));
+            cx.fact("mir_for_ctfe", index, |cx| const_body(cx, def_index, function.span, &function.parameters, function.result, Initializer::Scalar(program), *value, *ret));
         } else {
             cx.table("constness").set(index, &[1]); // NotConst
         }
@@ -901,10 +913,21 @@ mod path_tests {
     }
 }
 
-/// Encode a completed scalar expression as one typed basic block.
+enum Initializer<'a> {
+    Scalar(&'a crate::ScalarBody),
+    Array(&'a [u64]),
+}
+
+fn constant_type(cx: &mut Context, ty: crate::ScalarType, length: Option<usize>) {
+    if length.is_some() { cx.opaque.emit_u8(8); }
+    cx.opaque.emit_raw_bytes(ty.metadata_tags());
+    if let Some(n) = length { projection::array_length(cx, n as u64); }
+}
+
+/// Encode a completed expression as one typed basic block.
 /// Pinned rustc_middle::mir::Body, Runtime(PostCleanup). Every temporary
 /// has one write before its first use. The last write targets RETURN_PLACE.
-fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter], result: crate::ScalarType, program: &crate::ScalarBody, value: Span, ret: Span) {
+fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter], result: crate::ScalarType, program: Initializer<'_>, value: Span, ret: Span) {
     let location = |cx: &mut Context, span| {
         cx.span(span);
         cx.opaque.emit_u32(0); // outermost SourceScope
@@ -928,11 +951,22 @@ fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter
     };
     cx.opaque.emit_usize(1); // basic blocks
     let ops = match program {
-        crate::ScalarBody::Argument(_) => &[][..],
-        crate::ScalarBody::Expression(ops) => ops.as_slice(),
+        Initializer::Scalar(crate::ScalarBody::Expression(ops)) => ops.as_slice(),
+        _ => &[][..],
     };
     cx.opaque.emit_usize(ops.len().max(1));
-    if let crate::ScalarBody::Argument(slot) = program {
+    let mut array_length = None;
+    if let Initializer::Array(xs) = program {
+        location(cx, value);
+        cx.opaque.emit_u8(0);
+        place(cx, 0);
+        cx.opaque.emit_raw_bytes(&[9, 0]); // Aggregate(Array(element), operands)
+        cx.opaque.emit_raw_bytes(result.metadata_tags());
+        cx.opaque.emit_usize(xs.len());
+        for &bits in xs { literal(cx, result, bits); }
+        cx.opaque.emit_u8(0);
+        array_length = Some(xs.len());
+    } else if let Initializer::Scalar(crate::ScalarBody::Argument(slot)) = program {
         location(cx, value);
         cx.opaque.emit_u8(0); // StatementKind::Assign
         place(cx, 0);
@@ -984,7 +1018,7 @@ fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter
     cx.opaque.emit_usize(1 + params.len() + ops.len().saturating_sub(1));
     let local = |cx: &mut Context, mutable, ty: crate::ScalarType, span| {
         cx.opaque.emit_u8(u8::from(mutable));
-        cx.opaque.emit_raw_bytes(ty.metadata_tags());
+        constant_type(cx, ty, array_length);
         cx.opaque.emit_u8(0); // no user type projection
         location(cx, span);
     };

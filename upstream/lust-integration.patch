@@ -16653,15 +16653,25 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..013172956fff0dd13af54e6b9078c78b
      /// clear code 2, not a host build under a foreign name.
 diff --git a/src/driver/field_type.rs b/src/driver/field_type.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3f5339f36333eaa5e394f218904192712703c99a
+index 0000000000000000000000000000000000000000..d3be729ac23c2f4b19ac1b537a2ae3faa4074464
 --- /dev/null
 +++ b/src/driver/field_type.rs
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,62 @@
 +//! Checked, by-value field types shared by the native declaration and
 +//! metadata layers. Each supplies its own scalar identities. Record slots
 +//! always refer to the defining crate, never to a session-local AdtId.
 +extern crate alloc;
 +use self::alloc::{boxed::Box, vec::Vec};
++
++/// Evaluated primitive data. A fixed array has one element type and
++/// its length is exactly the number of values in declaration order.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum ConstantBits {
++    Scalar(u64),
++    Array(self::alloc::sync::Arc<[u64]>),
++}
++
++pub const MAX_CONSTANT_ELEMENTS: usize = 65_535;
 +
 +/// A struct with a value-namespace constructor. Braced structs have none.
 +/// A zero-field tuple still takes parentheses and is distinct from a unit.
@@ -16961,10 +16971,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..7a0b81907838c893db5c38b1445cc1c6
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d11fc6a5f6a2852101c9b07c77709a33438312c9
+index 0000000000000000000000000000000000000000..6259965226449f05ce08e637aa3517c838fe9426
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,270 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -17012,17 +17022,45 @@ index 0000000000000000000000000000000000000000..d11fc6a5f6a2852101c9b07c77709a33
 +    pub name: String,
 +    pub hash: def::DefPathHash,
 +    pub ty: ScalarType,
-+    pub bits: u64,
++    pub bits: ConstantBits,
 +}
 +
 +impl ScalarConstant {
++    pub(crate) fn checked_type(&self, tys: &mut impl ty::TyIntern) -> ty::Ty {
++        let element = tys.intern(self.ty.kind());
++        let ConstantBits::Array(items) = &self.bits else { return element; };
++        let length = tys.intern_const(ty::ConstKind::Int(items.len() as u128));
++        tys.intern(ty::TyKind::Array(element, length))
++    }
++
++    pub(crate) fn matches(&self, tys: &impl ty::TyIntern, t: ty::Ty, value: &ty::consteval::ConstValue) -> bool {
++        use ty::consteval::ConstValue;
++        match (&self.bits, tys.kind(t), value) {
++            (ConstantBits::Array(bits), ty::TyKind::Array(element, len), ConstValue::Aggregate(items)) =>
++                tys.kind(element) == self.ty.kind() && bits.len() == items.len()
++                && matches!(tys.const_kind(len), ty::ConstKind::Int(n) if n == bits.len() as u128)
++                && bits.iter().zip(items).all(|(&bits, value)| self.element(bits).as_ref() == Some(value)),
++            (ConstantBits::Scalar(bits), kind, value) =>
++                kind == self.ty.kind() && self.element(*bits).as_ref() == Some(value),
++            _ => false,
++        }
++    }
++
 +    pub(crate) fn value(&self) -> Option<ty::consteval::ConstValue> {
++        match &self.bits {
++            ConstantBits::Scalar(bits) => self.element(*bits),
++            ConstantBits::Array(items) => Some(ty::consteval::ConstValue::Aggregate(
++                items.iter().map(|&bits| self.element(bits)).collect::<Option<_>>()?)),
++        }
++    }
++
++    fn element(&self, bits: u64) -> Option<ty::consteval::ConstValue> {
 +        use ty::consteval::{ConstValue, truncate_to_int};
 +        match self.ty {
-+            ScalarType::Integer(kind) if kind.bits() <= 64 && (self.bits as u128) < 1u128 << kind.bits() =>
-+                Some(ConstValue::Int(truncate_to_int(i128::from(self.bits), kind))),
-+            ScalarType::Char => Some(ConstValue::Char(char::from_u32(self.bits.try_into().ok()?)?)),
-+            ScalarType::Bool if self.bits <= 1 => Some(ConstValue::Bool(self.bits != 0)),
++            ScalarType::Integer(kind) if kind.bits() <= 64 && (bits as u128) < 1u128 << kind.bits() =>
++                Some(ConstValue::Int(truncate_to_int(i128::from(bits), kind))),
++            ScalarType::Char => Some(ConstValue::Char(char::from_u32(bits.try_into().ok()?)?)),
++            ScalarType::Bool if bits <= 1 => Some(ConstValue::Bool(bits != 0)),
 +            _ => None,
 +        }
 +    }
@@ -17059,7 +17097,7 @@ index 0000000000000000000000000000000000000000..d11fc6a5f6a2852101c9b07c77709a33
 +
 +#[path = "field_type.rs"]
 +mod field_type;
-+pub use field_type::{FieldType, StructCtor, linear_transfer};
++pub use field_type::{ConstantBits, FieldType, MAX_CONSTANT_ELEMENTS, StructCtor, linear_transfer};
 +
 +/// A validated nongeneric receiver and an associated lifetime mapped to a
 +/// shared reference. A missing implementation is itself a fact.

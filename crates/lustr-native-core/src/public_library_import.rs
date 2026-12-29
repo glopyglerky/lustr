@@ -277,7 +277,11 @@ impl Import {
             constants: leaf.constants.iter().map(|c| driver::imports::ScalarConstant {
                 module: c.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
                 name: c.name.into(), hash: def::DefPathHash(c.path_hash),
-                ty: native_scalar_type(c.ty), bits: c.bits,
+                ty: native_scalar_type(c.ty),
+                bits: match &c.bits {
+                    lustr_metadata_encoder::ConstantBits::Scalar(x) => driver::imports::ConstantBits::Scalar(*x),
+                    lustr_metadata_encoder::ConstantBits::Array(xs) => driver::imports::ConstantBits::Array(xs.clone()),
+                },
             }).collect(),
             aliases: leaf.aliases.iter().map(|&(name, hash, ty)|
                 (name.to_owned(), def::DefPathHash(hash), native_scalar_type(ty))).collect(),
@@ -657,7 +661,7 @@ impl driver::imports::Definitions for Import {
                 ty::defs::Vis::Pub, Span::default());
             data.module = info.module;
             let value = c.value().ok_or_else(invalid)?;
-            let ty = program.tys.intern(c.ty.kind());
+            let ty = c.checked_type(&mut program.tys);
             program.defs.insert(id, data);
             program.const_defs.push(id);
             program.const_names.insert(info.flat, program.consts.len() as u32);
@@ -752,7 +756,7 @@ impl driver::imports::Definitions for Import {
             let slot = *program.const_names.get(&flat).ok_or("missing imported constant")? as usize;
             let value = program.consts.get(slot).ok_or("missing imported constant value")?;
             if program.const_defs.get(slot) != Some(&id) || value.name != flat
-                || program.tys.kind(value.ty) != c.ty.kind() || c.value().as_ref() != Some(&value.value)
+                || !c.matches(&program.tys, value.ty, &value.value)
                 || value.qualif != ty::constqual::Qualif::NONE {
                 return Err("checked imported constant changed".into());
             }

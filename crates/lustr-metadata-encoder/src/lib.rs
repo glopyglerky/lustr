@@ -85,7 +85,7 @@ pub struct Constant {
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
     pub ty: ScalarType,
-    pub bits: u64,
+    pub bits: ConstantBits,
     pub type_span: Span,
     pub value_span: Span,
 }
@@ -188,7 +188,7 @@ pub struct RecordField {
 
 #[path = "../../../compiler/native/src/driver/field_type.rs"]
 mod field_type;
-pub use field_type::{FieldType, StructCtor};
+pub use field_type::{ConstantBits, FieldType, StructCtor};
 
 const MAX_FIELD_NODES: usize = 65_535;
 const MAX_FIELD_DEPTH: usize = 64;
@@ -854,7 +854,11 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         let end = previous.entry(file).or_insert(0);
         let fresh = if file == 0 { names.insert((None, &item.name)) } else { module_names.insert((file, None, &item.name)) };
         if projection.is_some() || !named_in(item, file) || c.value_span.file != file || c.type_span.file != file || !fresh
-            || item.span.lo < *end || !c.ty.valid_bits(c.bits)
+            || item.span.lo < *end || match &c.bits {
+                ConstantBits::Scalar(x) => !c.ty.valid_bits(*x),
+                ConstantBits::Array(xs) => xs.len() > field_type::MAX_CONSTANT_ELEMENTS
+                    || xs.iter().any(|&x| !c.ty.valid_bits(x)),
+            }
             || c.type_span.lo <= item.name_span.hi || c.type_span.lo >= c.type_span.hi
             || c.value_span.lo < c.type_span.hi || c.value_span.lo >= c.value_span.hi
             || c.value_span.hi > item.span.hi

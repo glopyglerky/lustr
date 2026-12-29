@@ -9,7 +9,7 @@
 use crate::{ast, check::{self, generics::ProjectionReferent}, def, diag, ty};
 use std::collections::{BTreeMap, BTreeSet};
 use ty::TyIntern;
-use crate::driver::imports::{FieldType, ScalarType, StructCtor};
+use crate::driver::imports::{ConstantBits, FieldType, MAX_CONSTANT_ELEMENTS, ScalarType, StructCtor};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -248,7 +248,7 @@ fn complete_template(
     let item = &p.ast.items[i as usize];
     let ast::ItemKind::Fn(f) = &item.kind else { return Err(mismatch()); };
     let checked = p.gx.fn_templates[id.0 as usize].as_ref().ok_or_else(mismatch)?;
-    let name = p.interner.get(f.name);
+    let name = source_name(p, f.name);
     if item.span.file.0 != 0 || item.vis != ast::Vis::Public || f.vis != item.vis || !snake_case(name)
         || f.qual != Default::default() || f.is_test || f.variadic || f.self_param.is_some() || f.body.is_none()
         || !f.where_clause.preds.is_empty() || !(1..=16).contains(&f.generics.params.len())
@@ -256,7 +256,7 @@ fn complete_template(
         return Err(unsupported);
     }
     if p.def_id(id).krate != p.krate || p.fn_info(id).name != f.name
-        || p.def_id(id).hash != def::item_hash(p.stable_crate, &[], def::DefKind::Fn, name, 0)
+        || p.def_id(id).hash != def::item_hash(p.stable_crate, &[], def::DefKind::Fn, p.interner.get(f.name), 0)
         || checked.generics.params.len() != f.generics.params.len() || f.params.len() != info.params.len() {
         return Err(mismatch());
     }
@@ -297,7 +297,7 @@ pub(crate) struct Constant {
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
     pub ty: ScalarType,
-    pub bits: u64,
+    pub bits: ConstantBits,
     pub value_span: diag::Span,
     pub type_span: diag::Span,
 }
@@ -463,7 +463,7 @@ pub(crate) fn complete_types(
         // Join the checked identity using that key but publish its source name.
         let tables = p.resolved.as_ref().ok_or_else(mismatch)?;
         let flat = p.interner.get(alias.name);
-        let name = p.interner.get(tables.display_names.get(&alias.name).copied().unwrap_or(alias.name));
+        let name = source_name(p, alias.name);
         if item.span.file.0 != 0 || !matches!(item.vis, ast::Vis::Public | ast::Vis::Private)
             || !alias.generics.params.is_empty() || !alias.where_clause.preds.is_empty() {
             return Err(unsupported);
@@ -518,8 +518,27 @@ pub(crate) fn complete_types(
             || checked.qualif != ty::constqual::Qualif::NONE {
             return Err(mismatch());
         }
-        let ty = scalar_type(p.tys.kind(checked.ty))?;
-        let Some(bits) = scalar_bits(ty, &checked.value) else { return Err(unsupported); };
+        let (ty, bits) = match p.tys.kind(checked.ty) {
+            ty::TyKind::Array(element, length) => {
+                use ty::consteval::ConstValue;
+                let ty = scalar_type(p.tys.kind(element))?;
+                let ty::ConstKind::Int(n) = p.tys.const_kind(length) else { return Err(unsupported); };
+                if n > MAX_CONSTANT_ELEMENTS as u128 { return Err(unsupported); }
+                let items = match &checked.value {
+                    ConstValue::Aggregate(values) if values.len() == n as usize => values.iter()
+                        .map(|v| scalar_bits(ty, v).ok_or_else(mismatch)).collect::<Result<Vec<_>, _>>()?,
+                    ConstValue::Repeat(value, count) if u128::from(*count) == n =>
+                        vec![scalar_bits(ty, value).ok_or_else(mismatch)?; n as usize],
+                    _ => return Err(unsupported),
+                };
+                (ty, ConstantBits::Array(items.into()))
+            }
+            kind => {
+                let ty = scalar_type(kind)?;
+                let Some(bits) = scalar_bits(ty, &checked.value) else { return Err(unsupported); };
+                (ty, ConstantBits::Scalar(bits))
+            }
+        };
         let docs = item.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
         constants.push(Constant {
             public: item.vis == ast::Vis::Public, docs,
@@ -1265,7 +1284,11 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         if module.is_some() != (span.file != diag::FileId(0)) || span.file != function.name_span.file {
             return Err(Error::Failed("native function has no matching source module"));
         }
-        let name = member.map_or_else(|| p.interner.get(function.name), |m| m.1.as_str());
+        let name = match member {
+            Some((_, name)) => name.as_str(),
+            None if receiver.is_none() => source_name(p, function.name),
+            None => p.interner.get(function.name),
+        };
         if !snake_case(name) {
             return Err(Error::Unintegrated("function naming lint diagnostics"));
         }
@@ -1553,6 +1576,11 @@ fn doc_comment(program: &check::collect::Program, map: &diag::SourceMap, file: d
         text: comment.clone(),
         block: text.starts_with("/**"),
     })
+}
+
+fn source_name(p: &check::collect::Program, flat: crate::intern::Sym) -> &str {
+    let name = p.resolved.as_ref().and_then(|r| r.display_names.get(&flat)).copied().unwrap_or(flat);
+    p.interner.get(name)
 }
 
 fn snake_case(name: &str) -> bool {

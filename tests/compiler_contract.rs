@@ -8706,3 +8706,63 @@ fn main() {
     f.source("src/main.rs", &app.replace("42u64", "17u32"));
     f.compare_library_readers("edited", "policy", "model", &main, &exe, b"17 true\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_array_constants_preserve_ctfe_shape_visibility_and_values() {
+    let f = Fixture::new("array-constants");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = "policy/src/lib.rs";
+    let source = r#"#![no_std]
+pub const VALUES: [u64; 2] = [19, 23];
+pub const FLAGS: [bool; 2] = [true; 2];
+pub const EMPTY: [u32; 0] = [];
+pub const SIGNED: [i16; 2] = [-7, 1];
+pub use VALUES as BYTES;
+"#;
+    let client = r#"const ANSWER: u64 = model::VALUES[0] + model::BYTES[1];
+fn main() {
+    let data: [u64; 2] = model::VALUES;
+    let flags: [bool; 2] = model::FLAGS;
+    let _empty: [u32; 0] = model::EMPTY;
+    let signed: [i16; 2] = model::SIGNED;
+    println!("{} {} {} {}", ANSWER, data[1], flags[1], signed[0]);
+}
+"#;
+    f.source(provider, source);
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 23 true -7\n");
+    let edited = source.replace("[19, 23]", "[19, 72]").replace("[true; 2]", "[true, false]");
+    f.source(provider, &edited);
+    f.compare_library_readers("elements", "policy", "model", &main, &exe, b"91 72 false -7\n");
+    for (case, changed) in [
+        ("length", source.replace("u64; 2", "u64; 3").replace("[19, 23]", "[19, 23, 9]")),
+        ("element-type", source.replace("i16", "u16").replace("-7", "7")),
+        ("visibility", source.replace("pub const FLAGS", "const FLAGS")),
+    ] {
+        f.source(provider, &changed);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{case}-{op}"), f.native_cargo().args([op, "--offline"]));
+            assert_eq!(out.status.code(), Some(101));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("main.rs") && !err.contains("Unintegrated"), "{err}");
+        }
+    }
+    f.source(provider, source);
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 23 true -7\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_primitive_spelling_in_value_namespace_uses_the_source_name() {
+    let f = Fixture::new("primitive-spelling");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("policy/src/lib.rs", "#![no_std]\npub fn f16(n: u32) -> u32 { n ^ 19 }\npub fn f32<T>(x: T) -> T { x }\n");
+    let main = f.source("src/main.rs", "fn main(){let n: u32 = model::f32(model::f16(57)); println!(\"{n}\");}\n");
+    f.compare_library_readers("names", "policy", "model", &main, &f.root.join("target/debug/client"), b"42\n");
+}
