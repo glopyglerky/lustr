@@ -293,7 +293,7 @@ impl PublicKind {
 pub struct TraitDefinition<'a> {
     pub name: &'a str,
     pub path_hash: u64,
-    pub implementations: Vec<(u64, u32)>,
+    pub implementations: Vec<(u64, crate::TraitSubject<crate::ScalarType>)>,
 }
 
 #[derive(Debug)]
@@ -1147,17 +1147,29 @@ fn read_traits<'a>(
         let mut owners = BTreeSet::new();
         for _ in 0..count {
             let index = impls.leb()?;
-            (impls.take(2)? == [1, 5]).then_some(())?;
-            let owner = impls.local_def()?;
-            let &(slot, parent) = fields.slots.get(&owner)?;
+            use crate::{FieldType, TraitSubject};
+            (impls.byte()? == 1).then_some(())?;
+            let (subject, ty) = match *impls.bytes.get(impls.at)? {
+                5 => {
+                    impls.byte()?;
+                    let owner = impls.local_def()?;
+                    let &(slot, parent) = fields.slots.get(&owner)?;
+                    (parent == 0 && records.get(slot as usize)?.parameters.is_empty()
+                        && krate.value::<1>("def_kind", owner)? == [2]).then_some(())?;
+                    (TraitSubject::Record(slot), FieldType::Record(slot, Vec::new()))
+                }
+                0..=3 => {
+                    let kind = impls.scalar_type()?;
+                    (TraitSubject::Scalar(kind), FieldType::Scalar(kind))
+                }
+                _ => return None,
+            };
             let mut key = krate.record("def_keys", index)?;
             (key.take(3)? == [1, 0, 1]).then_some(())?;
             let ordinal = u32::try_from(key.leb()?).ok()?;
             let hash = crate::identity::impl_path_hash(krate.identity.stable_id, ordinal);
             let mut header = krate.record("impl_trait_header", index)?;
-            let ty = crate::FieldType::Record(slot, Vec::new());
-            (parent == 0 && records.get(slot as usize)?.parameters.is_empty()
-                && krate.value::<1>("def_kind", owner)? == [2] && owners.insert(owner)
+            (owners.insert(subject)
                 && index != 0 && indices.insert(index) && ordinals.entry(0).or_default().insert(ordinal)
                 && krate.value::<1>("def_kind", index)? == [26]
                 && krate.value("def_path_hashes", index)? == hash.to_le_bytes()
@@ -1168,7 +1180,7 @@ fn read_traits<'a>(
                 && fields.read(&mut krate.record("type_of", index)?, &[], 0)? == ty
                 && header.local_def()? == id && header.take(2)? == [1, 1]
                 && fields.read(&mut header, &[], 0)? == ty && header.take(3)? == [0, 1, 1]).then_some(())?;
-            t.implementations.push((hash, slot));
+            t.implementations.push((hash, subject));
         }
     }
     Some(traits)

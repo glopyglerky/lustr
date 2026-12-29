@@ -121,7 +121,7 @@ pub struct RecordDefinition {
 
 #[path = "field_type.rs"]
 mod field_type;
-pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, linear_transfer};
+pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, TraitSubject, linear_transfer};
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a
 /// shared reference. A missing implementation is itself a fact.
@@ -171,7 +171,7 @@ impl ScalarType {
 pub struct TraitDefinition {
     pub name: String,
     pub hash: def::DefPathHash,
-    pub implementations: Vec<(def::DefPathHash, u32)>,
+    pub implementations: Vec<(def::DefPathHash, TraitSubject<ScalarType>)>,
 }
 
 #[derive(PartialEq, Eq)]

@@ -9,7 +9,7 @@ use crate::{
     diag::{Diag, Span},
     driver,
     driver::graph::Namespace,
-    driver::imports::{CargoDefinitions, FieldType, InputType, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType, StructCtor},
+    driver::imports::{CargoDefinitions, FieldType, InputType, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType, StructCtor, TraitSubject},
     intern::{Interner, Sym},
     protocol::ExternMetadata,
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
@@ -319,7 +319,13 @@ impl Import {
             traits: leaf.traits.iter().map(|t| driver::imports::TraitDefinition {
                 name: t.name.into(),
                 hash: def::DefPathHash(t.path_hash),
-                implementations: t.implementations.iter().map(|&(hash, slot)| (def::DefPathHash(hash), slot)).collect(),
+                implementations: t.implementations.iter().map(|&(hash, subject)| {
+                    let subject = match subject {
+                        lustr_metadata_encoder::TraitSubject::Record(slot) => TraitSubject::Record(slot),
+                        lustr_metadata_encoder::TraitSubject::Scalar(kind) => TraitSubject::Scalar(native_scalar_type(kind)),
+                    };
+                    (def::DefPathHash(hash), subject)
+                }).collect(),
             }).collect(),
             projection,
         });
@@ -338,6 +344,15 @@ impl Import {
                 scalar,
                 interface_inputs: None,
         })
+    }
+
+    fn subject_kind(&self, subject: TraitSubject<ScalarType>) -> ty::TyKind {
+        match subject {
+            TraitSubject::Record(slot) => ty::TyKind::Adt(def::DefId {
+                krate: self.facts.index, hash: self.facts.records[slot as usize].hash,
+            }, ty::EMPTY_ARGS),
+            TraitSubject::Scalar(kind) => kind.kind(),
+        }
     }
 
     pub(super) fn requires_driver(&self) -> bool {
@@ -791,22 +806,23 @@ impl driver::imports::Definitions for Import {
                 assoc_items: Vec::new(), methods: Vec::new(), local: false, span });
             program.gx.trait_unsafe.insert(id, false);
             program.defs.insert(id, record);
-            for &(hash, slot) in &t.implementations {
+            for &(hash, subject) in &t.implementations {
                 let implementation = foreign(hash);
-                let owner = foreign(self.facts.records[slot as usize].hash);
                 if program.gx.index.peek_def(implementation).is_some() || program.defs.get(implementation).is_some() {
                     return Err(vec![Self::failure("duplicate extern implementation")]);
                 }
-                let base = program.tys.intern(ty::TyKind::Adt(owner, ty::EMPTY_ARGS));
+                let base = program.tys.intern(self.subject_kind(subject));
+                let head = crate::traits::index::head_of(&program.tys, base, &|ty| ty)
+                    .ok_or_else(|| vec![Self::failure("unknown extern implementation head")])?;
                 let args = program.tys.intern_args(&[ty::GenericArg::Ty(base)]);
                 let imp = program.gx.index.insert_impl(ImplRecord {
                     def: implementation, trait_def: id,
                     trait_ref: ty::TraitRef { def: id, args, bindings: ty::EMPTY_BINDINGS },
                     generics: ty::Generics::default(), assoc_tys: Vec::new(), assoc_consts: Vec::new(),
                     items: Vec::new(), synthetic: Synthetic::None, local: false, span,
-                    head: SelfHead::Adt(owner), blanket: None,
+                    head, blanket: None,
                 });
-                program.gx.index.name_adts(imp, &[owner]);
+                if let SelfHead::Adt(owner) = head { program.gx.index.name_adts(imp, &[owner]); }
             }
         }
         for t in &self.facts.templates {
@@ -845,10 +861,9 @@ impl driver::imports::Definitions for Import {
             if checked.local || program.gx.trait_names.get(&checked.name) != Some(&id) {
                 return Err("imported trait binding changed".into());
             }
-            for &(hash, slot) in &t.implementations {
+            for &(hash, subject) in &t.implementations {
                 let rec = program.gx.index.peek_def(foreign(hash)).ok_or("missing imported implementation")?;
-                let owner = foreign(self.facts.records[slot as usize].hash);
-                if rec.local || rec.trait_def != id || program.tys.kind(rec.self_ty(&program.tys)) != ty::TyKind::Adt(owner, ty::EMPTY_ARGS) {
+                if rec.local || rec.trait_def != id || program.tys.kind(rec.self_ty(&program.tys)) != self.subject_kind(subject) {
                     return Err("imported implementation changed".into());
                 }
             }

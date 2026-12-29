@@ -1129,10 +1129,10 @@
   },
   "adapted_sources_sha256": {
     "src/encode.rs": "cddf5c08581c80f12246c3ac2d73e7803c0caae1ab8726028168096b60384e6c",
-    "src/encode_projection.rs": "5ce64c2e693e85e491163d55c8dd0b5c45d15198ec1d54c3b35992f59134843f",
-    "src/extern_metadata.rs": "cfe283209f69397d169162eb4a4c7845eb577afbd9fa7f5593762df13f521b5e",
+    "src/encode_projection.rs": "ef73ba140c73c682572bdfd430969fd1f7d8bdf614e41d67094188f5ec81992c",
+    "src/extern_metadata.rs": "63df0c31d43ae0e806abf76245504128c4f1c54bbb0afc555e883b6d996d0d49",
     "src/identity.rs": "ae3cf2c116427f8ed714cec0f9adfa18a5898f5fa2e0d9aa9ea1c55a5a239e89",
-    "src/lib.rs": "b3e8c04ae5944ac4b7342530821d56d3f4a7eb5b0e21e5f2b4ad898bacbb4ee6",
+    "src/lib.rs": "960266511edd1d6da060262a6dca361b5e2d405284783b39dbe7e682cd0f3b5a",
     "src/sdk.rs": "c33936573fd3030caeb718d49a415b4f29b0d0e7777fe3223070d5f77fd5cb52",
     "src/table.rs": "5ad2fa46decc550bfd5f7d23cc051c7087d4ef1f5b361b154630c122097c92bb",
     "src/upstream/codec.rs": "916922c930d3dc46c7003d65d920b6c84efa780ac5b0c06eec1586ead0216a7a",

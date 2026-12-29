@@ -564,7 +564,8 @@ pub(super) fn encode_records(
             cx.array_fact::<()>(table, id as usize, &[], |_, _| unreachable!());
         }
         let mut candidates = Vec::new();
-        for &(slot, span) in &t.implementations {
+        use crate::TraitSubject;
+        for &(subject, span) in &t.implementations {
             let implementation = next;
             next += 1;
             let hash = crate::identity::impl_path_hash(root, ordinal);
@@ -573,25 +574,39 @@ pub(super) fn encode_records(
                 .write_key(cx, ordinal, &[]);
             ordinal += 1;
             let index = implementation as usize;
-            let (owner, seed, record, parent) = inventory[slot as usize];
-            candidates.push((implementation, owner));
+            let self_type = |cx: &mut Context| match subject {
+                TraitSubject::Record(slot) => {
+                    let (owner, seed, record, parent) = inventory[slot as usize];
+                    record_type(cx, owner, record, seed, parent);
+                }
+                TraitSubject::Scalar(kind) => cx.opaque.emit_raw_bytes(kind.metadata_tags()),
+            };
+            candidates.push((implementation, subject));
             cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
             cx.fact("generics_of", index, empty_generics);
             cx.fact("explicit_clauses_of", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
-            cx.fact("type_of", index, |cx| record_type(cx, owner, record, seed, parent));
+            cx.fact("type_of", index, self_type);
             cx.fact("impl_trait_header", index, |cx| {
                 cx.def(id);
                 cx.opaque.emit_raw_bytes(&[1, 1]); // one type argument, Self
-                record_type(cx, owner, record, seed, parent);
+                self_type(cx);
                 cx.opaque.emit_raw_bytes(&[0, 1, 1]); // positive, safe, non-const
             });
             cx.array_fact::<()>("associated_item_or_field_def_ids", index, &[], |_, _| unreachable!());
         }
         if !candidates.is_empty() {
-            groups.push((id, cx.array(&candidates, |cx, &(implementation, owner)| {
+            groups.push((id, cx.array(&candidates, |cx, &(implementation, subject)| {
                 cx.local_def(implementation);
-                cx.opaque.emit_raw_bytes(&[1, 5]); // Some(SimplifiedType::Adt)
-                cx.def(owner);
+                cx.opaque.emit_u8(1); // Some(SimplifiedType)
+                match subject {
+                    TraitSubject::Record(slot) => {
+                        cx.opaque.emit_u8(5);
+                        cx.def(inventory[slot as usize].0);
+                    }
+                    // At the pin Bool, Char, Int and Uint occupy the same
+                    // discriminants in SimplifiedType and TyKind.
+                    TraitSubject::Scalar(kind) => cx.opaque.emit_raw_bytes(kind.metadata_tags()),
+                }
             })));
         }
     }

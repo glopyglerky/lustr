@@ -9,7 +9,7 @@
 use crate::{ast, check::{self, generics::ProjectionReferent}, def, diag, ty};
 use std::collections::{BTreeMap, BTreeSet};
 use ty::TyIntern;
-use crate::driver::imports::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, ScalarType, StructCtor};
+use crate::driver::imports::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, ScalarType, StructCtor, TraitSubject};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -431,7 +431,7 @@ pub(crate) fn constant_inputs(p: &check::collect::Program) -> Option<(usize, usi
 /// identified by the exact defining record slot and its source span.
 pub(crate) struct Trait {
     pub definition: NamedDefinition,
-    pub implementations: Vec<(u32, diag::Span)>,
+    pub implementations: Vec<(TraitSubject<ScalarType>, diag::Span)>,
 }
 
 fn complete_traits(p: &check::collect::Program, slots: &BTreeMap<def::DefId, u32>) -> Result<Vec<Trait>, Error> {
@@ -468,8 +468,11 @@ fn complete_traits(p: &check::collect::Program, slots: &BTreeMap<def::DefId, u32
                 || !imp.fns.is_empty() || !imp.types.is_empty() || !imp.consts.is_empty()
                 || !rec.items.is_empty() || rec.blanket.is_some() || !rec.generics.params.is_empty()
                 || rec.span.file.0 != 0 { return Err(unsupported()); }
-            let ty::TyKind::Adt(adt, ty::EMPTY_ARGS) = p.tys.kind(rec.self_ty(&p.tys)) else { return Err(unsupported()); };
-            implementations.push((*slots.get(&adt).ok_or_else(unsupported)?, owner.span));
+            let subject = match p.tys.kind(rec.self_ty(&p.tys)) {
+                ty::TyKind::Adt(adt, ty::EMPTY_ARGS) => TraitSubject::Record(*slots.get(&adt).ok_or_else(unsupported)?),
+                kind => TraitSubject::Scalar(scalar_type(kind)?),
+            };
+            implementations.push((subject, owner.span));
         }
         traits.push(Trait { definition: NamedDefinition { name: source_name(p, t.name).into(),
             name_span: t.name_span, span: item.span }, implementations });

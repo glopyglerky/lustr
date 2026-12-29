@@ -36,6 +36,14 @@ pub enum ConstantBits {
 
 pub const MAX_CONSTANT_ELEMENTS: usize = 65_535;
 
+/// A non-generic implementation head. Record slots are resolved in the
+/// defining crate. Primitive identities do not name a local declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TraitSubject<T> {
+    Record(u32),
+    Scalar(T),
+}
+
 /// A struct with a value-namespace constructor. Braced structs have none.
 /// A zero-field tuple still takes parentheses and is distinct from a unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -16671,10 +16671,10 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..6003c4ecb748f13aa153db4fb250e28a
      /// clear code 2, not a host build under a foreign name.
 diff --git a/src/driver/field_type.rs b/src/driver/field_type.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..03c4f2752591e31c160305aa64b1a2b92b038b07
+index 0000000000000000000000000000000000000000..b44f68e5e96eb6999a24c28bc7bfe567d3e9379d
 --- /dev/null
 +++ b/src/driver/field_type.rs
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,92 @@
 +//! Checked, by-value field types shared by the native declaration and
 +//! metadata layers. Each supplies its own scalar identities. Record slots
 +//! always refer to the defining crate, never to a session-local AdtId.
@@ -16712,6 +16712,14 @@ index 0000000000000000000000000000000000000000..03c4f2752591e31c160305aa64b1a2b9
 +}
 +
 +pub const MAX_CONSTANT_ELEMENTS: usize = 65_535;
++
++/// A non-generic implementation head. Record slots are resolved in the
++/// defining crate. Primitive identities do not name a local declaration.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub enum TraitSubject<T> {
++    Record(u32),
++    Scalar(T),
++}
 +
 +/// A struct with a value-namespace constructor. Braced structs have none.
 +/// A zero-field tuple still takes parentheses and is distinct from a unit.
@@ -17011,7 +17019,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..7a0b81907838c893db5c38b1445cc1c6
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..78e6d23724444e64fd0a3f106fcce3953c436ff3
+index 0000000000000000000000000000000000000000..f4084c3d5eb4ed3d346e2485cac54048d69f6ab3
 --- /dev/null
 +++ b/src/driver/imports.rs
 @@ -0,0 +1,281 @@
@@ -17138,7 +17146,7 @@ index 0000000000000000000000000000000000000000..78e6d23724444e64fd0a3f106fcce395
 +
 +#[path = "field_type.rs"]
 +mod field_type;
-+pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, linear_transfer};
++pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, TraitSubject, linear_transfer};
 +
 +/// A validated nongeneric receiver and an associated lifetime mapped to a
 +/// shared reference. A missing implementation is itself a fact.
@@ -17188,7 +17196,7 @@ index 0000000000000000000000000000000000000000..78e6d23724444e64fd0a3f106fcce395
 +pub struct TraitDefinition {
 +    pub name: String,
 +    pub hash: def::DefPathHash,
-+    pub implementations: Vec<(def::DefPathHash, u32)>,
++    pub implementations: Vec<(def::DefPathHash, TraitSubject<ScalarType>)>,
 +}
 +
 +#[derive(PartialEq, Eq)]

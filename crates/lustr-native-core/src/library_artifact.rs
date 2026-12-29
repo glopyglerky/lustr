@@ -349,7 +349,15 @@ fn mapped_traits(types: Option<&Types>) -> Vec<metadata::Trait> {
     let Some(Types::Items { traits, .. }) = types else { return Vec::new(); };
     traits.iter().map(|t| metadata::Trait {
         definition: definition(&t.definition),
-        implementations: t.implementations.iter().map(|&(owner, at)| (owner, span(at))).collect(),
+        implementations: t.implementations.iter().map(|&(owner, at)| {
+            use crate::driver::imports::TraitSubject;
+            let subject = match owner {
+                TraitSubject::Record(slot) => metadata::TraitSubject::Record(slot),
+                TraitSubject::Scalar(kind) => metadata::TraitSubject::Scalar(
+                    metadata::ScalarType::from_rust_name(kind.name()).expect("checked implementation type")),
+            };
+            (subject, span(at))
+        }).collect(),
     }).collect()
 }
 

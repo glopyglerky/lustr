@@ -66,7 +66,7 @@ pub struct Parameter {
 
 pub struct Trait {
     pub definition: NamedDefinition,
-    pub implementations: Vec<(u32, Span)>,
+    pub implementations: Vec<(TraitSubject<ScalarType>, Span)>,
 }
 
 pub struct Reexport {
@@ -193,7 +193,7 @@ pub struct RecordField {
 
 #[path = "../../../compiler/native/src/driver/field_type.rs"]
 mod field_type;
-pub use field_type::{ConstantBits, FieldType, InputType, StructCtor};
+pub use field_type::{ConstantBits, FieldType, InputType, StructCtor, TraitSubject};
 
 const MAX_FIELD_NODES: usize = 65_535;
 const MAX_FIELD_DEPTH: usize = 64;
@@ -288,7 +288,7 @@ pub enum ProjectionReferent {
 /// The exact language type of a checked function parameter or result.
 /// A bool or char has its own one-byte TyKind tag, separate from an
 /// integer with the same storage width.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScalarType {
     Integer(IntegerType),
     Bool,
@@ -321,7 +321,7 @@ impl ScalarType {
 }
 
 /// Primitive integer identities in the pinned Rust TyKind and IntTy/UintTy orders.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum IntegerType { Isize, I8, I16, I32, I64, I128, Usize, U8, U16, U32, U64, U128 }
 
@@ -792,9 +792,13 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             return Err(failure("invalid or duplicate trait identity"));
         }
         let mut owners = BTreeSet::new();
-        for &(slot, span) in &t.implementations {
-            if !owners.insert(slot) || input.records.get(slot as usize).is_none_or(|r|
-                !r.parameters.is_empty() || r.variants.is_some() || r.definition.span.file != 0)
+        for &(subject, span) in &t.implementations {
+            let valid = match subject {
+                TraitSubject::Record(slot) => input.records.get(slot as usize).is_some_and(|r|
+                    r.parameters.is_empty() && r.variants.is_none() && r.definition.span.file == 0),
+                TraitSubject::Scalar(_) => true,
+            };
+            if !valid || !owners.insert(subject)
                 || span.file != 0 || span.lo >= span.hi || span.hi as usize > input.source.len() {
                 return Err(failure("invalid or duplicate trait implementation"));
             }

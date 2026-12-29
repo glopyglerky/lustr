@@ -8993,3 +8993,46 @@ fn cargo_native_rechecks_direct_metadata_after_provider_and_consumer_edits() {
         work(&changed, 1);
     }
 }
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_primitive_trait_subjects_share_the_concrete_impl_index() {
+    let f = Fixture::new("primitive-trait-subjects");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = r#"#![no_std]
+pub struct Token;
+pub trait Allowed {}
+impl Allowed for u64 {}
+impl Allowed for i32 {}
+impl Allowed for bool {}
+impl Allowed for char {}
+impl Allowed for Token {}
+"#;
+    let client = r#"use model::Allowed;
+fn points<T: Allowed>(_value: T) -> u64 { 8 }
+fn main() {
+    let sum = points(4u64) + points(-1i32) + points(true) + points('x') + points(model::Token);
+    println!("{}", sum + 2);
+}
+"#;
+    f.source("model/src/lib.rs", provider);
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "model", "model", &main, &exe, b"42\n");
+    for (step, changed) in [
+        ("signedness", provider.replace("for u64", "for i64")),
+        ("width", provider.replace("for i32", "for i16")),
+        ("missing", provider.replace("impl Allowed for bool {}", "")),
+    ] {
+        f.source("model/src/lib.rs", &changed);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{step}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{err}");
+            assert!(err.contains("main.rs") && err.contains("Allowed") && !err.contains("Unintegrated"), "{err}");
+        }
+    }
+    f.source("model/src/lib.rs", &provider.replace("#![no_std]", ""));
+    f.compare_library_readers("restored", "model", "model", &main, &exe, b"42\n");
+}
