@@ -266,10 +266,25 @@ fn mapped_field(ty: &crate::driver::imports::FieldType) -> metadata::FieldType {
     }
 }
 
+fn mapped_reexports(types: Option<&Types>) -> Vec<metadata::Reexport> {
+    use crate::driver::library::completion::ExportTarget;
+    let Some(Types::Items { reexports, .. }) = types else { return Vec::new(); };
+    reexports.iter().map(|item| metadata::Reexport {
+        definition: definition(&item.definition),
+        target: match item.target {
+            ExportTarget::Function(id) => metadata::ExportTarget::Function(native_id(id)),
+            ExportTarget::Constant(index) => metadata::ExportTarget::Constant(index),
+        },
+    }).collect()
+}
+
 fn mapped_constants(types: Option<&Types>) -> Vec<metadata::Constant> {
     let Some(Types::Items { constants, .. }) = types else { return Vec::new(); };
     constants.iter().map(|c| metadata::Constant {
         definition: definition(&c.definition),
+        docs: c.docs.iter().map(|doc| metadata::DocComment {
+            span: span(doc.span), text: doc.text.clone(), block: doc.block,
+        }).collect(),
         ty: metadata::ScalarType::from_rust_name(c.ty.name()).expect("checked constant type"),
         bits: c.bits, type_span: span(c.type_span), value_span: span(c.value_span),
     }).collect()
@@ -437,6 +452,7 @@ impl Service {
             functions: &mapped_functions(functions),
             records: &mapped_records(types),
             constants: &mapped_constants(types),
+            reexports: &mapped_reexports(types),
             emitted: &[],
             backend_helpers: &[],
             objects: &[],
@@ -482,6 +498,7 @@ impl Service {
                 source:&snapshot.source,root_span:metadata::Span{lo:0,hi:snapshot.source.len() as u32},
                 records:&mapped_records(snapshot.types.as_deref()),
                 constants:&mapped_constants(snapshot.types.as_deref()),
+                reexports:&mapped_reexports(snapshot.types.as_deref()),
                 profile:self.context.profile,functions:&functions,emitted:&instances,backend_helpers:&helpers,objects:&objects};
             let sdk = dependency_context.unwrap_or(&self.sdk);
             let encoded = if let Some(Types::Family(family)) = snapshot.types.as_deref() {

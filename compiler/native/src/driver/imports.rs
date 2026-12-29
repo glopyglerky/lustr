@@ -27,6 +27,7 @@ pub struct CargoDefinitions {
     pub index: def::CrateId,
     pub functions: Vec<ScalarFunction>,
     pub constants: Vec<ScalarConstant>,
+    pub reexports: Vec<(String, def::DefPathHash)>,
     pub records: Vec<RecordDefinition>,
     pub projection: Option<ProjectionDefinition>,
 }

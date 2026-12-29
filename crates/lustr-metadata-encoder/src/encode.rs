@@ -135,6 +135,13 @@ impl Context {
             self.opaque.emit_u32(0); // Exact single source file.
         }
     }
+    fn doc_comments(&mut self, index: usize, docs: &[crate::DocComment]) {
+        self.array_fact("attributes", index, docs, |cx, doc| {
+            cx.opaque.emit_raw_bytes(&[0, DOC_COMMENT, 0, 0, u8::from(doc.block)]);
+            cx.span(doc.span);
+            cx.symbol(&doc.text);
+        });
+    }
     fn local_def(&mut self, index: u32) { self.opaque.emit_u32(index); }
     fn def(&mut self, index: u32) { self.opaque.emit_u32(0); self.local_def(index); }
     fn fact(&mut self, field: &str, index: usize, encode: impl FnOnce(&mut Self)) {
@@ -270,6 +277,11 @@ pub(crate) fn encode(
         cx.table("def_kind").set(i, &[13]); // DefKind::Const in pinned table.rs
         cx.fact("def_span", i, |cx| cx.span(item.span));
         cx.fact("def_ident_span", i, |cx| cx.span(item.name_span));
+        cx.doc_comments(i, &constant.docs);
+        // rustc_middle::mir::ConstQualifs. The value was admitted only
+        // after checking primitive type, canonical bits and Qualif::NONE.
+        // No interior mutability, drop, non-const drop or error taint.
+        cx.fact("mir_const_qualif", i, |cx| cx.opaque.emit_raw_bytes(&[0; 4]));
         cx.fact("visibility", i, |cx| cx.opaque.emit_u8(0));
         cx.fact("generics_of", i, |cx| cx.opaque.emit_raw_bytes(&[0; 7]));
         cx.fact("explicit_clauses_of", i, |cx| cx.opaque.emit_raw_bytes(&[0; 2]));
@@ -279,6 +291,53 @@ pub(crate) fn encode(
         let program = crate::ScalarBody::Expression(vec![crate::ScalarStep::Literal(constant.ty, constant.bits)]);
         cx.fact("mir_for_ctfe", i, |cx| const_body(cx, index, item.span, &[], constant.ty, &program,
             constant.value_span, constant.type_span));
+    }
+    // A public use is a distinct definition, not another function or
+    // symbol. ModChild.res references the original definition. Its
+    // reexport chain points to the use declaration itself.
+    if !input.reexports.is_empty() {
+        let public: BTreeMap<_, _> = input.functions.iter().zip(&definitions)
+            .filter(|(f, _)| f.public && f.receiver.is_none())
+            .map(|(f, &(index, _))| (f.definition, index)).collect();
+        let first_const = next_id + inherent.len() as u32;
+        let first_use = first_const + input.constants.len() as u32;
+        let mut exports = Vec::with_capacity(input.reexports.len());
+        for (ordinal, reexport) in input.reexports.iter().enumerate() {
+            let (kind, target) = match reexport.target {
+                crate::ExportTarget::Function(id) => (11, *public.get(&id).ok_or("reexported function is not public")?),
+                crate::ExportTarget::Constant(slot) if slot < input.constants.len() => (12, first_const + slot as u32),
+                _ => return Err("reexported constant is absent".into()),
+            };
+            let item = &reexport.definition;
+            let index = first_use + ordinal as u32;
+            let hash = crate::identity::use_path_hash(stable_id, ordinal as u32);
+            if path_map.insert(&hash, &index).is_some() { return Err("duplicate use path".into()); }
+            let i = index as usize;
+            cx.table("def_path_hashes").set(i, &hash.to_le_bytes());
+            cx.table("def_kind").set(i, &[18]);
+            cx.fact("def_keys", i, |cx| {
+                cx.opaque.emit_u8(1);
+                cx.local_def(0);
+                cx.opaque.emit_u8(3);
+                cx.opaque.emit_u32(ordinal as u32);
+            });
+            cx.fact("def_span", i, |cx| cx.span(item.span));
+            cx.fact("def_ident_span", i, |cx| cx.span(item.name_span));
+            cx.fact("visibility", i, |cx| cx.opaque.emit_u8(0));
+            cx.fact("expn_that_defined", i, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+            exports.push((item, kind, target, index));
+        }
+        cx.array_fact("module_children_reexports", 0, &exports, |cx, &(item, kind, target, index)| {
+            cx.symbol(&item.name);
+            cx.span(item.name_span);
+            cx.opaque.emit_u8(0); // Res::Def
+            cx.opaque.emit_u8(kind);
+            cx.def(target);
+            cx.opaque.emit_u8(0); // Public
+            cx.opaque.emit_usize(1);
+            cx.opaque.emit_u8(0); // Reexport::Single
+            cx.def(index);
+        });
     }
     cx.array_fact("module_children_non_reexports", 0, &children, |cx, &id| cx.local_def(id));
     cx.table("def_kind").set(0, &[1]); // FixedSizeEncoding: Mod + 1.
@@ -299,11 +358,7 @@ pub(crate) fn encode(
         cx.fact("def_ident_span", index, |cx| cx.span(function.name_span));
         // Rust retains source doc comments for downstream exported definitions.
         let docs = if function.public { function.docs.as_slice() } else { &[] };
-        cx.array_fact("attributes", index, docs, |cx, doc| {
-            cx.opaque.emit_raw_bytes(&[0, DOC_COMMENT, 0, 0, u8::from(doc.block)]);
-            cx.span(doc.span);
-            cx.symbol(&doc.text);
-        });
+        cx.doc_comments(index, docs);
         cx.fact("visibility", index, |cx| {
             cx.opaque.emit_u8(if function.public { 0 } else { 1 });
             if !function.public { cx.local_def(0); }

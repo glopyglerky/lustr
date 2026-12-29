@@ -231,6 +231,8 @@ pub struct ScalarConstant<'a> {
 #[derive(Debug)]
 pub struct ScalarCrate<'a> {
     pub constants: Vec<ScalarConstant<'a>>,
+    /// Root value aliases reference existing definitions, never new symbols.
+    pub reexports: Vec<(&'a str, u64)>,
     pub name: &'a str,
     pub stable_id: u64,
     pub svh: [u8; 16],
@@ -642,7 +644,7 @@ fn read_index<'a>(bytes: &'a [u8], sdk: &Sdk, link: bool) -> Option<IndexedCrate
     (count == 2 && Read::new(data, mitigations).take(6)? == [0, 1, 0, 1, 0, 0]).then_some(())?;
     // No special runtime roles or specialization, symbol ABI is original V0.
     (r.take(8)? == [0, 0, 0, 0, 0, 0, 1, 0] && r.at == unhashed).then_some(())?;
-    let identity = ScalarCrate { constants: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), records: Vec::new(), dependencies };
+    let identity = ScalarCrate { constants: Vec::new(), reexports: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), records: Vec::new(), dependencies };
     Some(IndexedCrate { identity, data, tables, traits, trait_impls })
 }
 
@@ -670,7 +672,6 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     let (children_at, child_count) = krate.array("module_children_non_reexports", 0)?;
     (child_count > 0
         && child_count <= 65_535
-        && only_implicit_prelude_reexport(data, krate.value("module_children_reexports", 0)?, if sdk.standard { "std" } else { "core" })?
         && krate.array("ambig_module_children", 0)?.1 == 0
         && krate.array("attributes", 0)?.1 == 0)
         .then_some(())?;
@@ -691,6 +692,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
         inventory.push((index, kind));
     }
     let mut constants = Vec::new();
+    let mut public_values = BTreeMap::new();
     let mut fields = FieldReader { krate: &krate, slots, remaining: crate::MAX_FIELD_NODES };
     for (index, kind) in inventory {
         match kind {
@@ -702,17 +704,20 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                 (valid_identifier(name) && names.insert(name) && key.leb()? == 0
                     && krate.value("def_path_hashes", index)? == path_hash.to_le_bytes()
                     && krate.record("visibility", index)?.byte()? == 0
-                    && krate.array("attributes", index)?.1 == 0
                     && krate.record("generics_of", index)?.take(7)? == [0; 7]
                     && krate.record("explicit_clauses_of", index)?.take(2)? == [0; 2]).then_some(())?;
+                read_doc_comments(&krate, index)?;
+                (krate.record("mir_const_qualif", index)?.take(4)? == [0; 4]).then_some(())?;
                 let ty = krate.record("type_of", index)?.scalar_type()?;
                 let crate::ScalarBody::Expression(steps) = read_const_body(&krate, index, &[], ty)? else { return None; };
                 let [crate::ScalarStep::Literal(kind, bits)] = steps.as_slice() else { return None; };
                 (*kind == ty && ty.valid_bits(*bits)).then_some(())?;
+                public_values.insert(index, (12, path_hash));
                 constants.push(ScalarConstant { name, path_hash, ty, bits: *bits });
             }
             [12] => {
                 if let Some(function) = read_scalar_function(&krate, index)? {
+                    public_values.insert(index, (11, function.path_hash));
                     names.insert(function.name).then_some(())?;
                     functions.push(function);
                 }
@@ -727,6 +732,35 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     }
     // Private code alone cannot be inferred to have an empty link inventory.
     let data_items = records.len() + constants.len();
+    let reexports = krate.value("module_children_reexports", 0)?;
+    let prelude = if sdk.standard { "std" } else { "core" };
+    if only_implicit_prelude_reexport(data, reexports, prelude) != Some(true) {
+        let (offset, count) = read_interleaved(reexports)?;
+        (1..=65_535).contains(&count).then_some(())?;
+        let mut child = Read::new(data, offset);
+        for ordinal in 0..count {
+            let alias = child.symbol()?;
+            (valid_identifier(alias) && names.insert(alias)).then_some(())?;
+            // The encoder has already emitted the use's identifier span.
+            let tag = child.byte()?;
+            let width = usize::from(tag >> 3);
+            (tag & 3 == 3 && (1..=8).contains(&width)).then_some(())?;
+            child.take(width)?;
+            (child.byte()? == 0).then_some(())?; // Res::Def
+            let kind = child.byte()?;
+            let &(expected, hash) = public_values.get(&child.local_def()?)?;
+            // Only public, single-hop reexports of known local definitions.
+            (kind == expected && child.take(3)? == [0, 1, 0]).then_some(())?;
+            let usage = child.local_def()?;
+            let mut key = krate.record("def_keys", usage)?;
+            let path = crate::identity::use_path_hash(krate.identity.stable_id, ordinal as u32);
+            (indices.insert(usage) && krate.value::<1>("def_kind", usage)? == [18]
+                && krate.record("visibility", usage)?.byte()? == 0
+                && key.take(3)? == [1, 0, 3] && key.leb()? == ordinal
+                && krate.value("def_path_hashes", usage)? == path.to_le_bytes()).then_some(())?;
+            krate.identity.reexports.push((alias, hash));
+        }
+    }
     krate.identity.constants = constants;
     (data_items == 0 || !functions.is_empty() || data_items == child_count).then_some(())?;
     if ordinals.iter().copied().ne(0..ordinals.len() as u32) { return None; }
@@ -979,7 +1013,7 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Re
     let function_name = key.symbol()?;
     (valid_identifier(function_name) && key.leb()? == 0).then_some(())?;
 
-    read_function_doc_comments(krate, index)?;
+    read_doc_comments(krate, index)?;
     let mut generics = krate.record("generics_of", index)?;
     let mut clauses = krate.record("explicit_clauses_of", index)?;
     let parent_hash = if receiver.is_some() {
@@ -1125,7 +1159,7 @@ fn read_const_body(
     (r.take(8)? == [1, 0, 0, 0, 0, 0, 0, 0]).then_some(body)
 }
 
-fn read_function_doc_comments(krate: &IndexedCrate<'_>, index: usize) -> Option<()> {
+fn read_doc_comments(krate: &IndexedCrate<'_>, index: usize) -> Option<()> {
     let (at, count) = krate.array("attributes", index)?;
     (count <= krate.data.len().saturating_sub(at) / 7).then_some(())?;
     let mut attributes = Read::new(krate.data, at);

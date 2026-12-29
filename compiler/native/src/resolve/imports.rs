@@ -278,6 +278,9 @@ pub struct ResolvedTables {
     /// Adt def -> variant names, for variant imports and `use E::*`.
     pub variants: FxMap<DefId, Vec<Sym>>,
     pub def_info: FxMap<DefId, DefInfo>,
+    /// Origins of explicit public bindings. The target always comes from
+    /// the final resolver map after import and privacy checks.
+    pub public_imports: Vec<(ModuleId, Sym, Span)>,
     /// The defining module of each const, static, and associated
     /// const item, keyed by the item's span. The const evaluator in
     /// collect reads it to check field privacy in initializers:
@@ -507,6 +510,7 @@ impl ResolvedTables {
             tuple_field_vis: FxMap::default(),
             variants: FxMap::default(),
             def_info: FxMap::default(),
+            public_imports: Vec::new(),
             const_init_module: FxMap::default(),
             display_names: FxMap::default(),
             module_defs: vec![DefId::PLACEHOLDER],
@@ -2451,6 +2455,11 @@ pub fn run_imports(
     let mut diags = Vec::new();
     let mut pending: Vec<(usize, &Import)> = imports.iter().enumerate().collect();
     let mut resolved = vec![false; imports.len()];
+    tables.public_imports.clear();
+    tables.public_imports.extend(imports.iter().filter_map(|imp| match &imp.kind {
+        ImportKind::Single { name, .. } if matches!(imp.vis, VisKind::Pub) => Some((imp.module, *name, imp.span)),
+        _ => None,
+    }));
     tables.pending_single.clear();
     tables.ambig_single.clear();
     tables.single_binds.clear();

@@ -61,6 +61,10 @@ pub(crate) fn sole_impl_hash(parent: u64) -> u64 {
     impl_path_hash(parent, 0)
 }
 
+pub(crate) fn use_path_hash(parent: u64, ordinal: u32) -> u64 {
+    disambiguated_hash(parent, DefPathData::Use, ordinal)
+}
+
 pub(crate) fn impl_path_hash(parent: u64, ordinal: u32) -> u64 {
     disambiguated_hash(parent, DefPathData::Impl, ordinal)
 }

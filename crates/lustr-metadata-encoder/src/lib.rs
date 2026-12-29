@@ -63,10 +63,22 @@ pub struct Parameter {
     pub ty: ScalarType,
 }
 
+pub struct Reexport {
+    pub definition: NamedDefinition,
+    pub target: ExportTarget,
+}
+
+#[derive(Clone, Copy)]
+pub enum ExportTarget {
+    Function(NativeId),
+    Constant(usize),
+}
+
 /// A checked, evaluated root constant with no runtime initializer.
 #[derive(Clone, Debug)]
 pub struct Constant {
     pub definition: NamedDefinition,
+    pub docs: Vec<DocComment>,
     pub ty: ScalarType,
     pub bits: u64,
     pub type_span: Span,
@@ -419,6 +431,7 @@ pub struct Input<'a> {
     pub functions: &'a [Function],
     pub records: &'a [Record],
     pub constants: &'a [Constant],
+    pub reexports: &'a [Reexport],
     pub emitted: &'a [EmittedFunction],
     pub backend_helpers: &'a [String],
     /// Canonically ordered producer objects; definitions partition `emitted`.
@@ -606,6 +619,39 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     }
     let mut definitions = BTreeMap::new();
     let mut names = BTreeSet::new();
+    let check_docs = |docs: &[DocComment], mut doc_end: u32, limit: u32| {
+        let text = |span: Span| input.source.get(span.lo as usize..span.hi as usize);
+        for doc in docs {
+            let spelled = text(doc.span).and_then(|written| {
+                if doc.block {
+                    written.strip_prefix("/**")?.strip_suffix("*/")
+                } else {
+                    written.strip_prefix("///")
+                }
+            });
+            let spelling_matches = spelled.is_some_and(|spelling| {
+                if spelling.contains("\r\n") {
+                    spelling.replace("\r\n", "\n") == doc.text
+                } else {
+                    spelling == doc.text
+                }
+            });
+            if doc.span.lo < doc_end || doc.span.hi > limit || !spelling_matches {
+                return Err(failure("documentation differs from completed source"));
+            }
+            doc_end = doc.span.hi;
+        }
+        Ok(())
+    };
+    let mut previous = 0;
+    if input.reexports.len() > 65_535 { return Err(failure("too many reexports")); }
+    for export in input.reexports {
+        let item = &export.definition;
+        if projection.is_some() || !named(item) || !names.insert((None, &item.name)) || item.span.lo < previous {
+            return Err(failure("invalid public reexport identity or use site"));
+        }
+        previous = item.span.hi;
+    }
     let mut previous = 0;
     for c in input.constants {
         let item = &c.definition;
@@ -615,6 +661,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             || c.value_span.lo < c.type_span.hi || c.value_span.lo >= c.value_span.hi
             || c.value_span.hi > item.span.hi
         { return Err(failure("constant type, value or span differs from checked declaration")); }
+        check_docs(&c.docs, previous, item.name_span.lo)?;
         previous = item.span.hi;
     }
     let mut implementation: Option<(&String, &Span)> = None;
@@ -662,27 +709,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         {
             return Err(failure("definition identity, order, name or span differs from completed source"));
         }
-        let mut doc_end = last_span_end;
-        for doc in &function.docs {
-            let spelled = text(doc.span).and_then(|written| {
-                if doc.block {
-                    written.strip_prefix("/**")?.strip_suffix("*/")
-                } else {
-                    written.strip_prefix("///")
-                }
-            });
-            let spelling_matches = spelled.is_some_and(|spelling| {
-                if spelling.contains("\r\n") {
-                    spelling.replace("\r\n", "\n") == doc.text
-                } else {
-                    spelling == doc.text
-                }
-            });
-            if doc.span.lo < doc_end || doc.span.hi > function.name_span.lo || !spelling_matches {
-                return Err(failure("documentation differs from completed source"));
-            }
-            doc_end = doc.span.hi;
-        }
+        check_docs(&function.docs, last_span_end, function.name_span.lo)?;
         last_span_end = function.span.hi;
         if link && !function.result.has_direct_native_abi() {
             return Err(failure("unrepresented linked integer result ABI"));

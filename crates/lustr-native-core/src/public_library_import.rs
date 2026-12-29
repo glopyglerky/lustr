@@ -144,7 +144,7 @@ impl Import {
             }
             let facts = Arc::new(CargoDefinitions {
                 alias: request.alias.clone(), crate_name: interface.name.clone(), stable: interface.stable,
-                index, functions: interface.functions, constants: Vec::new(), records: Vec::new(), projection: None,
+                index, functions: interface.functions, constants: Vec::new(), reexports: Vec::new(), records: Vec::new(), projection: None,
             });
             return Ok(Self {
                 facts, stamp: observed,
@@ -243,6 +243,7 @@ impl Import {
             stable: def::StableCrateHash(leaf.stable_id),
             index,
             functions,
+            reexports: leaf.reexports.iter().map(|&(name, hash)| (name.into(), def::DefPathHash(hash))).collect(),
             constants: leaf.constants.iter().map(|c| driver::imports::ScalarConstant {
                 name: c.name.into(), hash: def::DefPathHash(c.path_hash),
                 ty: native_scalar_type(c.ty), bits: c.bits,
@@ -460,6 +461,15 @@ impl driver::imports::Definitions for Import {
         }
         for record in &self.facts.records {
             bind(&record.name, record.hash, ResKind::Adt, Namespace::Type, 0)?;
+        }
+        for (alias, hash) in &self.facts.reexports {
+            let id = def::DefId { krate: self.facts.index, hash: *hash };
+            let binding = Bind { target: Target::Def(id), vis: VisKind::Pub, rank: 2, def_module: root };
+            if !tables.def_info.contains_key(&id)
+                || !matches!(tables.insert(root, Namespace::Value, interner.intern(alias), binding), InsertOut::Changed)
+            {
+                return Err(Self::failure("extern reexport conflicts with an existing binding"));
+            }
         }
         for record in &self.facts.records {
             let id = def::DefId { krate: self.facts.index, hash: record.hash };

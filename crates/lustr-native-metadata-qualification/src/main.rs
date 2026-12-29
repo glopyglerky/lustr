@@ -232,6 +232,7 @@ fn compile(source: &Path, root: &Path, receipt: &Path, sysroot: &Path, report: &
             functions: &functions,
             records: &[],
             constants: &[],
+            reexports: &[],
             emitted: &instances,
             backend_helpers: &helpers,
             objects: &objects,

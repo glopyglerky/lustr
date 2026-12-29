@@ -191,14 +191,14 @@ pub(crate) struct NamedDefinition {
 /// Type declarations whose metadata is fully represented for this generation.
 pub(crate) enum Types {
     Family(Family),
-    Items { records: Vec<Record>, constants: Vec<Constant> },
+    Items { records: Vec<Record>, constants: Vec<Constant>, reexports: Vec<Reexport> },
 }
 
 impl Types {
     fn item_count(&self) -> usize {
         match self {
             Self::Family(family) => 2 + usize::from(family.implementation.is_some()),
-            Self::Items { records, constants } => records.len() + constants.len(),
+            Self::Items { records, constants, .. } => records.len() + constants.len(),
         }
     }
 }
@@ -207,10 +207,21 @@ impl Types {
 /// Store its checked primitive value, never a textual reconstruction.
 pub(crate) struct Constant {
     pub definition: NamedDefinition,
+    pub docs: Vec<DocComment>,
     pub ty: ScalarType,
     pub bits: u64,
     pub value_span: diag::Span,
     pub type_span: diag::Span,
+}
+
+pub(crate) struct Reexport {
+    pub definition: NamedDefinition,
+    pub target: ExportTarget,
+}
+
+pub(crate) enum ExportTarget {
+    Function(def::DiskDefId),
+    Constant(usize),
 }
 
 pub(crate) struct Record {
@@ -326,7 +337,7 @@ pub(crate) fn complete_types(
         let ast::ItemKind::Const(c) = &item.kind else { continue; };
         let (Some(name), Some(value)) = (c.name, c.value) else { return Err(unsupported); };
         let text = p.interner.get(name);
-        if item.vis != ast::Vis::Public || !item.attrs.is_empty()
+        if item.vis != ast::Vis::Public
             // Free initializers have no body read set yet. Refuse to lose
             // a dependency when an initializer can read another crate.
             || !p.imported_crates.is_empty()
@@ -342,18 +353,27 @@ pub(crate) fn complete_types(
         }
         let ty = scalar_type(p.tys.kind(checked.ty))?;
         let Some(bits) = scalar_bits(ty, &checked.value) else { return Err(unsupported); };
+        let docs = item.attrs.iter().map(|attr| doc_comment(p, source, attr)).collect::<Result<_, _>>()?;
         constants.push(Constant {
+            docs,
             definition: NamedDefinition { name: text.into(), name_span: c.name_span, span: item.span },
             ty, bits, value_span: p.ast.expr_span(value), type_span: p.ast.ty_span(c.ty),
         });
     }
-    if records.is_empty() && constants.is_empty() { return Ok(None); }
-    // Flattening leaves reexports and modules in the resolver rather than
-    // in the item list. Never publish a record with a missing public alias.
+    // Validate the public surface even for a function-only library. Use
+    // the final binding for identity and the use tree only for its span.
+    let mut reexports = Vec::new();
     use crate::resolve::imports::{BindState, Target, VisKind};
     let root = ty::defs::ROOT_MODULE;
-    let tables = p.resolved.as_ref().ok_or(Error::Failed("missing record resolver tables"))?;
-    let unsupported = Error::Unintegrated("record library includes modules or reexports");
+    let Some(tables) = p.resolved.as_ref() else {
+        if records.is_empty() && constants.is_empty() { return Ok(None); }
+        return Err(Error::Failed("missing record resolver tables"));
+    };
+    let unsupported = Error::Unintegrated("unrepresented module or reexport");
+    let mut origins = BTreeMap::new();
+    for &(module, name, span) in &tables.public_imports {
+        if module != root || origins.insert(name, span).is_some() { return Err(unsupported); }
+    }
     if tables.std_aliases.iter().any(|(&(module, _, _), (vis, _))| module == root && matches!(vis, VisKind::Pub)) {
         return Err(unsupported);
     }
@@ -362,12 +382,34 @@ pub(crate) fn complete_types(
             let BindState::One(binding) = binding else { return Err(unsupported); };
             if !matches!(binding.vis, VisKind::Pub) { continue; }
             let Target::Def(id) = binding.target else { return Err(unsupported); };
-            if id.krate != p.krate || tables.def_info.get(&id).is_none_or(|info| info.module != root || info.flat != name) {
+            let Some(info) = tables.def_info.get(&id) else { return Err(unsupported); };
+            if id.krate != p.krate || info.module != root { return Err(unsupported); }
+            if info.flat == name { continue; }
+            let Some(span) = origins.remove(&name) else { return Err(unsupported); };
+            let text = p.interner.get(name);
+            let Some(lo) = span.hi.checked_sub(text.len() as u32) else { return Err(unsupported); };
+            if span.file != diag::FileId(0) || span.ctxt != diag::CtxtId::ROOT || lo < span.lo
+                || source.get(lo as usize..span.hi as usize) != Some(text)
+                || !matches!(info.vis, VisKind::Pub) || binding.rank != 2 {
                 return Err(unsupported);
             }
+            let target = if let Some(local) = p.local_def(id.hash).filter(|&f| p.def_id(f) == id) {
+                ExportTarget::Function(p.disk_id(local))
+            } else if let Some(slot) = p.const_by_def(id) {
+                let original = p.interner.get(p.consts[slot as usize].name);
+                let Some(i) = constants.iter().position(|c| c.definition.name == original) else { return Err(unsupported); };
+                ExportTarget::Constant(i)
+            } else {
+                return Err(unsupported);
+            };
+            let definition = NamedDefinition { name: text.into(), name_span: diag::Span { lo, ..span }, span };
+            reexports.push(Reexport { definition, target });
         }
     }
-    Ok(Some(Types::Items { records, constants }))
+    if !origins.is_empty() { return Err(unsupported); }
+    if records.is_empty() && constants.is_empty() && reexports.is_empty() { return Ok(None); }
+    reexports.sort_by_key(|item| item.definition.span.lo);
+    Ok(Some(Types::Items { records, constants, reexports }))
 }
 
 /// Join the original field tokens and visibility to the exact resolved ADT.

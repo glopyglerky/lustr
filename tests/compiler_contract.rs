@@ -7284,7 +7284,9 @@ fn cargo_native_public_constants_are_typed_and_invalidate_both_readers() {
     f.source("Cargo.toml", "[package]\nname='reader'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nlimits={path='limits'}\n");
     f.source("limits/Cargo.toml", "[package]\nname='limits'\nversion='0.1.0'\nedition='2024'\n");
     let provider = r#"#![no_std]
+/// Initial offset.
 pub const OFFSET: u16 = 6 + 7;
+/** Relative adjustment. */
 pub const DELTA: i16 = -17;
 pub const ALLOWED: bool = true;
 pub const TAG: char = 'a';
@@ -7492,4 +7494,40 @@ fn cargo_native_pure_constants_bind_checked_inputs_without_certifying_ctfe() {
         assert!(String::from_utf8_lossy(&bad.stderr).contains("zero"), "{bad:?}");
         assert_eq!(std::fs::read(&record).unwrap(), previous);
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_public_aliases_share_definitions_and_track_rebinding() {
+    let f = Fixture::new("value-reexports");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='provider',path='provider'}\n");
+    f.source("provider/Cargo.toml", "[package]\nname='provider'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = "#![no_std]\npub fn id(n:u32)->u32 { n }\npub use id as read;\n";
+    let lib = "provider/src/lib.rs";
+    f.source(lib, provider);
+    let main = f.source("src/main.rs", "fn main() { println!(\"{}\", model::read(42)) }\n");
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("fn", "provider", "model", &main, &exe, b"42\n");
+
+    let provider = format!("{provider}pub fn other(n:u32)->u32 {{ n ^ 1 }}\npub const KEY:u32=19;\npub use KEY as MASK;\n");
+    let consumer = "fn main() { println!(\"{}\", model::read(57) ^ model::MASK) }\n";
+    f.source(lib, &provider);
+    f.source("src/main.rs", consumer);
+    f.compare_library_readers("values", "provider", "model", &main, &exe, b"42\n");
+    let rebound = provider.replace("use id", "use other");
+    f.source(lib, &rebound);
+    f.compare_library_readers("rebound", "provider", "model", &main, &exe, b"43\n");
+
+    let bytes = std::fs::read(&exe).unwrap();
+    f.source(lib, &rebound.replace("as read", "as changed"));
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("removed-{op}"), f.native_cargo().args([op, "--offline"]));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{err}");
+        assert!(err.contains("read"), "{err}");
+        assert_eq!(std::fs::read(&exe).unwrap(), bytes);
+    }
+    f.source("src/main.rs", &consumer.replace("::read", "::changed"));
+    f.compare_library_readers("repair", "provider", "model", &main, &exe, b"43\n");
 }
