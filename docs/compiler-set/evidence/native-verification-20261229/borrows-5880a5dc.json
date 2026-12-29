@@ -1,0 +1,64 @@
+{
+  "backend_verified": false,
+  "caller": "cargo test --test compiler_contract -- --ignored --test-threads=2",
+  "compiler_commit": "5880a5dcf984157b1b88039656681b6f39290597",
+  "compiler_tree": "682aa174064994f0102d94d381bde3ca4868d576",
+  "contract_tests": [
+    "cargo_native_array_constants_preserve_ctfe_shape_visibility_and_values",
+    "cargo_native_async_captures_imported_method_receiver_between_polls",
+    "cargo_native_borrowed_inputs_preserve_regions_and_mutability_through_edits",
+    "cargo_native_inherent_methods_keep_owner_and_move_receiver",
+    "cargo_native_borrowing_methods_keep_nominal_adjustments_and_loans",
+    "cargo_native_multiple_inherent_impls_keep_method_identity_after_reordering",
+    "cargo_native_module_methods_retain_their_owner_and_impl_order",
+    "cargo_native_primitive_spelling_in_value_namespace_uses_the_source_name"
+  ],
+  "core_tests_passed": 485,
+  "host": "x86_64-unknown-linux-gnu",
+  "profile": "development",
+  "release_qualified": false,
+  "required_feature": "exclusive-native",
+  "scope": "Compiler regression tests. Independent SDK consumption of native library metadata and archives. No claim of reference safety for arbitrary programs.",
+  "sdk_revision": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+  "sha256": {
+    "bin/lust": "f9630c2729fc782ceb0f10b8612c79270f5c0902c064771812f2347c9d36a84b",
+    "bin/lust-core": "bff6352c8009918bc2dc5ab662dafec74b845675f9c71d581a02a0145138ff07",
+    "bin/lustr": "30d390a3b830de250a70f2ec47a5f6b6f71d957b10f95d4222362f393db35332"
+  },
+  "workspaces": {
+    "array-constants": {
+      "final_client_sha256": "16b5ce77e049caeafa69a6a8f779786d4adde22029ddae64f12ed4ee62cb349f",
+      "final_source_sha256": "966b7661e69323aa68037227ca1ae103d648140f370095dd2aa5f0f771a2034f",
+      "native_and_independent_sdk_stdout": {
+        "elements": "91 72 false -7\n",
+        "initial": "42 23 true -7\n",
+        "repaired": "42 23 true -7\n"
+      }
+    },
+    "borrowed-inputs": {
+      "final_client_sha256": "6a26478f050926ec4f44310e8f5f7e66072527ada7db15363c930d627bf2f2fa",
+      "final_source_sha256": "3bbed862b58992c102891631b83aabe9a57e1738785e9792f0021102a705f7d8",
+      "native_and_independent_sdk_stdout": {
+        "body": "42 59 true\n",
+        "initial": "42 40 true\n",
+        "repaired": "42 40 true\n"
+      }
+    },
+    "borrowed-methods": {
+      "final_client_sha256": "a0347f9b0b1165f96d5c48cf3ee246944c1f11c5dc1e9c8bfe504b3a2a0408b8",
+      "final_source_sha256": "78eef4ec1253bfa4aa627ab0aa59358566af8028f2d42ffb4beebf9a789f279b",
+      "native_and_independent_sdk_stdout": {
+        "edit": "41 3 false 41 42\n",
+        "first": "42 0 true 42 42\n",
+        "repair": "42 0 true 42 42\n"
+      }
+    },
+    "primitive-spelling": {
+      "final_client_sha256": "4d85ee643bb3ce3b9ccef4328790452cf672ab97c8862c2fd18c96253d293a15",
+      "final_source_sha256": "9d98b920fd2f186c156b545178f25866dd2fa3e38babb3f84f5340665ed74cb5",
+      "native_and_independent_sdk_stdout": {
+        "names": "42\n"
+      }
+    }
+  }
+}

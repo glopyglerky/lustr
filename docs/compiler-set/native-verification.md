@@ -1334,3 +1334,30 @@ reported 35 verified checks across the harness and rejected 28 mutations.
 The two move controls exercise the actual `linear_transfer` function.
 The file records source and proof digests. It is a regression result and
 cannot authorize a downstream build.
+
+## Borrowed library inputs
+
+At [`5880a5dc`](evidence/native-verification-20261229/borrows-5880a5dc.json)
+Lustr emits Rust metadata for functions taking shared or mutable borrows
+of supported scalar types. Each elided input has a separate late-bound
+region. The reader checks the function type and signature binders, the
+order of the regions and the mutability of each reference. It installs
+the corresponding region signature in the same borrow checker used by
+local calls.
+
+For a supported single-field receiver, a method taking `&self` or
+`&mut self` keeps the defining record identity. Its receiver follows the
+ordinary method adjustment and two-phase borrow rules. The tests exercise
+`t.combine(t.read())`, capture by a closure, conflicting access and a use
+after a consuming call. Separate checks edit the provider and compile the
+same consumer with an independent SDK against the emitted metadata and
+archive. These cases do not cover arbitrary named lifetimes, returned
+references, generic methods or the ABI of general aggregates.
+
+The same test run exercises fixed-length array constants, including
+empty arrays, repeats and negative integers. Check and build consumers
+reject incompatible element types, lengths and visibility changes.
+The compiler still refuses array constants and reference loads under
+the scalar purity contract. The [Verus run](evidence/native-verification-20261229/publication-5880a5dc.json)
+covers 35 obligations in the existing publication and transfer harness
+and rejects 28 mutations. It does not prove the new reference lowering.
