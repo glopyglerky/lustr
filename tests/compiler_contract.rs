@@ -8424,3 +8424,45 @@ fn main() {
     f.source("src/main.rs", &app.replace("Peer => 41", "Peer => 42, Choice::Remote => 43"));
     f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 0 1\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_module_methods_retain_their_owner_and_impl_order() {
+    let f = Fixture::new("module-methods");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let grant = "pub struct Grant { pub value: u64 }\n";
+    let amount = "impl Grant { pub fn amount(self) -> u64 { self.value ^ 19 } }\n";
+    let low = "impl Grant { pub fn low(self) -> bool { self.value < 10 } }\n";
+    let free = "pub fn amount(x: u64) -> u64 { x ^ 21 }\n";
+    let root = "#![no_std]\npub mod storage;\nmod transfer;\npub use transfer::Grant as Rate;\n";
+    f.source("policy/src/lib.rs", &format!("{root}{grant}{}", amount.replace("19", "17")));
+    let storage = "policy/src/storage.rs";
+    f.source(storage, &format!("{grant}{amount}{low}{free}"));
+    f.source("policy/src/transfer.rs", &format!("{grant}{}", amount.replace("19", "18")));
+    let app = r#"fn main() {
+    let a = model::storage::Grant { value: 57 }.amount();
+    let b = model::Rate { value: 57 }.amount();
+    let c = model::Grant { value: 57 }.amount();
+    let d = model::storage::Grant { value: 4 }.low();
+    let e = model::storage::amount(57);
+    println!("{a} {b} {c} {d} {e}");
+}
+"#;
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 43 40 true 44\n");
+    f.source(storage, &format!("{grant}{low}{}{free}", amount.replace("19", "16")));
+    f.compare_library_readers("reordered", "policy", "model", &main, &exe, b"41 43 40 true 44\n");
+    f.source("src/main.rs", &app.replace("storage::Grant { value: 4 }", "Rate { value: 4 }"));
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("wrong-owner-{op}"), f.native_cargo().args([op, "--offline"]));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{err}");
+        assert!(err.contains("low") && err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+    }
+    f.source("src/main.rs", app);
+    f.source(storage, &format!("{grant}{amount}{low}{free}"));
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 43 40 true 44\n");
+}

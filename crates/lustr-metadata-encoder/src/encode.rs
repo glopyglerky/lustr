@@ -173,6 +173,7 @@ pub(crate) fn encode(
         next_id += record.width() as u32;
     }
     let mut inherent = BTreeMap::new();
+    let mut impl_counts = alloc::vec![0u32; input.modules.len() + 1];
     let mut owner_impls = BTreeMap::<u32, Vec<u32>>::new();
     let mut children = Vec::new();
     let mut members = alloc::vec![Vec::new(); input.modules.len()];
@@ -181,26 +182,24 @@ pub(crate) fn encode(
     for (n, function) in input.functions.iter().enumerate() {
         let index = first_function + n as u32;
         let mut receiver = None;
-        let module = function.module.map(|slot| {
-            members[slot as usize].push(index);
-            input.modules[slot as usize].definition.name.as_str()
-        });
-        let parent = if let Some(name) = module {
-            crate::identity::type_path_hash(stable_id, name)
-        } else if let Some((name, span)) = &function.receiver {
-            let &(owner, record) = owners.get(&(0, name)).ok_or("missing inherent impl record")?;
-            let ordinal = inherent.len() as u32;
-            let implementation = inherent.entry(span.lo).or_insert_with(|| {
-                let id = next_id + ordinal;
+        let module = function.module.map(|slot| input.modules[slot as usize].definition.name.as_str());
+        let scope = module.map_or(stable_id, |name| crate::identity::type_path_hash(stable_id, name));
+        let parent = if let Some((name, span)) = &function.receiver {
+            let &(owner, record) = owners.get(&(span.file, name)).ok_or("missing inherent impl record")?;
+            let id = next_id + inherent.len() as u32;
+            let implementation = inherent.entry((span.file, span.lo)).or_insert_with(|| {
+                let ordinal = impl_counts[span.file as usize];
+                impl_counts[span.file as usize] += 1;
                 owner_impls.entry(owner).or_default().push(id);
-                projection::Inherent { id, owner, ordinal, record, span: *span, methods: Vec::new() }
+                projection::Inherent { id, owner, ordinal, scope, record, span: *span, methods: Vec::new() }
             });
             implementation.methods.push(index);
             receiver = Some((name.as_str(), implementation.ordinal));
-            impl_path_hash(stable_id, implementation.ordinal)
+            impl_path_hash(scope, implementation.ordinal)
         } else {
-            children.push(index);
-            stable_id
+            if let Some(slot) = function.module { members[slot as usize].push(index); }
+            else { children.push(index); }
+            scope
         };
         let hash = function_path_hash(parent, &function.name);
         if path_map.insert(&hash, &index).is_some() {
@@ -255,7 +254,7 @@ pub(crate) fn encode(
         cx.fact("def_keys", index, |cx| {
             cx.opaque.emit_u8(1);
             cx.local_def(function.receiver.as_ref().map_or_else(
-                || function.module.map_or(0, |slot| first_module + slot), |(_, span)| inherent[&span.lo].id));
+                || function.module.map_or(0, |slot| first_module + slot), |(_, span)| inherent[&(span.file, span.lo)].id));
             cx.opaque.emit_u8(6); // Original DefPathData::ValueNs
             cx.symbol(&function.name);
             cx.opaque.emit_u32(0);
@@ -265,7 +264,7 @@ pub(crate) fn encode(
         cx.array_fact("inherent_impls", owner as usize, &ids, |cx, id| cx.local_def(*id));
     }
     for implementation in inherent.values() {
-        implementation.write(&mut cx, stable_id, &mut path_map)?;
+        implementation.write(&mut cx, stable_id, first_module, &mut path_map)?;
     }
     let (traits, impls) = if let Some(family) = family {
         projection::encode_family(&mut cx, sdk, stable_id, &mut path_map, &mut children, family)?
@@ -413,7 +412,7 @@ pub(crate) fn encode(
 
     for (function, &(def_index, _)) in input.functions.iter().zip(&definitions) {
         let index = def_index as usize;
-        let implementation = function.receiver.as_ref().map(|(_, span)| &inherent[&span.lo]);
+        let implementation = function.receiver.as_ref().map(|(_, span)| &inherent[&(span.file, span.lo)]);
         if implementation.is_some() {
             cx.fact("assoc_container", index, |cx| cx.opaque.emit_u8(1)); // InherentImpl
             cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
@@ -434,7 +433,7 @@ pub(crate) fn encode(
             cx.opaque.emit_usize(0); // Binder bound vars, original order.
             cx.opaque.emit_usize(function.parameters.len() + 1);
             if let Some(implementation) = implementation {
-                implementation.self_type(cx, stable_id);
+                implementation.self_type(cx, stable_id, first_module);
             }
             for ty in function.parameters.iter().skip(usize::from(implementation.is_some())).map(|param| param.ty).chain([function.result]) {
                 cx.opaque.emit_raw_bytes(ty.metadata_tags());

@@ -308,7 +308,8 @@ pub struct ScalarDependency<'a> {
 
 impl ScalarCrate<'_> {
     pub fn method_symbol(&self, owner: &str, method: &ScalarFunction<'_>) -> String {
-        crate::identity::value_symbol(method.name, self.name, self.stable_id, Some((owner, method.impl_ordinal)))
+        crate::identity::nested_value_symbol(method.name, self.name, self.stable_id,
+            Some((owner, method.impl_ordinal)), method.module.map(|m| m.0))
     }
 
     pub fn function_symbol(&self, function: &ScalarFunction<'_>) -> String {
@@ -798,7 +799,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     let mut functions = Vec::new();
     let mut records = Vec::new();
     let mut type_names = BTreeSet::new();
-    let mut ordinals = BTreeSet::new();
+    let mut ordinals = BTreeMap::new();
     // Gather the original owner of every record before interpreting fields.
     // The target may follow its use, including in a sibling module.
     let mut declarations = Vec::new();
@@ -946,7 +947,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     krate.identity.public_items = public_targets;
     krate.identity.constants = constants;
     (data_items == 0 || !functions.is_empty() || data_items == leaf_count).then_some(())?;
-    if ordinals.iter().copied().ne(0..ordinals.len() as u32) { return None; }
+    if ordinals.values().any(|set| set.iter().copied().ne(0..set.len() as u32)) { return None; }
     crate::valid_fields(&records.iter().map(|record| (
         record.parameters.len(), record.fields.iter().map(|(_, ty, _)| ty).collect(),
     )).collect::<Vec<_>>()).then_some(())?;
@@ -1139,7 +1140,7 @@ fn enum_members<'a>(
 /// same safe, public, default-repr record. A different Rust type with a
 /// similar size or a different owner must never satisfy a field lookup.
 fn read_record<'a>(
-    krate: &IndexedCrate<'a>, index: usize, indices: &mut BTreeSet<usize>, ordinals: &mut BTreeSet<u32>, sdk: &Sdk,
+    krate: &IndexedCrate<'a>, index: usize, indices: &mut BTreeSet<usize>, ordinals: &mut BTreeMap<usize, BTreeSet<u32>>, sdk: &Sdk,
     reader: &mut FieldReader<'_, 'a>, module: Option<(usize, &'a str, u64, bool)>,
 ) -> Option<RecordDefinition<'a>> {
     let root = krate.identity.stable_id;
@@ -1210,7 +1211,7 @@ fn read_record<'a>(
     };
     let (at, impl_count) = krate.array("inherent_impls", index)?;
     if impl_count != 0 {
-        (module.is_none() && count == 1 && record.parameters.is_empty() && indices.len().checked_add(impl_count)? <= 65_535).then_some(())?;
+        (count == 1 && record.parameters.is_empty() && indices.len().checked_add(impl_count)? <= 65_535).then_some(())?;
         let crate::FieldType::Scalar(scalar) = record.fields[0].1 else { return None; };
         let field = Read::new(krate.data, position).leb()?;
         // The original type record is repeated or abbreviated in both the
@@ -1229,10 +1230,10 @@ fn read_record<'a>(
         for _ in 0..impl_count {
             let implementation = implementations.leb()?;
             let mut key = krate.record("def_keys", implementation)?;
-            (key.take(3)? == [1, 0, 1]).then_some(())?;
+            (key.byte()? == 1 && key.leb()? == parent && key.byte()? == 1).then_some(())?;
             let ordinal = u32::try_from(key.leb()?).ok()?;
-            ordinals.insert(ordinal).then_some(())?;
-            let impl_hash = crate::identity::impl_path_hash(root, ordinal);
+            ordinals.entry(parent).or_default().insert(ordinal).then_some(())?;
+            let impl_hash = crate::identity::impl_path_hash(owner, ordinal);
             (implementation != 0 && indices.insert(implementation)
                 && krate.value::<1>("def_kind", implementation)? == [25]
                 && krate.value::<1>("constness", implementation)? == [1]
@@ -1249,7 +1250,7 @@ fn read_record<'a>(
                 let method = ids.leb()?;
                 (method != 0 && indices.insert(method) && krate.value::<1>("def_kind", method)? == [15]
                     && krate.record("assoc_container", method)?.byte()? == 1).then_some(())?;
-                let function = read_callable(krate, method, Some((implementation, ordinal, scalar, &receiver)), None)??;
+                let function = read_callable(krate, method, Some((implementation, ordinal, scalar, &receiver)), module)??;
                 method_names.insert(function.name).then_some(())?;
                 record.methods.push(function);
             }
@@ -1282,7 +1283,7 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Re
     let parent_hash = if receiver.is_some() {
         (generics.byte()? == 1 && generics.local_def()? == parent
             && clauses.byte()? == 1 && clauses.local_def()? == parent).then_some(())?;
-        crate::identity::impl_path_hash(krate.identity.stable_id, impl_ordinal)
+        crate::identity::impl_path_hash(module.map_or(krate.identity.stable_id, |m| m.2), impl_ordinal)
     } else {
         (generics.byte()? == 0 && clauses.byte()? == 0).then_some(())?;
         module.map_or(krate.identity.stable_id, |m| m.2)

@@ -190,23 +190,28 @@ pub(super) struct Inherent<'a> {
     pub id: u32,
     pub owner: u32,
     pub ordinal: u32,
+    pub scope: u64,
     pub record: &'a Record,
     pub span: Span,
     pub methods: Vec<u32>,
 }
 
 impl Inherent<'_> {
-    pub fn self_type(&self, cx: &mut Context, root: u64) {
-        let hash = type_path_hash(root, &self.record.definition.name);
-        record_type(cx, self.owner, self.record, root.wrapping_mul(3).wrapping_add(hash), 0);
+    fn parent(&self, first_module: u32) -> u32 {
+        self.span.file.checked_sub(1).map_or(0, |slot| first_module + slot)
     }
 
-    pub fn write(&self, cx: &mut Context, root: u64, paths: &mut HashTableOwned) -> Result<(), String> {
-        let hash = crate::identity::impl_path_hash(root, self.ordinal);
+    pub fn self_type(&self, cx: &mut Context, root: u64, first_module: u32) {
+        let hash = type_path_hash(self.scope, &self.record.definition.name);
+        record_type(cx, self.owner, self.record, root.wrapping_mul(3).wrapping_add(hash), self.parent(first_module));
+    }
+
+    pub fn write(&self, cx: &mut Context, root: u64, first_module: u32, paths: &mut HashTableOwned) -> Result<(), String> {
+        let hash = crate::identity::impl_path_hash(self.scope, self.ordinal);
         if paths.insert(&hash, &self.id).is_some() {
             return Err("metadata impl definition path hash collision".into());
         }
-        Definition { index: self.id, parent: 0, key: 1, kind: 25, hash,
+        Definition { index: self.id, parent: self.parent(first_module), key: 1, kind: 25, hash,
             name: None, span: self.span, ident_span: None }.write_key(cx, self.ordinal, &[]);
         let index = self.id as usize;
         cx.table("constness").set(index, &[1]); // NotConst
@@ -214,7 +219,7 @@ impl Inherent<'_> {
         cx.array_fact("associated_item_or_field_def_ids", index, &self.methods, |cx, id| cx.local_def(*id));
         cx.fact("generics_of", index, empty_generics);
         cx.fact("explicit_clauses_of", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
-        cx.fact("type_of", index, |cx| self.self_type(cx, root));
+        cx.fact("type_of", index, |cx| self.self_type(cx, root, first_module));
         Ok(())
     }
 }

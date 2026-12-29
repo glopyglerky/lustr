@@ -239,13 +239,13 @@ pub(crate) enum ExportTarget {
     ImportedItem(def::DiskDefId),
 }
 
-/// A declaration slot is shared by records, enums and all fields naming
-/// them. For an enum the variants are stored in discriminant order.
 pub(crate) struct UnitVariant {
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
 }
 
+/// A declaration slot is shared by records, enums and all fields naming
+/// them. For an enum the variants are stored in discriminant order.
 pub(crate) struct Record {
     pub variants: Option<Vec<UnitVariant>>,
     pub id: def::DefId,
@@ -1041,7 +1041,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
             let unsupported = Error::Unintegrated("inherent method requires a public single-field scalar record and by-value self");
             let (Some(owner), Some(this), Some(Types::Items { records, .. })) =
                 (info.owner, &function.self_param, types) else { return Err(unsupported); };
-            let record = records.iter().find(|r| r.id == p.def_of_adt(owner) && r.definition.span.file.0 == 0).ok_or(Error::Unintegrated("method receiver was not completed"))?;
+            let record = records.iter().find(|r| r.id == p.def_of_adt(owner) && r.definition.span.file == item.span.file).ok_or(Error::Unintegrated("method receiver was not completed"))?;
             let [RecordField { ty: FieldType::Scalar(scalar), .. }] = record.fields.as_slice() else { return Err(unsupported); };
             if !item.attrs.is_empty() || !imp.inner_attrs.is_empty() || imp.is_unsafe || imp.is_negative
                 || imp.in_body || imp.trait_ref.is_some() || !imp.generics.params.is_empty()
@@ -1102,7 +1102,10 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         }
         let result = scalar_type(p.tys.kind(info.ret))?;
         let member = modules.and_then(|m| m.members.get(&p.def_id(id)));
-        let module = member.map(|m| m.0);
+        // Methods live under the checked receiver's impl, never in
+        // the free-function scope. The receiver and impl were joined
+        // above by DefId and file, including through root reexports.
+        let module = if receiver.is_some() { span.file.0.checked_sub(1) } else { member.map(|m| m.0) };
         if module.is_some() != (span.file != diag::FileId(0)) || span.file != function.name_span.file {
             return Err(Error::Failed("native function has no matching source module"));
         }
@@ -1210,7 +1213,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
             ExportTarget::Function(id) => Some(id), _ => None,
         }).collect();
         for f in &functions {
-            if f.module.is_some_and(|slot| !modules.declarations[slot as usize].2)
+            if f.receiver.is_none() && f.module.is_some_and(|slot| !modules.declarations[slot as usize].2)
                 && f.visibility == Visibility::Public && !exports.contains(&f.definition) {
                 return Err(Error::Unintegrated("unexported module function requires reachability and lint metadata"));
             }

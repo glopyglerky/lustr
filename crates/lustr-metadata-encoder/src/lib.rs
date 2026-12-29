@@ -89,8 +89,6 @@ pub struct Constant {
     pub value_span: Span,
 }
 
-/// A public nominal definition. Some(variants) is a fieldless enum,
-/// including an empty enum. None denotes a named struct.
 #[derive(Clone, Debug)]
 pub struct UnitVariant {
     pub definition: NamedDefinition,
@@ -103,6 +101,8 @@ impl Record {
     }
 }
 
+/// A public nominal definition. Some(variants) is a fieldless enum,
+/// including an empty enum. None denotes a named struct.
 #[derive(Clone, Debug)]
 pub struct Record {
     pub variants: Option<Vec<UnitVariant>>,
@@ -730,7 +730,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         let item = &c.definition;
         let file = item.span.file;
         let end = previous.entry(file).or_insert(0);
-        let fresh = if file == 0 { names.insert((None, &item.name)) } else { module_names.insert((file, &item.name)) };
+        let fresh = if file == 0 { names.insert((None, &item.name)) } else { module_names.insert((file, None, &item.name)) };
         if projection.is_some() || !named_in(item, file) || c.value_span.file != file || c.type_span.file != file || !fresh
             || item.span.lo < *end || !c.ty.valid_bits(c.bits)
             || c.type_span.lo <= item.name_span.hi || c.type_span.lo >= c.type_span.hi
@@ -745,11 +745,10 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     let mut last_file = 0;
     for function in input.functions {
         let file = function.span.file;
-        if file < last_file || file.checked_sub(1) != function.module
-            || file != 0 && function.receiver.is_some() {
+        if file < last_file || file.checked_sub(1) != function.module {
             return Err(failure("wrong function module or source order"));
         }
-        if file != last_file { last_span_end = 0; last_file = file; }
+        if file != last_file { last_span_end = 0; last_file = file; implementation = None; }
         let text = |span: Span| {
             (span.file == file).then_some(())?;
             source(file)?.get(span.lo as usize..span.hi as usize)
@@ -767,7 +766,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             }
         }
         if let Some((owner, span)) = &function.receiver {
-            let Some(record) = input.records.iter().find(|r| r.definition.span.file == 0 && r.definition.name == *owner) else {
+            let Some(record) = input.records.iter().find(|r| r.definition.span.file == file && r.definition.name == *owner) else {
                 return Err(failure("inherent method has no nominal owner"));
             };
             if !function.public || record.fields.len() != 1
@@ -784,7 +783,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         if !identifier(&function.name)
             || !(if file == 0 { names.insert((function.receiver.as_ref().map(|r| &r.0), &function.name)) }
-                else { module_names.insert((file, &function.name)) })
+                else { module_names.insert((file, function.receiver.as_ref().map(|r| &r.0), &function.name)) })
             || definitions.insert(function.definition, function).is_some()
             || function.span.lo < last_span_end
             || function.span.lo >= function.span.hi

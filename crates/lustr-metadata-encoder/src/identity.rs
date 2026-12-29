@@ -100,7 +100,6 @@ pub(crate) fn value_symbol(name: &str, crate_name: &str, stable_id: u64, owner: 
 
 pub(crate) fn nested_value_symbol(name: &str, crate_name: &str, stable_id: u64, owner: Option<(&str, u32)>, module: Option<&str>) -> String {
     let mut out = String::from("_RNv");
-    if module.is_some() { out.push_str("Nt"); }
     if let Some((_, ordinal)) = owner {
         out.push('M');
         if ordinal > 0 {
@@ -108,7 +107,10 @@ pub(crate) fn nested_value_symbol(name: &str, crate_name: &str, stable_id: u64, 
             push_integer_62(ordinal as u64 - 1, &mut out);
         }
     }
-    let crate_start = out.len() - 2;
+    // The receiver's back-reference names the parent module when
+    // present, including its Nt tag, or the crate for a root impl.
+    let owner_start = out.len() - 2;
+    if module.is_some() { out.push_str("Nt"); }
     out.push('C');
     // v0::push_disambiguator_fixed_len. Its fixed width is part of this pin.
     if let Some(x) = stable_id.checked_sub(1) {
@@ -120,7 +122,7 @@ pub(crate) fn nested_value_symbol(name: &str, crate_name: &str, stable_id: u64, 
     if let Some(module) = module { push_ident(module, &mut out); }
     if let Some((owner, _)) = owner {
         out.push_str("NtB");
-        push_integer_62(crate_start as u64, &mut out);
+        push_integer_62(owner_start as u64, &mut out);
         push_ident(owner, &mut out);
     }
     // ValueNs disambiguator zero emits no bytes.
