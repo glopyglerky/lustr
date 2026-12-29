@@ -564,7 +564,17 @@ fn print_compiler_cfg(mut args: impl Iterator<Item = std::ffi::OsString>) -> Res
 
     // Cargo discovery uses the same target/profile facts and validates the
     // same user cfg values as the native compiler request.
-    let mut cfg = resolve::cfg::CfgEnv::new(protocol::host_triple(), &[], false, protocol::ProfileFlags::DEV_UNWIND);
+    let mut args = args.by_ref().peekable();
+    let (triple, profile) = if args.peek().is_some_and(|flag| flag == "--target") {
+        args.next();
+        match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+            Some("wasm32-unknown-unknown") => ("wasm32-unknown-unknown", protocol::ProfileFlags::DEV),
+            _ => return Err("target has no complete native discovery row".into()),
+        }
+    } else {
+        (protocol::host_triple(), protocol::ProfileFlags::DEV_UNWIND)
+    };
+    let mut cfg = resolve::cfg::CfgEnv::new(triple, &[], false, profile);
     while let Some(flag) = args.next() {
         let value = args.next().and_then(|value| value.into_string().ok())
             .ok_or("missing or non-Unicode native cfg argument")?;

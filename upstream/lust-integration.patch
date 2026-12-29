@@ -3134,10 +3134,10 @@ index b7f91805ee8699d8291e653034e2a0993274eb31..ad0fb6f7f6d53a0958d5f4baef87ef29
  def sock_path(work):
 diff --git a/src/async_method_tests.rs b/src/async_method_tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..eb48654fc1a9f174be61fb0130bd6ce0b8fa2eb2
+index 0000000000000000000000000000000000000000..13e389154f4641732f8c68e5de6f181e5fbb61f4
 --- /dev/null
 +++ b/src/async_method_tests.rs
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,146 @@
 +use crate::driver::{self, Cmd, Request, Session, SessionKey};
 +use std::{fs, path::PathBuf, process::Command};
 +
@@ -3214,6 +3214,16 @@ index 0000000000000000000000000000000000000000..eb48654fc1a9f174be61fb0130bd6ce0
 +    println!("{n}");
 +}
 +"#;
++            // The second await resolves to u64 before the first one's
++            // type is known. Each opaque Future carries its own Output.
++            let independent = source.replace(
++                "apply(Mail::deliver(40).await)",
++                r#"let small = Mail::deliver(-2).await;
++    let large = Mail::deliver(42).await;
++    let word: Word = large;
++    let adjustment: i16 = small;
++    apply(word - (-adjustment) as Word)"#,
++            );
 +            let reassigned = source
 +                .replace("let apply", "let mut apply")
 +                .replace("deliver(40)", "deliver({ apply = other; 40 })")
@@ -3225,6 +3235,7 @@ index 0000000000000000000000000000000000000000..eb48654fc1a9f174be61fb0130bd6ce0
 +                (&source.replace("deliver(40)", "deliver(false)"), Err("L0110")),
 +                (&source.replace("n + 2", "n + 3"), Ok("43\n")),
 +                (&reassigned, Ok("42\n")),
++                (&independent, Ok("42\n")),
 +            ]);
 +        })
 +        .unwrap()
@@ -17179,10 +17190,10 @@ index a42971cf10bbbdd13511f51c07aef68556044221..4f5308ee14c52e257ad258d3850b0d4d
      /// type; another hidden type (a caller loses `Send`, a closure captures
 diff --git a/src/driver/purity.rs b/src/driver/purity.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7addafad7eeb80f802beef09111476f49e600db3
+index 0000000000000000000000000000000000000000..9ce30213dd128707408d1709f2a5484c16e83dd9
 --- /dev/null
 +++ b/src/driver/purity.rs
-@@ -0,0 +1,808 @@
+@@ -0,0 +1,811 @@
 +//! An opt-in proof over the checked, borrow-checked IR. The only effects
 +//! admitted by this contract are local scalar operations and calls whose
 +//! callees have the same contract. Every normal path must terminate.
@@ -17222,6 +17233,7 @@ index 0000000000000000000000000000000000000000..7addafad7eeb80f802beef09111476f4
 +// before it may certify this generation's exact output bytes.
 +pub(crate) struct Certificate {
 +    pub(crate) functions: usize,
++    pub(crate) scalar_inputs: (usize, usize),
 +    pub(crate) blocks: usize,
 +    pub(crate) checked: usize,
 +}
@@ -17881,9 +17893,11 @@ index 0000000000000000000000000000000000000000..7addafad7eeb80f802beef09111476f4
 +            return Err(format!("unproved declaration inventory: {reason}"));
 +        }
 +        let count = declarations.providers.len();
-+        if count == 0 || !p.consts.is_empty() || !p.statics.is_empty() || !p.body_consts.is_empty() {
-+            return Err("global items or missing function bodies".into());
++        if count == 0 || !p.statics.is_empty() || !p.body_consts.is_empty() {
++            return Err("storage, body constants or missing function bodies".into());
 +        }
++        let scalar_inputs = super::library::completion::constant_inputs(p)
++            .ok_or("unrepresented constant value or origin")?;
 +        let mut ids = BTreeMap::new();
 +        for (i, f) in declarations.providers.iter().enumerate() {
 +            if ids.insert(f.definition, i).is_some() {
@@ -17904,7 +17918,7 @@ index 0000000000000000000000000000000000000000..7addafad7eeb80f802beef09111476f4
 +        }
 +        if !ranked(&graph) { return Err("recursive call graph requires a termination proof".into()); }
 +        p.totality.set(Totality(())).map_err(|_| "stale totality proof in retained program")?;
-+        self.certificate = Some(Certificate { functions: count, blocks, checked });
++        self.certificate = Some(Certificate { functions: count, scalar_inputs, blocks, checked });
 +        Ok(())
 +    }
 +}
@@ -21528,7 +21542,7 @@ index 5a8d06b853ee2f1f83e6f8e37f315b032a4eaa78..0602ea58e0aaf79551162b5088ceb69a
              self.drop_local(g);
          } else {
 diff --git a/src/main.rs b/src/main.rs
-index 20f43a0f0b85fac8b27e4569d433f3cf101f05eb..8ddcb8d417d43921a731c2fe3a7ba34612ee5b7f 100644
+index 20f43a0f0b85fac8b27e4569d433f3cf101f05eb..a90da0ec50b3f2c573552888eef8196c4179dd3d 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -17,6 +17,12 @@ mod cgen;
@@ -21594,7 +21608,7 @@ index 20f43a0f0b85fac8b27e4569d433f3cf101f05eb..8ddcb8d417d43921a731c2fe3a7ba346
          _ => {}
      }
      // A CI job may check its sources out while lust restores its front image
-@@ -526,3 +557,99 @@ fn main() {
+@@ -526,3 +557,109 @@ fn main() {
          }
      }
  }
@@ -21605,7 +21619,17 @@ index 20f43a0f0b85fac8b27e4569d433f3cf101f05eb..8ddcb8d417d43921a731c2fe3a7ba346
 +
 +    // Cargo discovery uses the same target/profile facts and validates the
 +    // same user cfg values as the native compiler request.
-+    let mut cfg = resolve::cfg::CfgEnv::new(protocol::host_triple(), &[], false, protocol::ProfileFlags::DEV_UNWIND);
++    let mut args = args.by_ref().peekable();
++    let (triple, profile) = if args.peek().is_some_and(|flag| flag == "--target") {
++        args.next();
++        match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
++            Some("wasm32-unknown-unknown") => ("wasm32-unknown-unknown", protocol::ProfileFlags::DEV),
++            _ => return Err("target has no complete native discovery row".into()),
++        }
++    } else {
++        (protocol::host_triple(), protocol::ProfileFlags::DEV_UNWIND)
++    };
++    let mut cfg = resolve::cfg::CfgEnv::new(triple, &[], false, profile);
 +    while let Some(flag) = args.next() {
 +        let value = args.next().and_then(|value| value.into_string().ok())
 +            .ok_or("missing or non-Unicode native cfg argument")?;
@@ -25023,7 +25047,7 @@ index 0000000000000000000000000000000000000000..5d82db493cae392a5c7332be95e0153c
 +    }
 +}
 diff --git a/src/resolve/cfg.rs b/src/resolve/cfg.rs
-index 55a9c568452cde1f283fc02894b4d304b14891cb..93c4de7c8f979e11b76bf9737f8b3fdb9ab95e51 100644
+index 55a9c568452cde1f283fc02894b4d304b14891cb..39a4d7181544df715c298b703868ec1d686be5b7 100644
 --- a/src/resolve/cfg.rs
 +++ b/src/resolve/cfg.rs
 @@ -31,6 +31,9 @@ pub const KNOWN_CFG_NAMES: &[&str] = &[
@@ -25062,7 +25086,31 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..93c4de7c8f979e11b76bf9737f8b3fdb
      "target_thread_local",
      "ub_checks",
      "contract_checks",
-@@ -179,9 +187,8 @@ impl CfgEnv {
+@@ -135,6 +143,7 @@ impl CfgEnv {
+         if let Some((vendor, os)) = vendor_os {
+             env.pair("target_vendor", vendor);
+             let (name, family) = match os {
++                "unknown" if arch == "wasm32" => ("unknown", "wasm"),
+                 "darwin" => ("macos", "unix"),
+                 "windows" => ("windows", "windows"),
+                 "wasip1" | "wasip2" | "wasi" => ("wasi", "wasm"),
+@@ -163,7 +172,7 @@ impl CfgEnv {
+         // Windows, not on Linux). Another triple keeps the old base row:
+         // widths to 64 and the x86_64 baseline features, classification
+         // only, as the doc comment above says.
+-        if arch != "wasm32" {
++        if arch != "wasm32" || triple == "wasm32-unknown-unknown" {
+             for w in ["8", "16", "32", "64", "ptr"] {
+                 env.pair("target_has_atomic", w);
+                 env.pair("target_has_atomic_primitive_alignment", w);
+@@ -174,14 +183,15 @@ impl CfgEnv {
+             }
+         }
+         let features: &[&str] = match (arch, os_name, env_part) {
++            ("wasm32", "unknown", "") if triple == "wasm32-unknown-unknown" =>
++                &["bulk-memory", "multivalue", "mutable-globals", "nontrapping-fptoint", "reference-types", "sign-ext"],
+             ("x86_64", "linux", "musl") => &["crt-static", "fxsr", "sse", "sse2"],
+             ("aarch64", "linux", "musl") => &["crt-static", "neon"],
              ("aarch64", "linux", _) => &["neon"],
              ("x86_64", "macos", _) => &["cmpxchg16b", "fxsr", "sse", "sse2", "sse3", "sse4.1", "ssse3"],
              ("aarch64", "macos", _) => &[
@@ -25074,7 +25122,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..93c4de7c8f979e11b76bf9737f8b3fdb
              ],
              ("x86_64", "windows", _) => &["cmpxchg16b", "fxsr", "sse", "sse2", "sse3"],
              ("aarch64", "windows", _) => &["neon"],
-@@ -191,6 +198,30 @@ impl CfgEnv {
+@@ -191,6 +201,46 @@ impl CfgEnv {
          for f in features {
              env.pair("target_feature", f);
          }
@@ -25102,10 +25150,26 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..93c4de7c8f979e11b76bf9737f8b3fdb
 +                env.flags.insert("ub_checks".into());
 +            }
 +        }
++        // Discovery only. The pinned wasm base allows atomic operations in
++        // the single-threaded model and uses the static relocation model.
++        // Neither this row nor the target registry admits a code generator.
++        if triple == "wasm32-unknown-unknown" {
++            env.pair("target_object_format", "wasm");
++            env.pair("relocation_model", "static");
++            env.pair("fmt_debug", "full");
++            for width in ["8", "16", "32", "64", "ptr"] {
++                env.pair("target_has_atomic_load_store", width);
++            }
++            for flag in ["target_has_atomic", "target_has_atomic_load_store", "target_thread_local",
++                         "target_has_reliable_f16", "target_has_reliable_f16_math", "target_has_reliable_f128"] {
++                env.flags.insert(flag.into());
++            }
++            if profile.debug_assertions { env.flags.insert("ub_checks".into()); }
++        }
          if !arch.starts_with("wasm") {
              env.flags.insert("target_thread_local".into());
          }
-@@ -207,12 +238,12 @@ impl CfgEnv {
+@@ -207,12 +257,12 @@ impl CfgEnv {
          env
      }
  
@@ -25124,7 +25188,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..93c4de7c8f979e11b76bf9737f8b3fdb
      pub fn is_release_target(triple: &str) -> bool {
          matches!(
              triple,
-@@ -304,7 +335,7 @@ impl CfgEnv {
+@@ -304,7 +354,7 @@ impl CfgEnv {
          let name_of = |trees: &[TokenTree], at: usize| -> Option<(String, Span)> {
              match trees.get(at) {
                  Some(TokenTree::Token(t)) => match t.tok {
@@ -25133,7 +25197,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..93c4de7c8f979e11b76bf9737f8b3fdb
                      Tok::True => Some(("true".into(), t.span)),
                      Tok::False => Some(("false".into(), t.span)),
                      _ => None,
-@@ -355,7 +386,7 @@ impl CfgEnv {
+@@ -355,7 +405,7 @@ impl CfgEnv {
              let value = match trees.get(*pos + 1) {
                  Some(TokenTree::Token(t)) => match t.tok {
                      Tok::Str(i, _) => strings.get(i as usize).cloned().unwrap_or_default(),
@@ -25142,7 +25206,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..93c4de7c8f979e11b76bf9737f8b3fdb
                      _ => String::new(),
                  },
                  _ => String::new(),
-@@ -458,7 +489,7 @@ fn attr_from_trees(trees: &[TokenTree], span: Span, style: crate::ast::AttrStyle
+@@ -458,7 +508,7 @@ fn attr_from_trees(trees: &[TokenTree], span: Span, style: crate::ast::AttrStyle
      let mut i = 0;
      while let Some(TokenTree::Token(t)) = trees.get(i) {
          match t.tok {
@@ -25151,7 +25215,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..93c4de7c8f979e11b76bf9737f8b3fdb
                  path.push(crate::ast::PathSeg::plain(s));
                  i += 1;
                  if matches!(trees.get(i), Some(TokenTree::Token(t2)) if t2.tok == Tok::PathSep) {
-@@ -517,7 +548,8 @@ pub fn outline_cfg_attr_enabled(
+@@ -517,7 +567,8 @@ pub fn outline_cfg_attr_enabled(
                  end += 1;
              }
              let piece = &trees[start..end];
@@ -25161,7 +25225,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..93c4de7c8f979e11b76bf9737f8b3fdb
              if is_cfg
                  && let Some(TokenTree::Delim(_, inner, _)) = piece.get(1)
                  && !env.eval(inner, strings, interner, span)?
-@@ -607,6 +639,26 @@ mod tests {
+@@ -607,6 +658,26 @@ mod tests {
          // Gated even where `any` would not need its value.
          assert_eq!(eval_pred(&env, "any(unix, target_thread_local)").unwrap_err().code, "L0523");
          assert!(eval_pred(&env, "target_has_atomic_primitive_alignment = \"8\"").unwrap());
@@ -28882,10 +28946,40 @@ index 3395a8b4b850e5fc7e80ddb3e36cce0fa641671d..5edce806b12a6bfd26ff0674b38a3aa2
      };
      let check = driver::compile(&req(Cmd::Check, file.clone(), dir.join("testbin")), &mut session);
 diff --git a/src/traits/solve.rs b/src/traits/solve.rs
-index 0f5b33cc2d0436bc9f355704d81d28bdd4eb8eca..3804d78efa63b8919fdcb3c70136df9563213a11 100644
+index 0f5b33cc2d0436bc9f355704d81d28bdd4eb8eca..4ae4f52a78523248ebebd0460c2f6697d291c1f1 100644
 --- a/src/traits/solve.rs
 +++ b/src/traits/solve.rs
-@@ -959,6 +959,22 @@ impl Solver {
+@@ -193,6 +193,20 @@ fn is_global_bound(tys: &impl TyIntern, tr: TraitRef) -> bool {
+     })
+ }
+ 
++/// An opaque bound is a fact about one instantiated return type. Probing
++/// another call's fact by unification could bind its still-free argument
++/// to this call's concrete type. Match Self after inference so repeated
++/// observations of the same call still agree.
++fn other_opaque_instance<C: SolveCx>(cx: &mut C, fact: ArgsId, goal: ArgsId) -> bool {
++    if fact == goal { return false; }
++    let Some(want) = cx.tys().args(goal).first().and_then(|g| g.as_ty()) else { return false };
++    if !matches!(cx.tys().kind(want), TyKind::Opaque(..)) { return false; }
++    let Some(have) = cx.tys().args(fact).first().and_then(|g| g.as_ty()) else { return false };
++    matches!(cx.tys().kind(have), TyKind::Opaque(..))
++        && (cx.tys().flags(have).contains_infer() || cx.tys().flags(want).contains_infer())
++        && cx.deep_resolve(have) != want
++}
++
+ /// The Self type of a trait ref (`args[0]`).
+ fn self_ty_of(cx: &impl TyIntern, tr: &TraitRef) -> Ty {
+     cx.args(tr.args)[0].as_ty().expect("trait ref args start with the Self type")
+@@ -608,7 +622,7 @@ impl Solver {
+         let mut global_hit: Option<usize> = None;
+         for (i, pred) in env.iter().enumerate() {
+             let Predicate::Trait(b) = pred else { continue };
+-            if b.count != 0 || b.value.def != obl.def {
++            if b.count != 0 || b.value.def != obl.def || other_opaque_instance(cx, b.value.args, obl.args) {
+                 continue;
+             }
+             let snap = cx.snapshot();
+@@ -959,6 +973,22 @@ impl Solver {
                  // Normalize inside the trait args first, so nested
                  // projections reach selection in their simplest form.
                  let normed_args = self.normalize_args(cx, index, env, args, depth + 1);
@@ -28908,6 +29002,15 @@ index 0f5b33cc2d0436bc9f355704d81d28bdd4eb8eca..3804d78efa63b8919fdcb3c70136df95
                  // A builtin assoc with no impl record (a scalar
                  // `TryFrom` pair's `Error`, fx-tryfrom).
                  if let Some(out) = cx.builtin_assoc(assoc.0, normed_args) {
+@@ -1055,7 +1085,7 @@ impl Solver {
+     fn env_assoc_eq<C: SolveCx>(&self, cx: &mut C, env: &[Predicate], assoc: DefId, trait_args: ArgsId) -> Option<Ty> {
+         for pred in env {
+             let Predicate::AssocEq(b) = pred else { continue };
+-            if b.count != 0 || b.value.assoc != assoc {
++            if b.count != 0 || b.value.assoc != assoc || other_opaque_instance(cx, b.value.trait_args, trait_args) {
+                 continue;
+             }
+             let snap = cx.snapshot();
 diff --git a/src/ty/consteval.rs b/src/ty/consteval.rs
 index 22458d8e8e678b885bef0622eeb976c9e96041fa..b3506616de091a329d8112807ae28387b9a43316 100644
 --- a/src/ty/consteval.rs

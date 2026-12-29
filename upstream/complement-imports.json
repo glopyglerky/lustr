@@ -424,6 +424,45 @@
         "tools/proc-macro-expansion/server/Cargo.toml": "204413094ed7bc3abf672d35902583a948801ead82c323799ce80e92490d2753",
         "tools/proc-macro-expansion/server/Cargo.lock": "d48eddcebfdb746ef0a0e957d6f5cbb7e647798e98c247614b43672ec283ab99"
       }
+    },
+    {
+      "id": "rust-target-discovery",
+      "missing_capability": "The host discovery surface lacked the declared Rust target registry and the wasm32-unknown-unknown configuration.",
+      "status": "implemented-partial",
+      "owner": "Native CfgEnv and src/native_queries.rs",
+      "semantic_boundary": "Name catalogue and read-only target discovery. No target code generation, sysroot, or cross-linking admission.",
+      "upstream_rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+      "upstream_paths": {
+        "compiler/rustc_target/src/spec/mod.rs": "6a606de618b8e30ed9cdb9e449b581cea5c7ba461338e26251aa5dce0131ff99",
+        "compiler/rustc_target/src/spec/base/wasm.rs": "ba2dcd9184d6b03634297c64b345cf919d8aa5069f99397a2073fce883c75ddd",
+        "compiler/rustc_target/src/spec/targets/wasm32_unknown_unknown.rs": "6c11e6c150bd553bf5e1fdc3a8699ee2fb9bf2257d0d0f61321f8654feaa2585",
+        "compiler/rustc_session/src/config/cfg.rs": "fbfd82f7c8c48fd91cb64ecd3c11d959b192806b59716cd16a694f3e6eee5fb8"
+      },
+      "generated_inputs": {
+        "upstream/rust-target-list.txt": "e14323f9f7daf81148ea7a70d169cf5e7a4f2c865642bc9a119bd2c00b4558af"
+      },
+      "dependency_edges": [
+        [
+          "native_queries",
+          "native CfgEnv"
+        ],
+        [
+          "native_queries",
+          "upstream/rust-target-list.txt"
+        ]
+      ],
+      "targets": "Rust built-in names, wasm32-unknown-unknown default discovery",
+      "features": "exclusive-native, no Cargo dependency",
+      "adapter": "src/native_queries.rs",
+      "licenses": [
+        "crates/lustr-metadata-encoder/LICENSE-MIT",
+        "crates/lustr-metadata-encoder/LICENSE-APACHE"
+      ],
+      "excluded_duplicate_phases": [
+        "host cfg remains in native CfgEnv",
+        "no SDK executable, compiler library, source parsing or code generation in the query"
+      ],
+      "qualification": "tests/compiler_contract.rs installed_rust_reports_the_requested_non_host_target compares both target flag forms, file name, cfg, split-debuginfo and the name registry with the declared SDK"
     }
   ],
   "research_components": [

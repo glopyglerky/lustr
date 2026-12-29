@@ -157,6 +157,8 @@ impl ProofRecord {
             "dependencies": inputs.iter().map(|(metadata, archive)|
                 json!({"metadata_input_sha256":metadata, "archive_sha256":archive})).collect::<Vec<_>>(),
             "functions": proof.functions, "blocks": proof.blocks, "checked": proof.checked,
+            "scalar_inputs": { "local": proof.scalar_inputs.0, "imported": proof.scalar_inputs.1,
+                               "evaluator_verified": false },
             "artifact_sha256": digests,
             "scope": "scalar-ir-total-pure", "backend_verified": false,
         })).map_err(|e| format!("encode verification record: {e}"))?;

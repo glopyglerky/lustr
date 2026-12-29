@@ -4,6 +4,7 @@ import hashlib,json
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 FILES=[
+ "compiler/native/src/resolve/cfg.rs","upstream/rust-target-list.txt","tools/check-target-registry.py",
  "compiler/native/src/async_method_tests.rs",
  "compiler/native/src/check/opaque.rs",
  "compiler/native/src/traits/solve.rs",

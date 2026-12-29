@@ -37,6 +37,7 @@ pub(crate) struct Checked {
 // before it may certify this generation's exact output bytes.
 pub(crate) struct Certificate {
     pub(crate) functions: usize,
+    pub(crate) scalar_inputs: (usize, usize),
     pub(crate) blocks: usize,
     pub(crate) checked: usize,
 }
@@ -696,9 +697,11 @@ impl Checked {
             return Err(format!("unproved declaration inventory: {reason}"));
         }
         let count = declarations.providers.len();
-        if count == 0 || !p.consts.is_empty() || !p.statics.is_empty() || !p.body_consts.is_empty() {
-            return Err("global items or missing function bodies".into());
+        if count == 0 || !p.statics.is_empty() || !p.body_consts.is_empty() {
+            return Err("storage, body constants or missing function bodies".into());
         }
+        let scalar_inputs = super::library::completion::constant_inputs(p)
+            .ok_or("unrepresented constant value or origin")?;
         let mut ids = BTreeMap::new();
         for (i, f) in declarations.providers.iter().enumerate() {
             if ids.insert(f.definition, i).is_some() {
@@ -719,7 +722,7 @@ impl Checked {
         }
         if !ranked(&graph) { return Err("recursive call graph requires a termination proof".into()); }
         p.totality.set(Totality(())).map_err(|_| "stale totality proof in retained program")?;
-        self.certificate = Some(Certificate { functions: count, blocks, checked });
+        self.certificate = Some(Certificate { functions: count, scalar_inputs, blocks, checked });
         Ok(())
     }
 }

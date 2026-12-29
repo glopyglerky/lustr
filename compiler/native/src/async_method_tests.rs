@@ -74,6 +74,16 @@ fn main() {
     println!("{n}");
 }
 "#;
+            // The second await resolves to u64 before the first one's
+            // type is known. Each opaque Future carries its own Output.
+            let independent = source.replace(
+                "apply(Mail::deliver(40).await)",
+                r#"let small = Mail::deliver(-2).await;
+    let large = Mail::deliver(42).await;
+    let word: Word = large;
+    let adjustment: i16 = small;
+    apply(word - (-adjustment) as Word)"#,
+            );
             let reassigned = source
                 .replace("let apply", "let mut apply")
                 .replace("deliver(40)", "deliver({ apply = other; 40 })")
@@ -85,6 +95,7 @@ fn main() {
                 (&source.replace("deliver(40)", "deliver(false)"), Err("L0110")),
                 (&source.replace("n + 2", "n + 3"), Ok("43\n")),
                 (&reassigned, Ok("42\n")),
+                (&independent, Ok("42\n")),
             ]);
         })
         .unwrap()

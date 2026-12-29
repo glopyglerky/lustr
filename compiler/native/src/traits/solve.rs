@@ -193,6 +193,20 @@ fn is_global_bound(tys: &impl TyIntern, tr: TraitRef) -> bool {
     })
 }
 
+/// An opaque bound is a fact about one instantiated return type. Probing
+/// another call's fact by unification could bind its still-free argument
+/// to this call's concrete type. Match Self after inference so repeated
+/// observations of the same call still agree.
+fn other_opaque_instance<C: SolveCx>(cx: &mut C, fact: ArgsId, goal: ArgsId) -> bool {
+    if fact == goal { return false; }
+    let Some(want) = cx.tys().args(goal).first().and_then(|g| g.as_ty()) else { return false };
+    if !matches!(cx.tys().kind(want), TyKind::Opaque(..)) { return false; }
+    let Some(have) = cx.tys().args(fact).first().and_then(|g| g.as_ty()) else { return false };
+    matches!(cx.tys().kind(have), TyKind::Opaque(..))
+        && (cx.tys().flags(have).contains_infer() || cx.tys().flags(want).contains_infer())
+        && cx.deep_resolve(have) != want
+}
+
 /// The Self type of a trait ref (`args[0]`).
 fn self_ty_of(cx: &impl TyIntern, tr: &TraitRef) -> Ty {
     cx.args(tr.args)[0].as_ty().expect("trait ref args start with the Self type")
@@ -608,7 +622,7 @@ impl Solver {
         let mut global_hit: Option<usize> = None;
         for (i, pred) in env.iter().enumerate() {
             let Predicate::Trait(b) = pred else { continue };
-            if b.count != 0 || b.value.def != obl.def {
+            if b.count != 0 || b.value.def != obl.def || other_opaque_instance(cx, b.value.args, obl.args) {
                 continue;
             }
             let snap = cx.snapshot();
@@ -1071,7 +1085,7 @@ impl Solver {
     fn env_assoc_eq<C: SolveCx>(&self, cx: &mut C, env: &[Predicate], assoc: DefId, trait_args: ArgsId) -> Option<Ty> {
         for pred in env {
             let Predicate::AssocEq(b) = pred else { continue };
-            if b.count != 0 || b.value.assoc != assoc {
+            if b.count != 0 || b.value.assoc != assoc || other_opaque_instance(cx, b.value.trait_args, trait_args) {
                 continue;
             }
             let snap = cx.snapshot();

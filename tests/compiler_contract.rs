@@ -7266,8 +7266,10 @@ pub fn available(n: u64) -> u64 { capacity(n) }
                 assert_eq!(proof["mode"], op);
             } else {
                 assert_eq!(out.status.code(), Some(101), "{label}: {err}");
-                let reason = if label == "generic" { "generic library metadata is not supported" } else { "verification failed for pure contract" };
-                assert!(err.contains(reason), "{label}: {err}");
+                assert!(err.contains("verification failed for pure contract"), "{label}: {err}");
+                if label == "generic" {
+                    assert!(err.contains("unproved declaration inventory"), "{err}");
+                }
                 assert!(bytes.is_empty());
             }
         }
@@ -7415,5 +7417,79 @@ fn cargo_native_constant_reads_invalidate_unedited_callers() {
         let error = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(101), "{error}");
         assert!(error.contains("limits::KEY") && error.contains("bool"), "{error}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn native_target_discovery_preserves_cfg_and_never_admits_foreign_codegen() {
+    let f = Fixture::new("target-registry");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    let args = ["-", "--target=wasm32-unknown-unknown", "--crate-name", "widget",
+        "--crate-type=bin,rlib,cdylib,staticlib", "--cfg", "feature=\"parallel\"",
+        "--print=file-names", "--print=cfg", "--print=split-debuginfo"];
+    let expected = f.succeeds("oracle", Command::new(oracle).current_dir(&f.root)
+        .env_remove("LD_LIBRARY_PATH").args(args));
+    let actual = f.succeeds("native", f.command("rustc").env("LUSTR_DENY_RUST_DRIVER", "1").args(args));
+    assert_eq!(actual.stdout, expected.stdout);
+    let unknown = f.invoke("absent", f.command("rustc").env("LUSTR_DENY_RUST_DRIVER", "1")
+        .args(["--target=invalid-unknown-unknown", "--print=target-list", "--print=cfg"]));
+    assert!(!unknown.status.success() && unknown.stdout.is_empty());
+    f.source("sample.rs", "fn main() {}\n");
+    let compile = f.invoke("codegen", f.command("rustc").env("LUSTR_DENY_RUST_DRIVER", "1")
+        .args(["--edition=2024", "--target=wasm32-unknown-unknown", "sample.rs", "-o", "sample.wasm"]));
+    assert!(!compile.status.success());
+    assert!(!f.root.join("sample.wasm").exists());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_pure_constants_bind_checked_inputs_without_certifying_ctfe() {
+    let f = Fixture::new("pure-constant");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nlimits={path='limits'}\n");
+    f.source("limits/Cargo.toml", "[package]\nname='limits'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("src/main.rs", "fn main() { let _ok = limits::fits(limits::MAX); }\n");
+    let record = f.root.join("proofs");
+    let compile = |op: &str| {
+        let mut cmd = f.native_cargo();
+        cmd.args([op, "--offline"]).env("LUST_DAEMON_IDLE", "120")
+            .env("LUSTR_PROOF_PATH", &record).env("RUSTFLAGS", "--lustr-verify=pure");
+        cmd
+    };
+    let mut prior = None;
+    for (step, value) in [("initial", 20), ("edit", 21)] {
+        f.source("limits/src/lib.rs", &format!(
+            "#![no_std]\npub const MAX: u32 = 20 + {value};\npub fn fits(n: u32) -> bool {{ n <= MAX }}\n"));
+        for op in ["check", "build"] {
+            std::fs::write(&record, b"").unwrap();
+            f.succeeds(&format!("{step}-{op}"), &mut compile(op));
+            let rows = std::fs::read_to_string(&record).unwrap().lines()
+                .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap()).collect::<Vec<_>>();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["scalar_inputs"]["local"], 1);
+            assert_eq!(rows[1]["scalar_inputs"]["imported"], 1);
+            assert_eq!(rows[1]["dependencies"].as_array().unwrap().len(), 1);
+            for row in &rows {
+                assert_eq!(row["scalar_inputs"]["evaluator_verified"], false);
+                assert_eq!(row["backend_verified"], false);
+                assert_eq!(row["mode"], op);
+            }
+            if op == "build" {
+                let fingerprint = rows[1]["dependencies"].clone();
+                assert_ne!(prior.as_ref(), Some(&fingerprint));
+                prior = Some(fingerprint);
+                f.succeeds(&format!("{step}-run"), &mut Command::new(f.root.join("target/debug/client")));
+            }
+        }
+    }
+    let previous = std::fs::read(&record).unwrap();
+    f.source("limits/src/lib.rs", "#![no_std]\npub const MAX: u32 = 1 / 0;\npub fn fits(n: u32) -> bool { n <= MAX }\n");
+    for op in ["check", "build"] {
+        let bad = f.invoke(&format!("invalid-{op}"), &mut compile(op));
+        assert_eq!(bad.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("zero"), "{bad:?}");
+        assert_eq!(std::fs::read(&record).unwrap(), previous);
     }
 }

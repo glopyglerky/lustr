@@ -279,6 +279,25 @@ pub(super) fn checked_constant(
     Some(ExpressionResolution::Constant(ty, scalar_bits(ty, value)?))
 }
 
+/// Purity covers runtime operations in the checked bodies. Immutable,
+/// already-evaluated scalar inputs induce no loads or destructors. Do not
+/// use this result to certify the evaluator or any code it did not run.
+pub(crate) fn constant_inputs(p: &check::collect::Program) -> Option<(usize, usize)> {
+    if p.consts.len() != p.const_defs.len() { return None; }
+    let mut local = 0;
+    for (item, id) in p.consts.iter().zip(&p.const_defs) {
+        if item.qualif != ty::constqual::Qualif::NONE { return None; }
+        let ty = scalar_type(p.tys.kind(item.ty)).ok()?;
+        scalar_bits(ty, &item.value)?;
+        if id.krate == p.krate {
+            local += 1;
+        } else if !p.imported_crates.contains_key(&id.krate) {
+            return None;
+        }
+    }
+    Some((local, p.consts.len() - local))
+}
+
 pub(crate) fn complete_types(
     p: &check::collect::Program, map: &diag::SourceMap, source: &str,
 ) -> Result<Option<Types>, Error> {

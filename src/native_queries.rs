@@ -1,7 +1,8 @@
 //! Read-only Rust-compatible discovery for the current native package.
 //!
 //! This is deliberately smaller than rustc's query surface. It reports native
-//! capabilities. Library filenames describe only the packaged scalar-library contract.
+//! host capabilities. Foreign information describes the declared Rust target
+//! specification, independent of code generation or installed target libraries.
 use std::{ffi::OsString, io::Read, path::{Path, PathBuf}, process::Command};
 
 pub fn host_proc_macro_compiler(bin: &Path, host: &str) -> Option<PathBuf> {
@@ -16,8 +17,11 @@ fn information_query(args: &[OsString]) -> bool {
     args.iter().any(|arg| arg == "--print" || arg.to_str().is_some_and(|s| s.starts_with("--print=")))
 }
 
+const WASM: &str = "wasm32-unknown-unknown";
+const TARGET_LIST: &str = include_str!("../upstream/rust-target-list.txt");
+
 fn native_print(kind: &str) -> bool {
-    matches!(kind, "file-names" | "sysroot" | "split-debuginfo" | "crate-name" | "cfg")
+    matches!(kind, "file-names" | "sysroot" | "split-debuginfo" | "crate-name" | "cfg" | "target-list")
 }
 
 pub fn needs_rust_query(args: &[OsString], host: &str) -> bool {
@@ -25,12 +29,12 @@ pub fn needs_rust_query(args: &[OsString], host: &str) -> bool {
         return false;
     }
     args.windows(2).any(|pair| {
-        pair[0] == "--target" && pair[1] != host
+        pair[0] == "--target" && pair[1] != host && pair[1] != WASM
             || pair[0] == "--print" && pair[1].to_str().is_none_or(|kind| !native_print(kind))
             || matches!(pair[0].to_str(), Some("-C" | "--codegen"))
                 && pair[1].to_str().is_none_or(|option| discovery_codegen_option(option).is_err())
     }) || args.iter().filter_map(|arg| arg.to_str()).any(|arg| {
-        arg.strip_prefix("--target=").is_some_and(|target| target != host)
+        arg.strip_prefix("--target=").is_some_and(|target| target != host && target != WASM)
             || arg.strip_prefix("--print=").is_some_and(|kind| !native_print(kind))
             || arg.starts_with("-Z")
             || arg.strip_prefix("-C").filter(|option| !option.is_empty())
@@ -99,9 +103,10 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
             _ => return Err(format!("the native information query does not represent argument {arg:?}")),
         }
     }
-    if target.is_some_and(|target| target != host) {
-        return Err("the native information query currently describes only the built host target".into());
+    if target.is_some_and(|target| target != host && target != WASM) {
+        return Err("the requested target has no native information row".into());
     }
+    let wasm = target == Some(WASM);
     if name.is_none() && (prints.contains(&"file-names") || prints.contains(&"crate-name")) {
         return Err("source-dependent artifact/name discovery requires an explicit crate name".into());
     }
@@ -130,11 +135,14 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
     }
     // Resolve fallible inputs before output. The native compiler owns cfg;
     // the entry does not copy SDK target tables or execute an SDK compiler.
-    let cfg = if cfg_options.is_empty() {
+    let cfg = if wasm && !prints.contains(&"cfg") {
+        std::borrow::Cow::Borrowed("")
+    } else if !wasm && cfg_options.is_empty() {
         std::borrow::Cow::Borrowed(include_str!(concat!(env!("OUT_DIR"), "/native-host-cfg.txt")))
     } else {
         let output = Command::new(bin.join("lust-core"))
             .arg("--lustr-print-cfg")
+            .args(if wasm { &["--target", WASM][..] } else { &[] })
             .args(cfg_options)
             .output()
             .map_err(|error| format!("cannot query native target facts: {error}"))?;
@@ -153,7 +161,14 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
         match print {
             "file-names" => {
                 for kind in &crate_types {
-                    if *kind == "bin" {
+                    if wasm {
+                        match *kind {
+                            "bin" | "cdylib" => println!("{name}.wasm"),
+                            "rlib" | "lib" => println!("lib{name}.rlib"),
+                            "staticlib" => println!("lib{name}.a"),
+                            _ => eprintln!("warning: dropping unsupported crate type `{kind}` for target `{WASM}`"),
+                        }
+                    } else if *kind == "bin" {
                         println!("{name}");
                     } else if matches!(*kind,"lib"|"rlib") && lustr_compiler::public_library_host_supported()
                         && host == "x86_64-unknown-linux-gnu"
@@ -173,6 +188,7 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
                 }
             }
             "sysroot" => println!("{sysroot}"),
+            "target-list" => print!("{TARGET_LIST}"),
             "split-debuginfo" => println!("off"),
             "crate-name" => println!("{name}"),
             "cfg" => print!("{cfg}"),

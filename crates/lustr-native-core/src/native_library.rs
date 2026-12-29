@@ -266,15 +266,10 @@ pub(crate) fn parse_root(l: &lexer::Lexed, i: &intern::Interner, k: &intern::Kno
         return Err(diag::Diag::new("L0508", t.first().map_or(diag::Span::default(), |token| token.span),
             "native library requires its original #![no_std] root policy", "Retain the original crate policy."));
     }
-    let ast = crate::parser::parse_library(l, i, k, policy)?;
-    // The native artifact writer represents closed function declarations.
-    // Let Rust own generic declarations before native bodies are checked.
-    if standard && let Some(item) = ast.items.iter().find(|item| matches!(&item.kind,
-        ast::ItemKind::Fn(function) if !function.generics.params.is_empty()))
-    {
-        return Err(diag::not_yet("L0614", item.span, "generic library metadata").requiring_rust_complement());
-    }
-    Ok(ast)
+    // Generic roots participate in the same collection and checking as
+    // methods. Only the reconciled declarations can decide whether all
+    // template and instance obligations have an encoding.
+    crate::parser::parse_library(l, i, k, policy)
 }
 
 // An exact builtin resolution, never a method's spelling. These operations

@@ -143,6 +143,7 @@ impl CfgEnv {
         if let Some((vendor, os)) = vendor_os {
             env.pair("target_vendor", vendor);
             let (name, family) = match os {
+                "unknown" if arch == "wasm32" => ("unknown", "wasm"),
                 "darwin" => ("macos", "unix"),
                 "windows" => ("windows", "windows"),
                 "wasip1" | "wasip2" | "wasi" => ("wasi", "wasm"),
@@ -171,7 +172,7 @@ impl CfgEnv {
         // Windows, not on Linux). Another triple keeps the old base row:
         // widths to 64 and the x86_64 baseline features, classification
         // only, as the doc comment above says.
-        if arch != "wasm32" {
+        if arch != "wasm32" || triple == "wasm32-unknown-unknown" {
             for w in ["8", "16", "32", "64", "ptr"] {
                 env.pair("target_has_atomic", w);
                 env.pair("target_has_atomic_primitive_alignment", w);
@@ -182,6 +183,8 @@ impl CfgEnv {
             }
         }
         let features: &[&str] = match (arch, os_name, env_part) {
+            ("wasm32", "unknown", "") if triple == "wasm32-unknown-unknown" =>
+                &["bulk-memory", "multivalue", "mutable-globals", "nontrapping-fptoint", "reference-types", "sign-ext"],
             ("x86_64", "linux", "musl") => &["crt-static", "fxsr", "sse", "sse2"],
             ("aarch64", "linux", "musl") => &["crt-static", "neon"],
             ("aarch64", "linux", _) => &["neon"],
@@ -221,6 +224,22 @@ impl CfgEnv {
             if profile.debug_assertions {
                 env.flags.insert("ub_checks".into());
             }
+        }
+        // Discovery only. The pinned wasm base allows atomic operations in
+        // the single-threaded model and uses the static relocation model.
+        // Neither this row nor the target registry admits a code generator.
+        if triple == "wasm32-unknown-unknown" {
+            env.pair("target_object_format", "wasm");
+            env.pair("relocation_model", "static");
+            env.pair("fmt_debug", "full");
+            for width in ["8", "16", "32", "64", "ptr"] {
+                env.pair("target_has_atomic_load_store", width);
+            }
+            for flag in ["target_has_atomic", "target_has_atomic_load_store", "target_thread_local",
+                         "target_has_reliable_f16", "target_has_reliable_f16_math", "target_has_reliable_f128"] {
+                env.flags.insert(flag.into());
+            }
+            if profile.debug_assertions { env.flags.insert("ub_checks".into()); }
         }
         if !arch.starts_with("wasm") {
             env.flags.insert("target_thread_local".into());
