@@ -27,6 +27,7 @@ struct CargoCrate {
 pub(super) struct ExecutableImports {
     crates: Vec<CargoCrate>,
     direct: usize,
+    pub(super) reused: usize,
     // Only owners of reexported declarations join the semantic environment.
     // Other transitive archives still participate in linking and validation.
     indirect: BTreeSet<usize>,
@@ -55,11 +56,12 @@ impl ExecutableImports {
 
     pub(super) fn open(
         inputs: &[ExecutableExtern], search_paths: &[PathBuf], installed: &Installed,
-        linking: bool, panic_abort: bool, rust_debug: bool, cwd: &Path,
+        linking: bool, panic_abort: bool, rust_debug: bool, cwd: &Path, previous: Option<&Self>,
     ) -> Result<Self, ImportFailure> {
         let sdk = &installed.sdk;
         let standard = installed.standard.as_deref();
         let mut crates = Vec::new();
+        let mut reused = 0;
         let macros = HostMacros::open(inputs, &installed.root, cwd)?;
         for input in inputs.iter().filter(|input| !input.is_host_macro()) {
             if let Some(archive) = &input.archive
@@ -68,8 +70,11 @@ impl ExecutableImports {
                 return Err(format!("Cargo extern archive is not a file: {}", archive.display()).into());
             }
             let index = crate_index(crates.len())?;
+            let old = previous.and_then(|group| group.direct_crates().get(crates.len()))
+                .map(|entry| &entry.definitions);
             let definitions = Import::read_for_cargo(&input.metadata, sdk, standard, index,
-                &installed.metadata_reader, search_paths, linking)?;
+                &installed.metadata_reader, search_paths, linking, old)?;
+            reused += usize::from(old.is_some_and(|item| Arc::ptr_eq(&item.facts, &definitions.facts)));
             crates.push(CargoCrate { input: input.clone(), definitions, archive: None });
         }
         let MetadataGraph { mut crates, direct, indirect, searched } =
@@ -123,10 +128,12 @@ impl ExecutableImports {
         if !required.is_subset(&defined) {
             return Err("the supplied Cargo archives do not close the imported object references".into());
         }
-        let resolved = Self { crates, direct, indirect, searched, objects, rust_debug, import_llvm, macros };
+        let resolved = Self { crates, direct, reused, indirect, searched, objects, rust_debug, import_llvm, macros };
         if !resolved.unchanged(inputs, linking, rust_debug) { return Err("Cargo dependencies changed while loading their metadata graph".into()); }
         Ok(resolved)
     }
+
+    pub(super) fn mark_retained(&mut self) { self.reused = self.direct; }
 
     pub(super) fn unchanged(&self, inputs: &[ExecutableExtern], linking: bool, rust_debug: bool) -> bool {
         if linking && self.rust_debug != rust_debug { return false; }
@@ -263,12 +270,16 @@ fn resolve_graph(
 
 pub(super) fn library_graph(
     inputs: &[ExternMetadata], installed: &Installed, search: &[PathBuf],
+    previous: Option<&super::libraries::LibraryImports>,
 ) -> Result<super::libraries::LibraryImports, ImportFailure> {
     let mut entries = Vec::new();
+    let mut reused = 0;
     for input in inputs {
+        let old = previous.and_then(|group| group.direct_crates().get(entries.len()));
         let id = crate_index(entries.len())?;
         let definitions = Import::read_for_library_at(input, installed, search, id,
-            &installed.sdk, installed.standard.as_deref())?;
+            &installed.sdk, installed.standard.as_deref(), old)?;
+        reused += usize::from(old.is_some_and(|item| Arc::ptr_eq(&item.facts, &definitions.facts)));
         let input = ExecutableExtern { metadata: input.clone(), archive: None };
         entries.push(CargoCrate { input, definitions, archive: None });
     }
@@ -276,7 +287,7 @@ pub(super) fn library_graph(
         resolve_graph(entries, installed, search, false, true)?;
     Ok(super::libraries::LibraryImports {
         crates: crates.into_iter().map(|entry| entry.definitions).collect(),
-        direct, indirect, searched,
+        direct, reused, indirect, searched,
     })
 }
 
@@ -419,6 +430,7 @@ fn archive_objects<'a>(bytes: &'a Arc<[u8]>, definitions: &Import) -> Result<Vec
 }
 
 impl Definitions for ExecutableImports {
+    fn direct_metadata_work(&self) -> (usize, usize) { (self.direct - self.reused, self.reused) }
     fn requires_import_llvm(&self) -> bool { self.import_llvm }
 
     fn cargo_extern_matches(&self, alias: &str, name: &str) -> bool {

@@ -99,22 +99,18 @@ fn lifetime_generics(cx: &mut Context, parent: u32, parameter: u32, slot: u32, n
     cx.opaque.emit_raw_bytes(&[u8::from(slot == 1), 0, 0]);
 }
 
-fn size_bound(cx: &mut Context, target: usize, family: &ProjectionFamily, alias: bool) {
+fn size_bound(cx: &mut Context, target: usize, family: &ProjectionFamily) {
     cx.opaque.emit_raw_bytes(&[0, 0, 0, 1]); // Binder, Predicate::Clause, Trait, core CrateNum.
     cx.opaque.emit_usize(target);
     cx.opaque.emit_raw_bytes(&[1, 1]); // One argument, GenericArg::Type.
-    if alias {
-        cx.opaque.emit_raw_bytes(&[23, 1, 0]); // TyKind::Alias, IsRigid::No, Projection.
-        cx.def(ITEM);
-        cx.opaque.emit_raw_bytes(&[2, 1]);
-        self_type(cx);
-        cx.opaque.emit_u8(0); // GenericArg::Lifetime
-        early_region(cx, 1, &family.lifetime);
-    } else {
-        self_type(cx);
-    }
+    cx.opaque.emit_raw_bytes(&[23, 1, 0]); // TyKind::Alias, IsRigid::No, Projection.
+    cx.def(ITEM);
+    cx.opaque.emit_raw_bytes(&[2, 1]);
+    self_type(cx);
+    cx.opaque.emit_u8(0); // GenericArg::Lifetime
+    early_region(cx, 1, &family.lifetime);
     cx.opaque.emit_u8(0); // ClausePolarity::Positive
-    cx.span(if alias { family.item.name_span } else { family.family.name_span });
+    cx.span(family.item.name_span);
 }
 
 fn default_repr(cx: &mut Context, seed: u64) {
@@ -808,7 +804,7 @@ pub(super) fn encode_family(
         cx.span(family.item.span);
     });
     for table in ["explicit_item_bounds", "explicit_item_self_bounds"] {
-        cx.array_fact(table, ITEM as usize, &[sized], |cx, &bound| size_bound(cx, bound, family, true));
+        cx.array_fact(table, ITEM as usize, &[sized], |cx, &bound| size_bound(cx, bound, family));
     }
 
     let traits = cx.array(&[FAMILY], |cx, id| cx.local_def(*id));

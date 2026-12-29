@@ -968,7 +968,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
         records.push(record);
     }
     constructors.is_empty().then_some(())?;
-    let traits = read_traits(&mut fields, sdk, declared_traits, &mut type_names, &mut indices, &mut ordinals)?;
+    let traits = read_traits(&mut fields, &records, sdk, declared_traits, &mut type_names, &mut indices, &mut ordinals)?;
     let mut templates = Vec::new();
     if !generic.is_empty() {
         let shapes = records.iter().map(|r| (r.parameters.len(), r.variants.is_none().then(||
@@ -1098,7 +1098,7 @@ fn type_parameters<'a>(
 // that definition's tables, then decode arguments in the *outer* scope.
 // Count expanded nodes so abbreviations cannot cause unbounded expansion.
 fn read_traits<'a>(
-    fields: &mut FieldReader<'_, 'a>, sdk: &Sdk, mut declarations: BTreeSet<usize>,
+    fields: &mut FieldReader<'_, 'a>, records: &[RecordDefinition<'_>], sdk: &Sdk, mut declarations: BTreeSet<usize>,
     names: &mut BTreeSet<&'a str>, indices: &mut BTreeSet<usize>,
     ordinals: &mut BTreeMap<usize, BTreeSet<u32>>,
 ) -> Option<Vec<TraitDefinition<'a>>> {
@@ -1156,7 +1156,8 @@ fn read_traits<'a>(
             let hash = crate::identity::impl_path_hash(krate.identity.stable_id, ordinal);
             let mut header = krate.record("impl_trait_header", index)?;
             let ty = crate::FieldType::Record(slot, Vec::new());
-            (parent == 0 && krate.value::<1>("def_kind", owner)? == [2] && owners.insert(owner)
+            (parent == 0 && records.get(slot as usize)?.parameters.is_empty()
+                && krate.value::<1>("def_kind", owner)? == [2] && owners.insert(owner)
                 && index != 0 && indices.insert(index) && ordinals.entry(0).or_default().insert(ordinal)
                 && krate.value::<1>("def_kind", index)? == [26]
                 && krate.value("def_path_hashes", index)? == hash.to_le_bytes()

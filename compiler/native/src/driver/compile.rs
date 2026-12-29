@@ -5255,7 +5255,9 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     #[cfg(feature = "exclusive-native")]
     if let Some(path) = req.client.env.iter().flatten().find(|(key, _)| key == "LUSTR_WORK_PATH") {
         use std::io::Write as _;
+        let (opened, retained) = imports.map_or((0, 0), |provider| provider.direct_metadata_work());
         let observation = serde_json::json!({
+            "direct_metadata_opened": opened, "direct_metadata_reused": retained,
             "schema": "lustr-work-v1", "event": "native", "pid": std::process::id(),
             "crate": req.session.krate.target_name, "mode": mode,
             "role": if req.cmd == Cmd::Check { "check" } else { "build" },

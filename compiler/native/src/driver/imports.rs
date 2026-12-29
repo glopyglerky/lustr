@@ -255,6 +255,9 @@ pub trait Emission: Send {
 /// The provider must finish semantic/ABI admission before publishing a def.
 /// A provider error is a compiler failure, never a complementary fallback.
 pub trait Definitions {
+    /// Direct Cargo metadata inputs opened and retained during admission.
+    /// Excludes transitive graph search, host macros and archive code.
+    fn direct_metadata_work(&self) -> (usize, usize) { (0, 0) }
     /// An executable must issue direct Rust ABI calls for these imports.
     fn requires_import_llvm(&self) -> bool { false }
     /// Name decoded from an artifact supplied for an actual Cargo unit.

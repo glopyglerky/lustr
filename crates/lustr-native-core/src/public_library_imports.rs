@@ -5,12 +5,13 @@ use super::{ImportFailure, Installed, imports::Import};
 pub(super) struct LibraryImports {
     pub(super) crates: Vec<Import>,
     pub(super) direct: usize,
+    pub(super) reused: usize,
     pub(super) indirect: std::collections::BTreeSet<usize>,
     pub(super) searched: Vec<(PathBuf, Option<super::Stamp>)>,
 }
 impl LibraryImports {
-    pub(super) fn open(inputs: &[ExternMetadata], installed: &Installed, search: &[PathBuf]) -> Result<Self, ImportFailure> {
-        let group = super::executable::library_graph(inputs, installed, search)?;
+    pub(super) fn open(inputs: &[ExternMetadata], installed: &Installed, search: &[PathBuf], previous: Option<&Self>) -> Result<Self, ImportFailure> {
+        let group = super::executable::library_graph(inputs, installed, search, previous)?;
         if !group.unchanged(inputs) { return Err("library inputs changed while loading".into()); }
         Ok(group)
     }
@@ -31,6 +32,7 @@ impl LibraryImports {
     }
 }
 impl Definitions for LibraryImports {
+    fn direct_metadata_work(&self) -> (usize, usize) { (self.direct - self.reused, self.reused) }
     fn cargo_crate_name(&self) -> Option<&str> { (self.direct == 1).then(|| self.crates[0].facts.crate_name.as_str()) }
     fn cargo_extern_matches(&self, alias: &str, name: &str) -> bool {
         self.direct_crates().iter().any(|item| item.facts.alias == alias && item.facts.crate_name == name)

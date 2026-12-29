@@ -8922,3 +8922,74 @@ fn main() {
     f.source("src/main.rs", client);
     f.compare_library_readers("repair", "policy", "model", &main, &exe, b"42\n");
 }
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_rechecks_direct_metadata_after_provider_and_consumer_edits() {
+    // Mirror the original local impl witness, with a second provider to
+    // distinguish per-artifact reuse from keeping or replacing a whole graph.
+    for sibling in [false, true] {
+        let f = Fixture::new(if sibling { "impl-with-sibling" } else { "native-local-impl" });
+        let mut manifest = String::from("[package]\nname='reader'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nschema={path='schema'}\n");
+        let argument = if sibling {
+            manifest.push_str("helper={path='helper'}\n");
+            f.source("helper/Cargo.toml", "[package]\nname='helper'\nversion='0.1.0'\nedition='2024'\n");
+            f.source("helper/src/lib.rs", "pub fn seed(x: u64) -> u64 { x ^ 7 }\n");
+            "helper::seed"
+        } else { "" };
+        f.source("Cargo.toml", &manifest);
+        f.source("schema/Cargo.toml", "[package]\nname='schema'\nversion='0.1.0'\nedition='2024'\n");
+        let provider = "pub struct Token; pub trait Read {} impl Read for Token {}\npub fn mask(x: u64) -> u64 { x ^ 42 }\n";
+        let check = |name: &str, n: u64| {
+            let input = if sibling { format!("{argument}({n})") } else { n.to_string() };
+            f.source("src/main.rs", &format!("fn main() {{ println!(\"{{}}\", schema::mask({input})); }}\n"));
+            let observed = f.root.join(format!("{name}.jsonl"));
+            let cargo = f.succeeds(name, f.native_cargo().args(["check", "--offline", "-p", "reader", "--message-format=json"])
+                .env("LUST_DAEMON_IDLE", "120").env("LUSTR_WORK_PATH", &observed));
+            let metadata = cargo.stdout.split(|&byte| byte == b'\n').find_map(|line| {
+                let row: serde_json::Value = serde_json::from_slice(line).ok()?;
+                if row["reason"] != "compiler-artifact" || row["target"]["name"] != "schema" { return None; }
+                row["filenames"].as_array()?.iter().filter_map(|v| v.as_str())
+                    .find(|name| name.ends_with(".rmeta")).map(std::path::PathBuf::from)
+            }).expect("schema check metadata");
+            let events = std::fs::read_to_string(observed).unwrap().lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>();
+            assert!(events.iter().all(|e| e["event"] == "native" && e["role"] == "check"), "{events:?}");
+            let consumers = events.iter().filter(|e| e["crate"] == "reader").collect::<Vec<_>>();
+            assert_eq!(consumers.len(), 1, "{events:?}");
+            let event = consumers[0];
+            let bytes = std::fs::read(&metadata).unwrap();
+            assert!(!bytes.is_empty());
+            (metadata, bytes, event.clone())
+        };
+        let total = 1 + usize::from(sibling);
+        let work = |event: &serde_json::Value, opened: usize| {
+            assert_eq!(event["direct_metadata_opened"], opened, "{event}");
+            assert_eq!(event["direct_metadata_reused"], total - opened, "{event}");
+        };
+        f.source("schema/src/lib.rs", provider);
+        let (path, original, first) = check("prime", 1);
+        work(&first, total);
+        let (_, unchanged, edit) = check("client", 2);
+        assert_eq!(unchanged, original);
+        assert_eq!(edit["pid"], first["pid"]);
+        work(&edit, 0);
+        let replacement = path.with_extension("replacement");
+        std::fs::write(&replacement, &original).unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        let (_, identical, replaced) = check("replaced", 12);
+        assert_eq!(identical, original);
+        work(&replaced, 0);
+        f.source("schema/src/lib.rs", &provider.replace("42", "43"));
+        let (_, body, changed) = check("provider-change", 3);
+        work(&changed, usize::from(body != original));
+        f.source("schema/src/lib.rs", &provider.replace("Read", "Load"));
+        let (_, renamed, changed) = check("impl-change", 4);
+        assert!(renamed != body && renamed != original);
+        work(&changed, 1);
+        f.source("schema/src/lib.rs", "#![no_std]\npub fn mask(x: u64) -> u64 { x ^ 43 }\n");
+        let (_, removed, changed) = check("remove", 5);
+        assert_ne!(removed, renamed);
+        work(&changed, 1);
+    }
+}

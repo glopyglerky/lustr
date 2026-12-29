@@ -405,7 +405,7 @@ impl Owner {
             if req.session.krate.manifest_path.is_none() && !key.standalone {
                 return Err("extern metadata requires the actual Cargo unit".into());
             }
-            Some(libraries::LibraryImports::open(&key.external, &installed, &key.search_paths)?)
+            Some(libraries::LibraryImports::open(&key.external, &installed, &key.search_paths, None)?)
         } else { None };
         let context=Context{crate_name:key.crate_name.clone(),metadata:key.metadata.clone(),extra_filename:key.extra_filename.clone(),
             source:key.source_path.clone(),cwd:key.working_directory.to_str().ok_or("library cwd is not Unicode")?.into(),
@@ -417,7 +417,7 @@ impl Owner {
                 return Err("Cargo executable artifacts require the selected unit".into());
             }
             Some(executable::ExecutableImports::open(dependencies, &key.search_paths, &installed,
-                req.cmd != driver::Cmd::Check, req.session.profile.panic_abort, req.library_options.debug.native_rust(), &key.working_directory)?)
+                req.cmd != driver::Cmd::Check, req.session.profile.panic_abort, req.library_options.debug.native_rust(), &key.working_directory, None)?)
         } else { None };
         Ok(Self{installed,artifacts,identity:hash(req.session.describe().as_bytes()),imported,executable,binary_output:None})
     }
@@ -440,17 +440,21 @@ impl Owner {
     pub(crate) fn refresh_imports(&mut self, req: &driver::Request) -> Result<(), ImportFailure> {
         let _observation = metadata_query::observe(req);
         self.installed.unchanged()?;
-        if self.import_is_current(req) { return Ok(()); }
+        if self.import_is_current(req) {
+            if let Some(group) = &mut self.imported { group.reused = group.direct; }
+            if let Some(group) = &mut self.executable { group.mark_retained(); }
+            return Ok(());
+        }
         let key = req.session.library.as_ref().ok_or("library identity absent")?;
         // Validate the entire replacement before publishing any new facts.
         // A malformed or changing input leaves the previous owner and checked
         // generation intact, and fails this request without compiler retry.
         let imported = if key.external.is_empty() { None } else {
-            Some(libraries::LibraryImports::open(&key.external, &self.installed, &key.search_paths)?)
+            Some(libraries::LibraryImports::open(&key.external, &self.installed, &key.search_paths, self.imported.as_ref())?)
         };
         let executable = key.executable_dependencies.as_ref()
             .map(|inputs| executable::ExecutableImports::open(inputs, &key.search_paths, &self.installed,
-                req.cmd != driver::Cmd::Check, req.session.profile.panic_abort, req.library_options.debug.native_rust(), &key.working_directory))
+                req.cmd != driver::Cmd::Check, req.session.profile.panic_abort, req.library_options.debug.native_rust(), &key.working_directory, self.executable.as_ref()))
             .transpose()?;
         if imported.as_ref().is_some_and(|value| !value.unchanged(&key.external))
             || executable.as_ref().is_some_and(|value| !value.unchanged(key.executable_dependencies.as_ref().unwrap(), req.cmd != driver::Cmd::Check, req.library_options.debug.native_rust())) {
@@ -589,7 +593,7 @@ impl Owner {
             for (i, dependency) in self.imported.iter().flat_map(|group| &group.crates).enumerate() {
                 if used.contains(&dependency.facts.stable) {
                     context.get_or_insert_with(|| base.clone()).add_scalar_import(
-                        dependency.scalar.as_ref().ok_or("library dependency has no checked scalar interface")?
+                        dependency.scalar.as_deref().ok_or("library dependency has no checked scalar interface")?
                     ).ok_or("library dependency identity conflicts with the SDK")?;
                 } else if self.imported.as_ref().is_some_and(|group| i < group.direct) {
                     unused.push(dependency.facts.alias.clone());

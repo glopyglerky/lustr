@@ -11199,7 +11199,7 @@ index 136b1f4aa7efc99f8e5bd2b23446fad2578f1851..5a9cfb3f385dc3bbd827935e7afddde2
              // No daemon answered: start one for the next command, answer this one cold.
              maybe_autostart(&sock, &req.file, &core);
 diff --git a/src/daemon.rs b/src/daemon.rs
-index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed651b15414 100644
+index db807083aa56d24a804b47f7ffd31e33c563ad52..740147c81bfcdd67f87e461ba1cab175019f6c4e 100644
 --- a/src/daemon.rs
 +++ b/src/daemon.rs
 @@ -23,6 +23,10 @@
@@ -11385,7 +11385,7 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
                  paths.push(path.clone());
              }
          }
-@@ -864,13 +911,58 @@ fn compile_fresh(entry: &mut Entry, req: &Request) -> (Response, bool) {
+@@ -864,13 +911,62 @@ fn compile_fresh(entry: &mut Entry, req: &Request) -> (Response, bool) {
      }
  }
  
@@ -11406,8 +11406,12 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
 +            // next independent request to repair it without replacing native
 +            // state; existing owners validate their own generation refresh.
 +            if entry.library.as_ref().is_some_and(|owner| owner.is_err()) { entry.library = None; }
-+            if entry.library.is_none(){entry.library=Some(crate::public_library::Owner::new(req));}
++            // Opening already validates the SDK and the complete input graph.
++            // Refresh only retained generations, before entering preparation.
++            let retained = entry.library.is_some();
++            if !retained { entry.library = Some(crate::public_library::Owner::new(req)); }
 +            match entry.library.as_mut().unwrap() {
++                Ok(owner) if !retained => Attempt::Compiled(owner.compile(req, &mut entry.session)),
 +                Ok(owner)=>match owner.refresh_imports(req) {
 +                    Ok(())=>Attempt::Compiled(owner.compile(req,&mut entry.session)),
 +                    Err(error)=>Attempt::InputFailure(crate::public_library::failed(req,&error)),
@@ -11448,7 +11452,7 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
      if entry.recompute_next {
          entry.recompute_next = false;
          eprintln!("guard-check: recomputing {} in a fresh session (marked by a background mismatch)", req.file.display());
-@@ -879,7 +971,7 @@ fn compile_guarded(entry: &mut Entry, req: &Request, jobs: &mut GuardJobs) -> Re
+@@ -879,7 +975,7 @@ fn compile_guarded(entry: &mut Entry, req: &Request, jobs: &mut GuardJobs) -> Re
          return compile_fresh(entry, req).0;
      }
      let start = std::time::SystemTime::now();
@@ -11457,7 +11461,7 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
          Ok(r) if r.code == 0 || r.code == 2 => r,
          Ok(r) if r.code == 3 && r.stderr.contains("function count mismatch") => {
              // The warm session's scan and Ast disagree on the fn list
-@@ -918,6 +1010,28 @@ fn compile_guarded(entry: &mut Entry, req: &Request, jobs: &mut GuardJobs) -> Re
+@@ -918,6 +1014,28 @@ fn compile_guarded(entry: &mut Entry, req: &Request, jobs: &mut GuardJobs) -> Re
      }
  }
  
@@ -11486,7 +11490,7 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
  /// How many warm sessions the daemon keeps (`LUST_DAEMON_SESSIONS`,
  /// default 32, at least 1). Each distinct file or crate selection is one
  /// session, so a long run over many small programs (a probe sweep) made
-@@ -956,7 +1070,8 @@ fn entry_for<'m>(
+@@ -956,7 +1074,8 @@ fn entry_for<'m>(
      env: Option<&[(String, String)]>,
      made: &mut usize,
  ) -> &'m mut Entry {
@@ -11496,7 +11500,7 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
          let dir = base.join(made.to_string());
          *made += 1;
          eprintln!("lust daemon: new session for crate {} in {}", key.describe(), dir.display());
-@@ -964,6 +1079,17 @@ fn entry_for<'m>(
+@@ -964,6 +1083,17 @@ fn entry_for<'m>(
          evict_lru(sessions, key, max_sessions());
      }
      let entry = sessions.get_mut(key).expect("the entry was just made");
@@ -11514,7 +11518,7 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
      entry.last_used = std::time::Instant::now();
      entry
  }
-@@ -985,6 +1111,19 @@ fn log_stats(served: u64, sessions: usize) {
+@@ -985,6 +1115,19 @@ fn log_stats(served: u64, sessions: usize) {
  
  /// Serves requests until idle. Each crate selection (`SessionKey`) has its own session.
  pub fn serve(sock: &Path) -> ! {
@@ -11534,7 +11538,7 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
      // Sessions load std once; a std or adapter source override must be
      // read fresh by every compile (see `protocol::source_override`).
      if let Some(var) = protocol::source_override() {
-@@ -1095,6 +1234,7 @@ pub fn serve(sock: &Path) -> ! {
+@@ -1095,6 +1238,7 @@ pub fn serve(sock: &Path) -> ! {
              max_errors: 20,
              run_args: None,
              harness: false, cc: false,
@@ -11542,7 +11546,7 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
              client: protocol::Client::default(),
              file: file.clone(),
          };
-@@ -1163,15 +1303,6 @@ pub fn serve(sock: &Path) -> ! {
+@@ -1163,15 +1307,6 @@ pub fn serve(sock: &Path) -> ! {
                  jobs.drain(&mut sessions);
                  jobs.cancel_stale();
                  let entry = entry_for(&mut sessions, &base, &req.session, req.client.env.as_deref(), &mut made);
@@ -11558,7 +11562,7 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
                  compile_guarded(entry, &req, &mut jobs)
              }
              Err(_) => Response { stderr: "error: bad request\n".into(), code: 2, ..Default::default() },
-@@ -1190,8 +1321,142 @@ pub fn serve(sock: &Path) -> ! {
+@@ -1190,8 +1325,142 @@ pub fn serve(sock: &Path) -> ! {
  mod tests {
      use super::*;
  
@@ -11702,7 +11706,7 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
      }
  
      fn done(key: &SessionKey, seq: u64, served: u64, warm: Response, fresh: Response, dir: PathBuf) -> GuardDone {
-@@ -1255,6 +1520,7 @@ mod tests {
+@@ -1255,6 +1524,7 @@ mod tests {
              max_errors: 20,
              run_args: None,
              harness: false, cc: false,
@@ -11710,7 +11714,7 @@ index db807083aa56d24a804b47f7ffd31e33c563ad52..b7ba58a10e30e95422e1a42ba0bd5ed6
              client: protocol::Client::default(),
              file: file.to_path_buf(),
          }
-@@ -1610,6 +1876,12 @@ mod tests {
+@@ -1610,6 +1880,12 @@ mod tests {
      fn client_gone_sees_a_closed_peer_only() {
          let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
          assert!(!client_gone(ours.as_raw_fd()));
@@ -13861,7 +13865,7 @@ index da28835400f894866adb85f436e2cbdf109797d7..c2a8d6a10a776fba1df984670ff8b994
          assert_eq!((back.stdout.as_str(), back.stderr.as_str(), back.code), (r.stdout.as_str(), r.stderr.as_str(), 1));
          assert!(decode_response(b"short").is_none());
 diff --git a/src/driver/compile.rs b/src/driver/compile.rs
-index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed20fb16c9e 100644
+index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..6003c4ecb748f13aa153db4fb250e28a7328b2c9 100644
 --- a/src/driver/compile.rs
 +++ b/src/driver/compile.rs
 @@ -30,7 +30,7 @@ use crate::check::collect::{self, LocalDefId};
@@ -15386,7 +15390,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      let leak_at_exit = caches.leak_at_exit;
      if !diags.is_empty() {
          // The visits line for tests and logs only: an error answer must
-@@ -4396,10 +5221,172 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4396,10 +5221,174 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
              }
          }
@@ -15425,7 +15429,9 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
 +    #[cfg(feature = "exclusive-native")]
 +    if let Some(path) = req.client.env.iter().flatten().find(|(key, _)| key == "LUSTR_WORK_PATH") {
 +        use std::io::Write as _;
++        let (opened, retained) = imports.map_or((0, 0), |provider| provider.direct_metadata_work());
 +        let observation = serde_json::json!({
++            "direct_metadata_opened": opened, "direct_metadata_reused": retained,
 +            "schema": "lustr-work-v1", "event": "native", "pid": std::process::id(),
 +            "crate": req.session.krate.target_name, "mode": mode,
 +            "role": if req.cmd == Cmd::Check { "check" } else { "build" },
@@ -15560,7 +15566,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
          // The answer, before the timing and stats lines, for a no-op
          // check of the same request to reuse.
          if let Some(fp) = check_fp {
-@@ -4446,10 +5433,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4446,10 +5435,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          return resp;
      }
  
@@ -15595,7 +15601,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      // Each fn's base line: cgen stores its line numbers relative to it
      // and the main unit adds each slot's base back, so a reused body's
      // C stays right when its source text moves. An instance's base is
-@@ -4471,8 +5482,16 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4471,8 +5484,16 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      let line_base_of = |_: &Front, i: usize| -> u32 { line_bases.get(i).copied().unwrap_or(0) };
      // Release C (driver/release_c.rs): content-addressed names, set as cgen's naming
      // context around every step that prints C.
@@ -15613,7 +15619,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      // A release C build to the release driver streams its cc step (`cc::Stream`): each unit the
      // assembly makes compiles from the time its text exists. Not with --emit-c nor LLVM units.
      // The stream starts on a thread of its own while codegen runs (its compiler check and warm
-@@ -4495,10 +5514,28 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4495,10 +5516,28 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // FnOuts share their extern declarations.
      let layout_tag = cgen::layout_phase();
      cgen::clear_extern_pool();
@@ -15643,7 +15649,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
              })
          })
      })
-@@ -4519,7 +5556,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4519,7 +5558,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Cached IR serves only the slot-moved re-emit, which runs only in a
      // program with no generics: a generic program caches none (on tsgo it
      // was 1.5 GB of a daemon session, made serially per generated body).
@@ -15652,7 +15658,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      // The stable id of each fn whose slot the new C prints (`FnOut::used`),
      // by slot: the pairs below are the next renumber's re-emit trigger.
      let mut wanted = vec![false; if keep_ir { front.slot_of.len() } else { 0 }];
-@@ -4552,10 +5589,22 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4552,10 +5591,22 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          caches.out[s] = out;
          caches.has_out[s] = true;
          dirty_slots.push(s);
@@ -15676,7 +15682,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      // LUST_CHECK_GENREUSE=1 (genreuse_oracle.rs): every concrete body a release C build keeps
      // is checked, lowered and generated again without reuse (nothing stored), and its C must
      // equal the kept C. Release C names are content-addressed; dev C names a vtable by a
-@@ -4602,7 +5651,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4602,7 +5653,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // a daemon keeps units smaller, about four per core, so a warm
      // edit recompiles little code.
      let covered = caches.groups.last().map_or(0, |g| g.end);
@@ -15688,7 +15694,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
          let sizes: Vec<usize> = caches.out.iter().map(FnOut::code_len).collect();
          if caches.unit_bytes == 0 {
              let cores = crate::pool::threads().max(1);
-@@ -4681,6 +5733,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4681,6 +5735,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      }
      let glue_changed = shared_changed || regenerated || statics_changed;
      t.lap("codegen (par)");
@@ -15703,7 +15709,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      // Nothing reads the IR after codegen. A one-shot build leaks it at exit
      // (`leak_at_exit`), but on a large program it is the largest block
      // alive at the peak (ts-rust's bins: about 2.4 GB of 9.4 GB, through
-@@ -4718,7 +5778,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4718,7 +5780,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      const SHARD_RECORD: &str = "glue shard ";
      let fn_units: Vec<usize> = (0..groups.len()).map(|g| g + FIRST_FN_UNIT).collect();
      let dirty_fn_units: Vec<usize> = (0..groups.len()).filter(|&g| dirty_groups[g]).map(|g| g + FIRST_FN_UNIT).collect();
@@ -15717,7 +15723,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      // Instance slots take their template's line: cgen stores an
      // instance's panic lines relative to it (see `line_base_of`).
      let mut slot_lines = vec![0u32; n_slots];
-@@ -4751,7 +5816,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4751,7 +5818,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // rebuilds and the base
      // relinks over the existing unit objects. Unrelated units keep
      // their objects, in the session and in the disk unit cache.
@@ -15733,7 +15739,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      let cap_grown = n_slots > caches.table_cap;
      if fresh_base || cap_grown {
          caches.table_cap = n_slots * 2 + 64;
-@@ -4760,7 +5832,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4760,7 +5834,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          caches.base_units = groups.len();
      }
      let table_dirty = cap_grown || groups.len() != caches.base_units;
@@ -15744,7 +15750,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      let dir = caches.obj_dir.clone();
      let base_obj = |u: usize| dir.join(format!("u{u}.o"));
      let overlay_obj = |u: usize| dir.join(format!("o{u}.o"));
-@@ -4829,6 +5903,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4829,6 +5905,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Release C's fn units, cut beside the statics unit, the glue shard cut and B1's
      // fingerprints (below); `rgroups` after the assembly.
      let rg_cell: std::sync::OnceLock<Vec<(String, Vec<usize>)>> = std::sync::OnceLock::new();
@@ -15753,7 +15759,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      let cut_fn_units = |names: &cgen::names::Names| {
          let mut file = vec![String::new(); caches.out.len()];
          let mut line = vec![0u32; caches.out.len()];
-@@ -4839,12 +5915,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4839,12 +5917,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  *l = line_base_of(front, i);
              }
          }
@@ -15771,7 +15777,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
          3 => cgen::table_unit(caches.table_cap, &fn_units),
          LOC_UNIT => cgen::loc_unit(&files, &slot_lines),
          g => {
-@@ -4853,7 +5931,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4853,7 +5933,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      };
      // Release C: whether fn bodies are LLVM IR (cgen/ll.rs), and B1's switches.
@@ -15786,7 +15792,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      // B1 (`cgen::record`): each C fn unit records the pieces it is made of and what it
      // read, and the next build sets the record against its program
      // (`Caches::unit_records`). A session that keeps its caches (a daemon, a front
-@@ -5007,7 +6091,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5007,7 +6093,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              let assemble = |u: usize, inl: &[Vec<usize>], c_refs: Option<&cgen::ll::CRefs>, copy_hot: Option<&cgen::CopyHot>| {
                  let t = Instant::now();
                  let (c, helpers) = cgen::in_layout_phase(asm_tag, || cgen::names::with(rn, || match u {
@@ -15795,7 +15801,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
                      1 => match super::release_c::statics_bytes() {
                          0 => (adapt(cgen::names::statics_unit(&program, &caches.glue), &Default::default()), String::new()),
                          target => {
-@@ -5023,7 +6107,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5023,7 +6109,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                              (adapt(index, &Default::default()), String::new())
                          }
                      },
@@ -15804,7 +15810,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
                      3 => {
                          let rg = rg_cell.get().expect("the fn units are cut before unit 3");
                          (super::release_c::table_unit(&rg.iter().filter(|(_, s)| s.contains(&(main_slot as usize))).map(|(r, _)| r.clone()).collect::<Vec<_>>()), String::new())
-@@ -5037,7 +6121,20 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5037,7 +6123,20 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                          if b1_record {
                              cgen::record::open();
                          }
@@ -15826,7 +15832,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
                          if b1_record {
                              let rec = cgen::record::close(&c);
                              b1_records.lock().unwrap_or_else(|e| e.into_inner()).push((g - FIRST_FN_UNIT, rec));
-@@ -5291,7 +6388,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5291,7 +6390,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                          if k < n_early {
                              Ok(assemble(first[k], &[], None, None))
                          } else {
@@ -15837,7 +15843,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
                          }
                      })
                      .into_iter()
-@@ -5329,7 +6428,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5329,7 +6430,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  b1_skipped.extend(shard_made.iter().map(|&(_, skipped)| skipped));
                  b1_ms[3] = t_clean.elapsed().as_secs_f64() * 1e3 - b1_ms[2];
                  asm_ms[2] = t_asm.elapsed().as_secs_f64() * 1e3;
@@ -15846,7 +15852,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
                      // The C units, glue shards and statics parts are made this build; each fn's C was read when
                      // its FnOut was made (`FnOut::ll_c_refs`; a C body's `text` is read here).
                      let statics_now = statics_out.lock().unwrap_or_else(|e| e.into_inner());
-@@ -5617,7 +6716,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5617,7 +6718,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      };
      let rgroups = rg_cell.into_inner();
      // The LLVM backend (cgen/ll.rs) wrote `.ll` companions: only cc.rs builds them.
@@ -15855,7 +15861,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      // The units the link takes after 1..4: release C has its own fn units, glue shards and
      // statics parts.
      let link_fn_units: Vec<usize> = match &rgroups {
-@@ -5656,7 +6755,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5656,7 +6757,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              return Response { code: 0, ..Default::default() };
          }
      }
@@ -15864,7 +15870,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
          return Response {
              stderr: "error: LUST_RELEASE_BACKEND=llvm builds through the release driver (`lust build --release --target <triple>`) or with --emit-c\n".into(),
              code: 2,
-@@ -5671,7 +6770,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5671,7 +6772,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // frozen, so a clean unit's C is the same as last time and its object
      // comes from the cache. Overlays do not exist here: every build emits
      // the base form of each unit.
@@ -15873,7 +15879,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
          // The release driver returns before the visits line at the end: its log line is here
          // (front-check's path coverage).
          front.last_visits.clear();
-@@ -5688,7 +6787,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5688,7 +6789,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
              }
          }
@@ -15885,7 +15891,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
              // Release C (`LUST_RELEASE_C=1`) already holds the content-addressed units.
              let mut all: Vec<(String, String)> = if rgroups.is_some() {
                  // An LLVM companion keeps its `.ll` name (cc.rs pairs it with its C unit). The
-@@ -5749,8 +6851,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5749,8 +6853,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          {
              let _ = writeln!(resp.stderr, "b1: {l}");
          }
@@ -15899,7 +15905,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
              // A build that leaks at exit leaks the unit texts too (they moved out of `units`).
              if leak_at_exit {
                  std::mem::forget(all);
-@@ -5807,6 +6913,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5807,6 +6915,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // this check keeps that a pin, not a hope.
      if let Some(run_args) = &req.run_args
          && !caches.persistent
@@ -15907,7 +15913,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
          && fresh_base
          && groups.len() == 1
          && !req.debug
-@@ -5837,7 +6944,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5837,7 +6946,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      }
      // Disk unit objects key on each unit's full C text (see cache.rs):
@@ -15916,7 +15922,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      // compiler, so a hit can never serve an object whose C differs. The
      // C is already built here for every unit in `todo`, so the key costs
      // one hash per unit.
-@@ -5847,7 +6954,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5847,7 +6956,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
      let keys: Vec<Option<String>> = match &disk_cache {
@@ -15925,7 +15931,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
          None => vec![None; units.len()],
      };
      // The units move into the miss list, and their C is freed before the
-@@ -5866,7 +6973,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5866,7 +6975,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              miss_keys.push(key);
          }
      }
@@ -15934,7 +15940,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
          caches.objects = None;
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
-@@ -5883,10 +6990,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5883,10 +6992,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      caches.objects = Some(req.debug);
      t.lap("tcc compile");
      let all_base: Vec<PathBuf> = [1, 2, 3, LOC_UNIT].into_iter().chain(link_fn_units.iter().copied()).map(base_obj).collect();
@@ -15955,7 +15961,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      } else {
          // The base library lives in a persistent dir under a content name
          // (see `resolve_base_dir`): the executable loads it by absolute
-@@ -5901,18 +7016,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5901,18 +7018,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
          let base = if rebuild_base {
              caches.base_gen += 1;
@@ -15996,7 +16002,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
                      install_base(&tmp, &base_dir.join(&soname))?;
                      if !caches.base_files.contains(&soname) {
                          caches.base_files.push_back(soname);
-@@ -5922,24 +7050,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5922,24 +7052,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              if built.is_err() {
                  let _ = std::fs::remove_file(&tmp);
              }
@@ -16028,7 +16034,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
              built
          } else {
              Ok(())
-@@ -5958,8 +7087,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5958,8 +7089,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // a small grace count while no known output file still references them. A binary the user
      // kept keeps its base; one that was overwritten or deleted does not. A running program
      // keeps its mapped copy after unlink.
@@ -16039,7 +16045,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
          if let Some(base_dir) = caches.base_dir.clone() {
              record_base_user(&base_dir, &soname, &req.out);
          }
-@@ -6034,7 +7163,7 @@ mod tests {
+@@ -6034,7 +7165,7 @@ mod tests {
      /// is installed, and a workspace file relative to the workspace root.
      #[test]
      fn location_paths_do_not_hold_the_install_path() {
@@ -16048,7 +16054,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
          let at = |lust: &str, p: &str| location_path(&format!("{lust}{p}"), &Path::new(lust).join("library"), Some(Path::new("/ws")), &client);
          for lust in ["/opt/lust", "/home/u/tools/lust-0.2"] {
              assert_eq!(at(lust, "/library/deps/bumpalo/src/lib.rs"), "library/deps/bumpalo/src/lib.rs");
-@@ -6058,6 +7187,66 @@ mod tests {
+@@ -6058,6 +7189,66 @@ mod tests {
          panic!("{}: still busy", bin.display())
      }
  
@@ -16115,7 +16121,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed2
      /// The base sweep never deletes a live owner's base (it may be a live
      /// session's current base, found by fuzz seed 7 multi when a guard
      /// session's first-build sweep deleted the warm session's base), but
-@@ -6417,10 +7606,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
+@@ -6417,10 +7608,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
              max_errors: 20,
              run_args: None,
              harness: false, cc: false,
@@ -17005,10 +17011,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..7a0b81907838c893db5c38b1445cc1c6
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5f4bd94596f698a7b0da47c2d344a5ef266a1875
+index 0000000000000000000000000000000000000000..78e6d23724444e64fd0a3f106fcce3953c436ff3
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,281 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -17266,6 +17272,9 @@ index 0000000000000000000000000000000000000000..5f4bd94596f698a7b0da47c2d344a5ef
 +/// The provider must finish semantic/ABI admission before publishing a def.
 +/// A provider error is a compiler failure, never a complementary fallback.
 +pub trait Definitions {
++    /// Direct Cargo metadata inputs opened and retained during admission.
++    /// Excludes transitive graph search, host macros and archive code.
++    fn direct_metadata_work(&self) -> (usize, usize) { (0, 0) }
 +    /// An executable must issue direct Rust ABI calls for these imports.
 +    fn requires_import_llvm(&self) -> bool { false }
 +    /// Name decoded from an artifact supplied for an actual Cargo unit.

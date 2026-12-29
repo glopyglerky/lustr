@@ -924,8 +924,12 @@ fn compile_guarded(entry: &mut Entry, req: &Request, jobs: &mut GuardJobs) -> Re
             // next independent request to repair it without replacing native
             // state; existing owners validate their own generation refresh.
             if entry.library.as_ref().is_some_and(|owner| owner.is_err()) { entry.library = None; }
-            if entry.library.is_none(){entry.library=Some(crate::public_library::Owner::new(req));}
+            // Opening already validates the SDK and the complete input graph.
+            // Refresh only retained generations, before entering preparation.
+            let retained = entry.library.is_some();
+            if !retained { entry.library = Some(crate::public_library::Owner::new(req)); }
             match entry.library.as_mut().unwrap() {
+                Ok(owner) if !retained => Attempt::Compiled(owner.compile(req, &mut entry.session)),
                 Ok(owner)=>match owner.refresh_imports(req) {
                     Ok(())=>Attempt::Compiled(owner.compile(req,&mut entry.session)),
                     Err(error)=>Attempt::InputFailure(crate::public_library::failed(req,&error)),

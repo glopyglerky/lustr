@@ -78,6 +78,7 @@ pub(super) struct Identity {
     pub suffix: String,
 }
 
+#[derive(Clone)]
 pub(super) struct Import {
     pub(super) facts: Arc<CargoDefinitions>,
     pub(super) stamp: Stamp,
@@ -86,11 +87,11 @@ pub(super) struct Import {
     pub(super) code_free: bool,
     pub(super) dependencies: Vec<Identity>,
     pub(super) pending_exports: Vec<(String, usize, usize, PublicKind)>,
-    pub(super) public_items: std::collections::BTreeMap<usize, (PublicKind, u64)>,
+    pub(super) public_items: Arc<std::collections::BTreeMap<usize, (PublicKind, u64)>>,
     pub(super) artifact_identity: String,
     pub(super) metadata: Arc<[u8]>,
     pub(super) embedded_archive: Option<Arc<[u8]>>,
-    pub(super) scalar: Option<lustr_metadata_encoder::ScalarImport>,
+    pub(super) scalar: Option<Arc<lustr_metadata_encoder::ScalarImport>>,
     // Some(empty) is still a driver-supplied interface. Provenance must
     // survive a cache hit even when no extra SDK files were opened.
     interface_inputs: Option<Vec<(PathBuf, Stamp)>>,
@@ -99,34 +100,55 @@ pub(super) struct Import {
 impl Import {
     pub(super) fn read_for_library_at(
         request: &ExternMetadata, installed: &Installed, search_paths: &[PathBuf], index: def::CrateId,
-        sdk: &Sdk, standard: Option<&Sdk>,
+        sdk: &Sdk, standard: Option<&Sdk>, previous: Option<&Self>,
     ) -> Result<Self, super::ImportFailure> {
         Self::read_with_interface(request, sdk, standard, index,
-            false, Some((&installed.metadata_reader, search_paths, false)))
+            false, Some((&installed.metadata_reader, search_paths, false)), previous)
     }
 
     pub(super) fn read(
         request: &ExternMetadata, sdk: &Sdk, standard: Option<&Sdk>, index: def::CrateId,
         executable: bool,
     ) -> Result<Self, String> {
-        Self::read_with_interface(request, sdk, standard, index, executable, None)
+        Self::read_with_interface(request, sdk, standard, index, executable, None, None)
             .map_err(|error| error.message().to_owned())
     }
 
     pub(super) fn read_for_cargo(
         request: &ExternMetadata, sdk: &Sdk, standard: Option<&Sdk>, index: def::CrateId, reader: &MetadataReader,
-        search_paths: &[PathBuf], linking: bool,
+        search_paths: &[PathBuf], linking: bool, previous: Option<&Self>,
     ) -> Result<Self, super::ImportFailure> {
-        Self::read_with_interface(request, sdk, standard, index, true, Some((reader, search_paths, linking)))
+        Self::read_with_interface(request, sdk, standard, index, true, Some((reader, search_paths, linking)), previous)
     }
 
     fn read_with_interface(
         request: &ExternMetadata, sdk: &Sdk, standard: Option<&Sdk>, index: def::CrateId,
-        executable: bool, reader: Option<(&MetadataReader, &[PathBuf], bool)>,
+        executable: bool, reader: Option<(&MetadataReader, &[PathBuf], bool)>, previous: Option<&Self>,
     ) -> Result<Self, super::ImportFailure> {
         let path = &request.artifact;
         let before = stamp(path)?;
+        // Retain only direct native facts from this owner's SDK and mode.
+        // Resolved reexports carry graph-local DefIds and must be joined anew.
+        // A driver query, even an empty one, never supplies a native cache hit.
+        let previous = previous.filter(|old| {
+            old.interface_inputs.is_none() && !old.facts.transitive
+                && old.facts.imported_exports.is_empty() && old.pending_exports.is_empty()
+                && old.facts.index == index && old.facts.alias == request.alias
+                && path.as_os_str() == std::ffi::OsStr::new(&old.artifact_identity)
+                && old.scalar.is_none() == executable
+        });
+        if let Some(old) = previous && old.stamp == before {
+            return Ok(old.clone());
+        }
         let bytes: Arc<[u8]> = std::fs::read(path).map_err(|e| format!("read extern input {}: {e}", path.display()))?.into();
+        // Cargo can replace a file with identical bytes. For --extern=.rlib
+        // compare the entire archive, including code outside the metadata.
+        if let Some(old) = previous
+            && old.embedded_archive.as_ref().unwrap_or(&old.metadata).as_ref() == bytes.as_ref()
+        {
+            if stamp(path)? != before { return Err("extern changed during revalidation".into()); }
+            return Ok(Self { stamp: before, ..old.clone() });
+        }
         // A library can also receive an explicit archive through --extern.
         // Use the supplied bytes, never a neighboring metadata sidecar.
         let from_archive = path.extension().is_some_and(|ext| ext == "rlib");
@@ -183,7 +205,7 @@ impl Import {
             return Err("extern metadata filename or generation changed".into());
         }
         let scalar = if executable { None } else {
-            Some(lustr_metadata_encoder::ScalarImport::from_graph_node(&leaf))
+            Some(Arc::new(lustr_metadata_encoder::ScalarImport::from_graph_node(&leaf)))
         };
         let functions = leaf
             .functions
@@ -309,7 +331,7 @@ impl Import {
                 code_free,
                 dependencies,
                 pending_exports: leaf.imported_exports.iter().map(|&(name, dep, slot, kind)| (name.into(), dep, slot, kind)).collect(),
-                public_items: leaf.public_items,
+                public_items: Arc::new(leaf.public_items),
                 artifact_identity: path.to_str().ok_or("extern metadata path is not Unicode")?.into(),
                 metadata: if from_archive { Arc::from(data) } else { bytes.clone() },
                 embedded_archive: from_archive.then_some(bytes),
