@@ -346,26 +346,32 @@ pub(crate) fn complete_types(
     let records = declarations.into_iter().map(|(item, record)| complete_record(p, item, record, &slots))
         .collect::<Result<Vec<_>, _>>()?;
     let mut constants = Vec::new();
+    let mut constant_slots = BTreeMap::new();
     let unsupported = Error::Unintegrated("unrepresented constant declaration or initializer");
     let mismatch = || Error::Failed("checked constant identity changed");
     for item in &p.ast.items {
         let ast::ItemKind::Const(c) = &item.kind else { continue; };
         let (Some(name), Some(value)) = (c.name, c.value) else { return Err(unsupported); };
-        let text = p.interner.get(name);
-        if !matches!(item.vis, ast::Vis::Public | ast::Vis::Private)
+        let file = c.name_span.file;
+        let Some(text) = map.text(file).and_then(|src| src.get(c.name_span.lo as usize..c.name_span.hi as usize))
+            else { return Err(unsupported); };
+        if item.span.file != file || c.name_span.ctxt != diag::CtxtId::ROOT
+            || file.0 == 0 && text != p.interner.get(name)
+            || !matches!(item.vis, ast::Vis::Public | ast::Vis::Private)
             || !text.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
         { return Err(unsupported); }
         let index = *p.const_names.get(&name).ok_or_else(mismatch)? as usize;
         let checked = p.consts.get(index).ok_or_else(mismatch)?;
         let id = p.const_defs.get(index).ok_or_else(mismatch)?;
         if id.krate != p.krate || checked.name != name
-            || id.hash != def::item_hash(p.stable_crate, &[], def::DefKind::Const, text, 0)
+            || id.hash != def::item_hash(p.stable_crate, &[], def::DefKind::Const, p.interner.get(name), 0)
+            || constant_slots.insert(*id, constants.len()).is_some()
             || checked.qualif != ty::constqual::Qualif::NONE {
             return Err(mismatch());
         }
         let ty = scalar_type(p.tys.kind(checked.ty))?;
         let Some(bits) = scalar_bits(ty, &checked.value) else { return Err(unsupported); };
-        let docs = item.attrs.iter().map(|attr| doc_comment(p, source, attr)).collect::<Result<_, _>>()?;
+        let docs = item.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
         constants.push(Constant {
             public: item.vis == ast::Vis::Public, docs,
             definition: NamedDefinition { name: text.into(), name_span: c.name_span, span: item.span },
@@ -386,7 +392,7 @@ pub(crate) fn complete_types(
     // A file module owns a distinct namespace in both the native resolver
     // and Rust metadata, even if every public child is also reexported.
     if map.file_count() > 1 {
-        if !records.is_empty() || !constants.is_empty() || !p.shipped_ranges.is_empty() {
+        if !p.shipped_ranges.is_empty() || records.iter().any(|r| r.definition.span.file.0 != 0) {
             return Err(UNSUPPORTED);
         }
         modules.sources = map.clone();
@@ -406,11 +412,21 @@ pub(crate) fn complete_types(
                     let BindState::One(binding) = binding else { return Err(UNSUPPORTED); };
                     let Target::Def(id) = binding.target else { return Err(UNSUPPORTED); };
                     let info = tables.def_info.get(&id).ok_or(UNSUPPORTED)?;
-                    if info.module.0 as usize != i || id.krate != p.krate || !matches!(info.kind, crate::resolve::imports::ResKind::Fn) {
-                        return Err(UNSUPPORTED);
-                    }
-                    let f = p.local_def(id.hash).filter(|&f| p.def_id(f) == id).ok_or(UNSUPPORTED)?;
-                    let span = p.fn_def(f).name_span;
+                    if info.module.0 as usize != i || id.krate != p.krate { return Err(UNSUPPORTED); }
+                    use crate::resolve::imports::ResKind;
+                    let span = match info.kind {
+                        ResKind::Fn => {
+                            let f = p.local_def(id.hash).filter(|&f| p.def_id(f) == id).ok_or(UNSUPPORTED)?;
+                            p.fn_def(f).name_span
+                        }
+                        ResKind::Const => {
+                            let c = &constants[*constant_slots.get(&id).ok_or(UNSUPPORTED)?];
+                            if c.definition.name != p.interner.get(original)
+                                || c.public != matches!(info.vis, VisKind::Pub) { return Err(UNSUPPORTED); }
+                            c.definition.name_span
+                        }
+                        _ => return Err(UNSUPPORTED),
+                    };
                     if span.file.0 == 0 || file.replace(span.file).is_some_and(|prior| prior != span.file)
                         || modules.members.insert(id, (span.file.0 - 1, p.interner.get(original).into())).is_some() {
                         return Err(UNSUPPORTED);
@@ -426,6 +442,10 @@ pub(crate) fn complete_types(
         }
         modules.declarations.sort_unstable_by_key(|(file, ..)| *file);
         if seen.len() + 1 != map.file_count() { return Err(UNSUPPORTED); }
+        for (id, &slot) in &constant_slots {
+            let file = constants[slot].definition.span.file.0;
+            if modules.members.get(id).map(|m| m.0) != file.checked_sub(1) { return Err(UNSUPPORTED); }
+        }
     }
     let mut origins = BTreeMap::new();
     for &(module, name, span) in &tables.public_imports {
@@ -475,10 +495,8 @@ pub(crate) fn complete_types(
                 ExportTarget::Record(slot as usize)
             } else if let Some(local) = p.local_def(id.hash).filter(|&f| p.def_id(f) == id) {
                 ExportTarget::Function(p.disk_id(local))
-            } else if let Some(slot) = p.const_by_def(id) {
-                let original = p.interner.get(p.consts[slot as usize].name);
-                let Some(i) = constants.iter().position(|c| c.definition.name == original) else { return Err(UNSUPPORTED); };
-                ExportTarget::Constant(i)
+            } else if let Some(&slot) = constant_slots.get(&id) {
+                ExportTarget::Constant(slot)
             } else {
                 return Err(UNSUPPORTED);
             };
@@ -975,7 +993,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                 }
                 inline_never = true;
             } else {
-                docs.push(doc_comment(p, prepared.source(), attr)?);
+                docs.push(doc_comment(p, prepared.source_map(), function.name_span.file, attr)?);
             }
         }
         if info.params.len() != function.params.len() + parameters.len()
@@ -1071,7 +1089,16 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
     }
     functions.sort_by_key(|function| (function.span.file.0, function.span.lo));
     if let Some(modules) = modules {
-        let Some(Types::Items { reexports, .. }) = types else { unreachable!() };
+        let Some(Types::Items { constants, reexports, .. }) = types else { unreachable!() };
+        let constant_exports: BTreeSet<_> = reexports.iter().filter_map(|r| match r.target {
+            ExportTarget::Constant(slot) => Some(slot), _ => None,
+        }).collect();
+        for (slot, c) in constants.iter().enumerate() {
+            if c.public && c.definition.span.file.0.checked_sub(1).is_some_and(|i| !modules.declarations[i as usize].2)
+                && !constant_exports.contains(&slot) {
+                return Err(Error::Unintegrated("unexported module constant requires reachability and lint metadata"));
+            }
+        }
         let exports: BTreeSet<_> = reexports.iter().filter_map(|r| match r.target {
             ExportTarget::Function(id) => Some(id), _ => None,
         }).collect();
@@ -1230,18 +1257,19 @@ fn inline_never_attribute(program: &check::collect::Program, attr: &ast::Attr) -
         && matches!(value.tok, Tok::Ident(symbol, false) if program.interner.get(symbol) == "never")
 }
 
-fn doc_comment(program: &check::collect::Program, source: &str, attr: &ast::Attr) -> Result<DocComment, Error> {
+fn doc_comment(program: &check::collect::Program, map: &diag::SourceMap, file: diag::FileId, attr: &ast::Attr) -> Result<DocComment, Error> {
     use crate::lexer::{Tok, TokenTree};
     let unsupported = Error::Unintegrated("attribute requires cross-crate metadata beyond a source doc comment");
     let [name] = attr.path.as_slice() else { return Err(unsupported); };
     if program.interner.get(name.name) != "doc" || !matches!(attr.style, ast::AttrStyle::Outer)
-        || attr.span.file != diag::FileId(0) || attr.span.ctxt != diag::CtxtId::ROOT
+        || attr.span.file != file || attr.span.ctxt != diag::CtxtId::ROOT
     {
         return Err(unsupported);
     }
     let ast::AttrInput::List(_, tokens) = &attr.input else { return Err(unsupported); };
     let [TokenTree::Token(eq), TokenTree::Token(literal)] = tokens.as_slice() else { return Err(unsupported); };
     let Tok::DocStr(index) = literal.tok else { return Err(unsupported); };
+    let Some(source) = map.text(file) else { return Err(unsupported); };
     let Some(text) = source.get(attr.span.lo as usize..literal.span.hi as usize) else { return Err(unsupported); };
     if eq.tok != Tok::Eq || !(text.starts_with("///") || text.starts_with("/**") && text.ends_with("*/")) {
         return Err(unsupported);

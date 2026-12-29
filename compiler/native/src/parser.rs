@@ -28,6 +28,15 @@ fn not_yet(code: &'static str, span: Span, what: &str) -> Diag {
     diag::not_yet(code, span, what).requiring_rust_complement()
 }
 
+pub(crate) fn unsafe_lint(span: Span, operation: &str) -> Diag {
+    Diag::new("L0404", span, operation, "The active unsafe_code lint forbids this operation.")
+}
+
+pub(crate) fn denies_unsafe(attrs: &[Attr], interner: &Interner) -> bool {
+    attrs.iter().any(|attr| matches!(attr.path.as_slice(), [name] if matches!(interner.get(name.name), "deny" | "forbid"))
+        && attrs::contains_unsafe_code(attr, interner))
+}
+
 fn unsafe_error(span: Span) -> Diag {
     Diag::new("L0404", span, "`unsafe` is not supported", "Remove the unsafe code.")
         .requiring_rust_complement()
@@ -2180,7 +2189,9 @@ impl<'a> Parser<'a> {
         }
         let has_qual = qual.is_const || qual.is_async || qual.is_unsafe || qual.abi.is_some();
         let kind = match self.peek() {
-            Tok::Fn if has_qual && !((qual.is_const != qual.is_async) && !qual.is_unsafe && qual.abi.is_none()) && !self.cfg_syntax => {
+            Tok::Fn if has_qual && !((qual.is_const != qual.is_async) && !qual.is_unsafe && qual.abi.is_none())
+                && !(cfg!(feature = "exclusive-native") && qual.is_unsafe && !qual.is_const && !qual.is_async && qual.abi.is_none())
+                && !self.cfg_syntax => {
                 return Err(if qual.is_async {
                     async_error(start)
                 } else if qual.is_unsafe {
@@ -2191,6 +2202,12 @@ impl<'a> Parser<'a> {
             }
             Tok::Fn => {
                 let mut def = self.fn_def_inner_mode(false, qual.is_async && !self.cfg_syntax)?;
+                if qual.is_unsafe && !self.cfg_syntax {
+                    if self.forbid_unsafe { return Err(unsafe_lint(start, "declaration of an unsafe function")); }
+                    if parsed.is_test || self.interner.get(def.name) == "main" || !def.generics.params.is_empty() || def.variadic {
+                        return Err(not_yet(C_CORE, start, "unsafe entry points, test functions or generic signatures"));
+                    }
+                }
                 def.is_test = parsed.is_test;
                 def.vis = vis.clone();
                 // `fn_def` seeded `attrs` with the enclosing scopes' allows.
@@ -4036,6 +4053,7 @@ impl<'a> Parser<'a> {
             let brace_mac = self.cfg_syntax && self.at_brace_macro_call();
             let mut block_like = labeled
                 || const_block
+                || cfg!(feature = "exclusive-native") && self.peek() == Tok::Unsafe
                 || brace_mac
                 || matches!(self.peek(), Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For | Tok::LBrace);
             // A statement (or block tail) block may carry inner attributes.
@@ -4043,7 +4061,7 @@ impl<'a> Parser<'a> {
             let expr = if block_like {
                 // A labeled block-like statement ends at its block too:
                 // `'a: { .. } [x]` is two statements, not an index.
-                let e = if labeled {
+                let e = if labeled || self.peek() == Tok::Unsafe {
                     self.primary(false, true)?
                 } else if brace_mac {
                     self.primary(false, false)?
@@ -5705,6 +5723,11 @@ impl<'a> Parser<'a> {
             Tok::Unsafe if self.cfg_syntax => {
                 self.bump();
                 Expr::Block(self.block()?)
+            }
+            Tok::Unsafe if cfg!(feature = "exclusive-native") => {
+                if self.forbid_unsafe { return Err(unsafe_lint(start, "usage of an `unsafe` block")); }
+                self.bump();
+                Expr::UnsafeBlock(self.block()?)
             }
             Tok::Unsafe => return Err(unsafe_error(start)),
             Tok::Async if self.cfg_syntax => {

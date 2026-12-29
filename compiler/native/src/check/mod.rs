@@ -1907,6 +1907,9 @@ struct LoopCtx {
 }
 
 struct Ctx<'p> {
+    // Lexical permission never comes from the callee or the caller's caller.
+    // Each new body starts outside a block, including an unsafe fn body.
+    in_unsafe_block: bool,
     p: &'p Program,
     f: &'p FnInfo,
     /// The crate's recursion limit (128 unless `#![recursion_limit]`):
@@ -2539,6 +2542,7 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode, 
     let n_exprs = (def.exprs.1 - def.exprs.0) as usize;
     let n_pats = (def.pats.1 - def.pats.0) as usize;
     let mut cx = Ctx {
+        in_unsafe_block: false,
         p,
         f,
         recursion_limit: where_overflow::recursion_limit(p),
@@ -2739,6 +2743,9 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode, 
     // A template body keeps its `Param` types: the store answers
     // the structural trait queries on them from the env (`Tys::env`).
     cx.tys.env = p.gx.fn_scopes.get(fid.0 as usize).map_or(&[], |fs| fs.env.as_slice());
+    if def.qual.is_unsafe && cx.unsafe_denied() {
+        cx.errs.push(crate::parser::unsafe_lint(def.name_span, "declaration of an unsafe function"));
+    }
     let mut pi = 0;
     if let Some(sp) = &def.self_param {
         let l = cx.add_local(p.known.self_value, f.params[0], sp.mutable, sp.span);
@@ -3226,6 +3233,21 @@ impl<'p> Ctx<'p> {
     /// crate (the parser copies those scopes' lint attributes onto the fn).
     fn lint_lifted(&self, names: &[&str]) -> bool {
         deny_lints::leveled(self.p, &self.f.def(&self.p.ast).attrs, names)
+    }
+
+    fn unsafe_denied(&self) -> bool {
+        let def = self.f.def(&self.p.ast);
+        let denied = |attrs: &[ast::Attr]| crate::parser::denies_unsafe(attrs, &self.p.interner);
+        if let Some(tables) = &self.p.resolved {
+            let mut current = Some(self.module);
+            while let Some(id) = current {
+                let module = &tables.modules[id.0 as usize];
+                if module.deny_unsafe { return true; }
+                current = module.parent;
+            }
+        }
+        denied(&self.p.ast.inner_attrs) || denied(&def.attrs)
+            || def.body.is_some_and(|b| denied(&self.p.ast.block(b).inner_attrs))
     }
 
     fn tn(&self, t: Ty) -> String {
@@ -3974,6 +3996,10 @@ impl<'p> Ctx<'p> {
     /// mono), and its `FnDef` carries those args. Qualified paths
     /// (`<S as Tr>::mk`) to generic fns are not supported yet.
     fn fn_value_ty(&mut self, e: ExprId, f: LocalDefId, span: Span) -> Ty {
+        if self.p.fn_def(f).qual.is_unsafe {
+            self.err("L0404", span, "unsafe function values require an unsafe function pointer type", "Use a direct call inside an unsafe block.");
+            return ERROR;
+        }
         self.reject_track_caller_value(f, span);
         self.reject_type_outlives_value(f, span);
         if let Some(Some(tmpl)) = self.p.gx.fn_templates.get(f.0 as usize).cloned() {
@@ -9289,6 +9315,15 @@ impl<'p> Ctx<'p> {
                 self.lifetime_turbofish(segs);
                 self.path_expr(e, segs, span)
             }
+            Expr::UnsafeBlock(b) => {
+                if self.unsafe_denied() {
+                    self.errs.push(crate::parser::unsafe_lint(span, "usage of an `unsafe` block"));
+                }
+                let previous = std::mem::replace(&mut self.in_unsafe_block, true);
+                let result = self.block(*b, expected);
+                self.in_unsafe_block = previous;
+                result
+            }
             Expr::Block(b) => {
                 if let Some(tail) = p.ast.block(*b).tail
                     && self.hinted.contains(&e)
@@ -10057,6 +10092,18 @@ impl<'p> Ctx<'p> {
                 let t = self.resolve(t);
                 match self.kind(t) {
                     TyKind::Ref(_, _, x) => x,
+                    TyKind::RawPtr(_, x) if cfg!(feature = "exclusive-native") => {
+                        if !self.in_unsafe_block {
+                            self.err("E0133", span, "dereference of raw pointer is unsafe and requires unsafe block",
+                                "Check validity and alignment before dereferencing the pointer.");
+                        }
+                        if !matches!(self.kind(x), TyKind::Bool | TyKind::Char | TyKind::Int(_)) {
+                            self.err("L0404", span, "raw pointer dereference requires a supported scalar pointee",
+                                "Non-scalar pointer operations need additional representation checks.");
+                            return ERROR;
+                        }
+                        x
+                    }
                     TyKind::Error => ERROR,
                     // `String` and `Vec<T>` deref to `str` and
                     // `[T]` (their std `Deref` impls), as a method
@@ -10613,7 +10660,7 @@ impl<'p> Ctx<'p> {
             }
             Expr::QPath { self_ty, trait_path, segs } => self.qpath_value(e, *self_ty, trait_path, segs, span),
             // AST v2 expression forms the parser still rejects.
-            Expr::Await(_) | Expr::AsyncBlock { .. } | Expr::UnsafeBlock(_) | Expr::MacroCall(_) => ERROR,
+            Expr::Await(_) | Expr::AsyncBlock { .. } | Expr::MacroCall(_) => ERROR,
         }
     }
 
@@ -14993,6 +15040,10 @@ impl<'p> Ctx<'p> {
                 BOOL
             }
             Res::Fn(f) => {
+                if p.fn_def(f).qual.is_unsafe && !self.in_unsafe_block {
+                    self.err("E0133", span, "call to unsafe function is unsafe and requires unsafe block",
+                        "Check the function's safety requirements at this call site.");
+                }
                 // Path calls such as `Type::method(x)` pass `self` explicitly, so all params apply.
                 if let Some(Some(tmpl)) = p.gx.fn_templates.get(f.0 as usize).cloned() {
                     let explicit = self.explicit_path_args(callee, f);

@@ -178,7 +178,6 @@ pub(crate) fn encode(
     let mut members = alloc::vec![Vec::new(); input.modules.len()];
     // File modules have a type namespace DefKey. Both the function's
     // DefPathHash and its v0 symbol descend from that same module.
-    let first_module = next_id + input.constants.len() as u32 + input.reexports.len() as u32;
     for (n, function) in input.functions.iter().enumerate() {
         let index = first_function + n as u32;
         let mut receiver = None;
@@ -215,6 +214,7 @@ pub(crate) fn encode(
         }
     }
 
+    let first_module = next_id + (inherent.len() + input.constants.len() + input.reexports.len()) as u32;
     let sources = core::iter::once((input.source_path, input.source))
         .chain(input.modules.iter().map(|module| (module.path, module.source)));
     let (files, normalized_positions): (Vec<_>, Vec<_>) = sources.map(|(path, source)| {
@@ -275,33 +275,45 @@ pub(crate) fn encode(
     if !input.records.is_empty() {
         projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children, first_record, input.records, sdk)?;
     }
-    // Root constants use the original value namespace and a zero-argument
+    // Constants use the original value namespace and a zero-argument
     // CTFE body. They have no runtime symbol, codegen unit or archive member.
     for (ordinal, constant) in input.constants.iter().enumerate() {
         let index = next_id + inherent.len() as u32 + ordinal as u32;
         let item = &constant.definition;
-        let hash = function_path_hash(stable_id, &item.name);
+        let (parent, owner) = match item.span.file.checked_sub(1) {
+            Some(slot) => {
+                let module = &input.modules[slot as usize];
+                members[slot as usize].push(index);
+                (first_module + slot, crate::identity::type_path_hash(stable_id, &module.definition.name))
+            }
+            None => {
+                children.push(index);
+                (0, stable_id)
+            }
+        };
+        let hash = function_path_hash(owner, &item.name);
         if path_map.insert(&hash, &index).is_some() {
             return Err("metadata constant DefPathHash collision".into());
         }
-        children.push(index);
         let i = index as usize;
         cx.table("def_path_hashes").set(i, &hash.to_le_bytes());
         cx.fact("def_keys", i, |cx| {
-            cx.opaque.emit_u8(1); cx.local_def(0);
+            cx.opaque.emit_u8(1); cx.local_def(parent);
             cx.opaque.emit_u8(6); cx.symbol(&item.name); cx.opaque.emit_u32(0);
         });
         cx.table("def_kind").set(i, &[13]); // DefKind::Const in pinned table.rs
         cx.fact("def_span", i, |cx| cx.span(item.span));
         cx.fact("def_ident_span", i, |cx| cx.span(item.name_span));
-        if constant.public { cx.doc_comments(i, &constant.docs); }
+        // A privacy diagnostic can query attributes of an inaccessible definition.
+        // Even an empty list must be present in the metadata table.
+        cx.doc_comments(i, &constant.docs);
         // rustc_middle::mir::ConstQualifs. The value was admitted only
         // after checking primitive type, canonical bits and Qualif::NONE.
         // No interior mutability, drop, non-const drop or error taint.
         cx.fact("mir_const_qualif", i, |cx| cx.opaque.emit_raw_bytes(&[0; 4]));
         cx.fact("visibility", i, |cx| {
             cx.opaque.emit_u8(if constant.public { 0 } else { 1 });
-            if !constant.public { cx.local_def(0); }
+            if !constant.public { cx.local_def(parent); }
         });
         cx.fact("generics_of", i, |cx| cx.opaque.emit_raw_bytes(&[0; 7]));
         cx.fact("explicit_clauses_of", i, |cx| cx.opaque.emit_raw_bytes(&[0; 2]));

@@ -8139,3 +8139,120 @@ fn cargo_native_public_file_modules_are_namespaces_not_root_bindings() {
     f.source("src/main.rs", &app.replace("storage::grant", "reserve"));
     f.compare_library_readers("alias", "policy", "model", &main, &exe, b"42 43 42\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_checks_unsafe_permissions_through_edits_and_proof_requests() {
+    let f = Fixture::new("unsafe-permissions");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
+    f.source("Cargo.toml", "[package]\nname='permissions'\nversion='0.1.0'\nedition='2024'\n[workspace]\n");
+    let main = "src/main.rs";
+    let original = "fn get() -> u64 { 42 } fn main() { println!(\"{}\", get()); }";
+    f.source(main, original);
+    let cargo = || {
+        let mut cmd = f.native_cargo();
+        cmd.env("LUST_DAEMON_IDLE", "120").env("CARGO_PROFILE_DEV_DEBUG", "0");
+        cmd
+    };
+    f.succeeds("lock", cargo().args(["generate-lockfile", "--offline"]));
+    let run = |label: &str| {
+        let out = f.succeeds(label, cargo().args(["run", "--frozen"]));
+        assert_eq!(out.stdout, b"42\n");
+    };
+    run("initial");
+    let qualified = format!("unsafe {original}");
+    for (name, source, expected) in [
+        ("qualifier-only", qualified.as_str(), "E0133"),
+        ("deref", "fn load(p: *const u64) -> u64 { *p } fn main() {}", "E0133"),
+        ("const-write", "fn bad(mut p: *const u64) { unsafe { *p = 1; } } fn main() {}", "E0594"),
+        ("const-borrow", "fn bad(mut p: *const u64) { unsafe { let _r = &mut *p; } } fn main() {}", "E0596"),
+        ("scope", "unsafe fn g() {} fn main() { unsafe { g(); } g(); }", "E0133"),
+        ("alias", "unsafe fn g() {} use g as f; fn main() { f(); }", "E0133"),
+        ("pointer", "unsafe fn g() {} fn main() { let _f: fn() = g; }", "unsafe function"),
+        ("item", "#[deny(unsafe_code)] unsafe fn g() {} fn main() {}", "unsafe"),
+        ("body", "#[deny(unsafe_code)] fn main() { let _ = unsafe { 42 }; }", "unsafe"),
+        ("statement", "fn main() { #[deny(unsafe_code)] let _ = unsafe { 42 }; }", "unsafe"),
+        ("inner", "fn main() { { #![deny(unsafe_code)] let _ = unsafe { 42 }; } }", "unsafe"),
+        ("module", "#[deny(unsafe_code)] mod m { pub fn f() { let _ = unsafe { 42 }; } } fn main() { m::f(); }", "unsafe"),
+    ] {
+        f.source(main, source);
+        let invalid = f.invoke(name, cargo().args(["build", "--frozen"]));
+        let stderr = String::from_utf8_lossy(&invalid.stderr);
+        assert_eq!(invalid.status.code(), Some(101), "{name}: {stderr}");
+        assert!(stderr.contains(expected) && !stderr.contains("panicked"), "{name}: {stderr}");
+        let sdk = f.invoke(&format!("oracle-{name}"), Command::new(&oracle)
+            .args(["--edition=2024", "--emit=metadata"]).arg(f.root.join(main)).arg("-o").arg(f.root.join("oracle.rmeta")));
+        assert!(!sdk.status.success(), "{name}");
+        if expected.starts_with('E') {
+            assert!(String::from_utf8_lossy(&sdk.stderr).contains(expected), "{name}");
+        }
+    }
+    f.source(main, "fn store(p: *mut u64) { unsafe { *p = 42; } } fn main() { let mut n = 0u64; store(&mut n); println!(\"{}\", n); }");
+    run("mutable");
+    f.source(main, "unsafe fn get() -> u64 { 42 } fn main() { println!(\"{}\", unsafe { get() }); }");
+    run("explicit");
+    f.source(main, original);
+    run("repaired");
+    let log = f.root.join("proofs");
+    for (label, source) in [
+        ("unsafe-block", "fn main() { let _ = unsafe { 42u64 }; }"),
+        ("unsafe-fn", "unsafe fn get() -> u64 { 42 } fn main() {}"),
+    ] {
+        f.source(main, source);
+        let out = f.invoke(label, cargo().args(["check", "--frozen"])
+            .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure").env("LUSTR_PROOF_PATH", &log));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{label}: {stderr}");
+        assert!(stderr.contains("unsafe code requires an explicit memory and effect contract"), "{label}: {stderr}");
+        assert!(!log.exists());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_constant_modules_keep_qualified_names_and_checked_initializers() {
+    let f = Fixture::new("constant-modules");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let lib = "#![no_std]\npub mod storage;\nmod network;\npub use network::LIMIT as RATE;\npub const LIMIT: u64 = 1;\n";
+    f.source("policy/src/lib.rs", lib);
+    let storage = "policy/src/storage.rs";
+    let initial = "const BASE: u64 = 19;\n/// Local limit.\npub const LIMIT: u64 = BASE + 1;\n";
+    f.source(storage, initial);
+    f.source("policy/src/network.rs", "pub const LIMIT: u64 = 21;\n");
+    let app = "fn main() { println!(\"{} {} {}\", model::storage::LIMIT, model::RATE, model::LIMIT); }\n";
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"20 21 1\n");
+    f.source(storage, &initial.replace("19", "41"));
+    f.compare_library_readers("edited", "policy", "model", &main, &exe, b"42 21 1\n");
+    let metadata = std::fs::read_to_string(f.root.join("edited-check.stdout")).unwrap().lines().find_map(|line| {
+        let artifact: serde_json::Value = serde_json::from_str(line).ok()?;
+        if artifact["reason"] != "compiler-artifact" || artifact["target"]["name"] != "policy" { return None; }
+        artifact["filenames"].as_array()?.iter().filter_map(|p| p.as_str()).find(|p| p.ends_with(".rmeta")).map(PathBuf::from)
+    }).expect("checked policy metadata");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    for (label, path) in [("private", "storage::BASE"), ("hidden", "network::LIMIT"), ("missing", "storage::RATE")] {
+        f.source("src/main.rs", &app.replace("storage::LIMIT", path));
+        for op in ["check", "build"] {
+            let result = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            assert_eq!(result.status.code(), Some(101), "{label}-{op}");
+            assert!(!String::from_utf8_lossy(&result.stderr).contains("panicked"));
+        }
+        let result = f.invoke(&format!("{label}-sdk"), Command::new(&oracle).current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+            .args(["--edition=2024", "--emit=metadata", "--extern"]).arg(format!("model={}", metadata.display())).arg(&main));
+        assert!(!result.status.success() && String::from_utf8_lossy(&result.stderr).contains(if label=="missing" { "E0425" } else { "E0603" }));
+    }
+    f.source("src/main.rs", app);
+    f.source(storage, &initial.replace("19", "false"));
+    for op in ["check", "build"] {
+        let invalid = f.invoke(&format!("wrong-type-{op}"), f.native_cargo().args([op, "--offline"]));
+        assert_eq!(invalid.status.code(), Some(101));
+    }
+    f.source(storage, initial);
+    f.source("policy/src/lib.rs", &format!("{lib}pub struct Count<T> {{ pub n: T }}\n"));
+    f.source("src/main.rs", "fn main() { let item = model::Count { n: model::storage::LIMIT }; println!(\"{}\", item.n + model::RATE + model::LIMIT); }\n");
+    f.compare_library_readers("with-record", "policy", "model", &main, &exe, b"42\n");
+}

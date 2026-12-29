@@ -194,8 +194,8 @@ fn lint_list(level: &str, attr: &Attr, interner: &Interner) -> PResult<()> {
                 "Lust knows the `clippy` and `rustdoc` lint tools.",
             ));
         }
-        // `unsafe_code` needs no lint pass: lust rejects `unsafe`
-        // itself, so denying it can never hide a rustc reject.
+        // Check unsafe_code during parsing and body checking, once the
+        // active items and their enclosing scopes are known.
         if matches!(level, "deny" | "forbid") && tool.is_none() && path != "unsafe_code" {
             return Err(Diag::new(
                 "L0531",

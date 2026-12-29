@@ -216,6 +216,9 @@ pub struct ModuleInfo {
     pub span: Span,
     /// `#[no_implicit_prelude]` applies (inherited from the parent too).
     pub no_prelude: bool,
+    /// An explicit restriction on this module or its file. Consult ancestors
+    /// at the use site, since discovery can visit a child before its parent.
+    pub deny_unsafe: bool,
     /// The crate root module of the crate this module belongs to.
     pub krate_root: ModuleId,
     /// True when the `mod` declaration carried `#[macro_use]`.
@@ -498,7 +501,7 @@ impl ResolvedTables {
                 path: Vec::new(),
                 vis: VisKind::Pub,
                 span: Span::default(),
-                no_prelude: false,
+                no_prelude: false, deny_unsafe: false,
                 krate_root: ModuleId(0),
                 macro_use: false,
             }],
@@ -556,7 +559,7 @@ impl ResolvedTables {
             path: Vec::new(),
             vis: VisKind::Pub,
             span: Span::default(),
-            no_prelude: false,
+            no_prelude: false, deny_unsafe: false,
             krate_root: id,
             macro_use: false,
         });
@@ -666,7 +669,7 @@ impl ResolvedTables {
         let no_prelude = self.modules[parent.0 as usize].no_prelude;
         let krate_root = self.modules[parent.0 as usize].krate_root;
         let id = ModuleId(self.modules.len() as u32);
-        self.modules.push(ModuleInfo { name_span: None, parent: Some(parent), name, path, vis, span, no_prelude, krate_root, macro_use: false });
+        self.modules.push(ModuleInfo { name_span: None, parent: Some(parent), name, path, vis, span, no_prelude, deny_unsafe: false, krate_root, macro_use: false });
         self.maps.push(Default::default());
         self.module_defs.push(DefId::PLACEHOLDER);
         id
@@ -1444,7 +1447,7 @@ impl ResolvedTables {
                 h.write_u64(i as u64);
                 h.write_u64(m.parent.map_or(u64::MAX, |p| p.0 as u64));
                 h.write_u64(m.name.0 as u64);
-                h.write_u64(m.no_prelude as u64);
+                h.write_u64(m.no_prelude as u64 | ((m.deny_unsafe as u64) << 1));
                 for s in &m.path {
                     h.write_u64(s.0 as u64);
                 }

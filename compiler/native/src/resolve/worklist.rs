@@ -5058,6 +5058,7 @@ fn strip_file(
         diags.push(d);
     }
     let module = w.module;
+    tables.modules[module.0 as usize].deny_unsafe |= crate::parser::denies_unsafe(&inner, interner);
     if has_attr(&inner, "no_implicit_prelude", interner) {
         tables.modules[module.0 as usize].no_prelude = true;
         no_prelude_unsupported(&inner, interner, diags);
@@ -5164,6 +5165,8 @@ fn strip_items(
                 if let Some(&child) = list_module.get(&(fi, key.clone())) {
                     let vis = vis_from_ast(&item.vis, interner);
                     tables.modules[child.0 as usize].vis = vis;
+                    tables.modules[child.0 as usize].deny_unsafe |= crate::parser::denies_unsafe(&item.attrs, interner)
+                        || crate::parser::denies_unsafe(&m.inner_attrs, interner);
                     if has_attr(&item.attrs, "no_implicit_prelude", interner) || has_attr(&m.inner_attrs, "no_implicit_prelude", interner) {
                         tables.modules[child.0 as usize].no_prelude = true;
                         no_prelude_unsupported(&item.attrs, interner, diags);

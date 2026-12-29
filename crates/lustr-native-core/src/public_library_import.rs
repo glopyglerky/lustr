@@ -244,6 +244,7 @@ impl Import {
             imported_exports: Vec::new(), transitive: false,
             reexports: leaf.reexports.iter().map(|&(name, hash)| (name.into(), def::DefPathHash(hash))).collect(),
             constants: leaf.constants.iter().map(|c| driver::imports::ScalarConstant {
+                module: c.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
                 name: c.name.into(), hash: def::DefPathHash(c.path_hash),
                 ty: native_scalar_type(c.ty), bits: c.bits,
             }).collect(),
@@ -448,7 +449,8 @@ impl Import {
             });
         }
         let mut modules = std::collections::BTreeMap::new();
-        for (name, hash, public) in self.facts.functions.iter().filter_map(|f| f.module.as_ref()) {
+        for (name, hash, public) in self.facts.functions.iter().filter_map(|f| f.module.as_ref())
+            .chain(self.facts.constants.iter().filter_map(|c| c.module.as_ref())) {
             let name = interner.intern(name);
             if let Some(&(previous, visibility, _)) = modules.get(hash) {
                 if (previous, visibility) != (name, *public) {
@@ -487,7 +489,8 @@ impl Import {
             Ok(())
         };
         for c in &self.facts.constants {
-            bind(root, &c.name, c.hash, ResKind::Const, Namespace::Value, 1)?;
+            let module = c.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);
+            bind(module, &c.name, c.hash, ResKind::Const, Namespace::Value, 1)?;
         }
         for function in &self.facts.functions {
             let module = function.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);

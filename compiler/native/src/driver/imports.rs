@@ -39,6 +39,7 @@ pub struct CargoDefinitions {
 /// the provider's exported names and type signatures did not change.
 #[derive(PartialEq, Eq)]
 pub struct ScalarConstant {
+    pub module: Option<(String, def::DefPathHash, bool)>,
     pub name: String,
     pub hash: def::DefPathHash,
     pub ty: ScalarType,

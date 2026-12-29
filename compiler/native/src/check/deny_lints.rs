@@ -43,29 +43,29 @@ pub fn check_body(p: &Program, fid: LocalDefId, ck: &Checked) -> Option<Diag> {
         }
     }
     // The spans a statement, tail, arm, or block level covers.
-    let scoped = |names: &[&str]| -> Vec<crate::diag::Span> {
+    let scoped = |applies: &dyn Fn(&[Attr]) -> bool| -> Vec<crate::diag::Span> {
         let mut out = Vec::new();
         for &b in &blocks {
             let blk = p.ast.block(b);
-            if leveled(p, &blk.inner_attrs, names) {
+            if applies(&blk.inner_attrs) {
                 out.push(blk.span);
             }
             if let Some(t) = blk.tail
-                && leveled(p, &blk.tail_attrs, names)
+                && applies(&blk.tail_attrs)
             {
                 out.push(p.ast.expr_spans[t.0 as usize]);
             }
             for s in &blk.stmts {
                 match s {
-                    Stmt::Let { attrs, span, .. } if leveled(p, attrs, names) => out.push(*span),
-                    Stmt::Expr { expr, attrs, .. } if leveled(p, attrs, names) => out.push(p.ast.expr_spans[expr.0 as usize]),
+                    Stmt::Let { attrs, span, .. } if applies(attrs) => out.push(*span),
+                    Stmt::Expr { expr, attrs, .. } if applies(attrs) => out.push(p.ast.expr_spans[expr.0 as usize]),
                     _ => {}
                 }
             }
         }
         for i in def.exprs.0..def.exprs.1 {
             if let Expr::Match { arms, .. } = &p.ast.exprs[i as usize] {
-                for a in arms.iter().filter(|a| leveled(p, &a.attrs, names)) {
+                for a in arms.iter().filter(|a| applies(&a.attrs)) {
                     out.push(p.ast.pat_spans[a.pat.0 as usize].to(p.ast.expr_spans[a.body.0 as usize]));
                 }
             }
@@ -74,16 +74,25 @@ pub fn check_body(p: &Program, fid: LocalDefId, ck: &Checked) -> Option<Diag> {
     };
     // Whether a lint at `inner` sits in a span that levels one of `names`
     // (`scoped`, walked only when a lint would fire: most bodies have none).
-    let within = |inner: crate::diag::Span, names: &[&str]| scoped(names).iter().any(|o| o.file == inner.file && o.lo <= inner.lo && inner.hi <= o.hi);
+    let within = |inner: crate::diag::Span, applies: &dyn Fn(&[Attr]) -> bool| {
+        scoped(applies).iter().any(|o| o.file == inner.file && o.lo <= inner.lo && inner.hi <= o.hi)
+    };
+    let leveled_at = |inner, names: &[&str]| within(inner, &|attrs| leveled(p, attrs, names));
     let md_names = ["undropped_manually_drops"];
     for i in def.exprs.0..def.exprs.1 {
         let e = &p.ast.exprs[i as usize];
+        if matches!(e, Expr::UnsafeBlock(_)) {
+            let span = p.ast.expr_spans[i as usize];
+            if within(span, &|attrs| crate::parser::denies_unsafe(attrs, &p.interner)) {
+                return Some(crate::parser::unsafe_lint(span, "usage of an `unsafe` block"));
+            }
+        }
         if let Expr::Call { callee, args } = e
             && let [arg] = args.as_slice()
             && (matches!(ck.res(*callee), Res::Builtin(Builtin::MemDrop)) || matches!(ck.res(ast::ExprId(i)), Res::Builtin(Builtin::MemDrop)))
             && let Some(d) = undropped_manually_drops(p, ck, def.exprs, ast::ExprId(i), *arg)
             && !leveled(p, fn_attrs, &md_names)
-            && !within(p.ast.expr_spans[i as usize], &md_names)
+            && !leveled_at(p.ast.expr_spans[i as usize], &md_names)
         {
             return Some(d);
         }
@@ -94,7 +103,7 @@ pub fn check_body(p: &Program, fid: LocalDefId, ck: &Checked) -> Option<Diag> {
             if let Expr::Call { callee, args } = &p.ast.exprs[i as usize]
                 && let [arg] = args.as_slice()
                 && let Some(d) = discriminant_non_enum(p, ck, *callee, *arg, ast::ExprId(i))
-                && !within(d.span, &ei_names)
+                && !leveled_at(d.span, &ei_names)
             {
                 return Some(d);
             }
@@ -108,7 +117,7 @@ pub fn check_body(p: &Program, fid: LocalDefId, ck: &Checked) -> Option<Diag> {
         for s in &p.ast.block(b).stmts {
             if let Stmt::Let { pat, .. } = s
                 && let Some(d) = let_underscore_lock(p, ck, *pat)
-                && !within(d.span, &lock_names)
+                && !leveled_at(d.span, &lock_names)
             {
                 return Some(d);
             }
@@ -119,7 +128,7 @@ pub fn check_body(p: &Program, fid: LocalDefId, ck: &Checked) -> Option<Diag> {
         if let Expr::Assign { lhs, rhs } = &p.ast.exprs[i as usize]
             && matches!(p.ast.exprs[lhs.0 as usize], Expr::Underscore)
             && is_lock(p, ck, ck.ty(*rhs))
-            && !within(p.ast.expr_spans[i as usize], &lock_names)
+            && !leveled_at(p.ast.expr_spans[i as usize], &lock_names)
         {
             return Some(lock_diag(p.ast.expr_spans[lhs.0 as usize]));
         }

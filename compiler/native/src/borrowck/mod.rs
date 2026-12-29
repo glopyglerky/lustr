@@ -1438,7 +1438,7 @@ impl<'b, 'p> Ck<'b, 'p> {
         for pr in &p.proj {
             t = match *pr {
                 Proj::Deref => match tys.kind(t) {
-                    TyKind::Ref(_, _, i) => i,
+                    TyKind::Ref(_, _, i) | TyKind::RawPtr(_, i) => i,
                     _ => tys.adt_first_ty_arg(t).unwrap_or(ERROR),
                 },
                 Proj::Field(i) => {
@@ -2362,6 +2362,19 @@ impl<'b, 'p> Ck<'b, 'p> {
                             self.err("L0308", span, "cannot borrow data behind a `&` reference as mutable".into(), fix);
                         } else {
                             self.err("L0309", span, "cannot assign through a `&` reference".into(), fix);
+                        }
+                        return;
+                    }
+                    through_ref = true;
+                    t = inner;
+                }
+                (TyKind::RawPtr(m, inner), Proj::Deref) => {
+                    if !m.is_mut() {
+                        let fix = "Use a valid mutable raw pointer for mutable access.";
+                        if borrow {
+                            self.err("E0596", span, "cannot borrow data behind a `*const` pointer as mutable".into(), fix);
+                        } else {
+                            self.err("E0594", span, "cannot assign through a `*const` pointer".into(), fix);
                         }
                         return;
                     }

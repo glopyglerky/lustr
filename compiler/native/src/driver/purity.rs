@@ -752,7 +752,13 @@ impl Checked {
     }
 
     pub(super) fn record(&mut self, p: &Program, id: LocalDefId, head: u64, body: u64, ir: Option<&Body<'_>>) {
-        let result = ir.ok_or("missing checked IR").and_then(|ir| prove(p, ir));
+        let function = p.fn_def(id);
+        let result = if function.qual.is_unsafe || p.ast.exprs[function.exprs.0 as usize..function.exprs.1 as usize]
+            .iter().any(|expr| matches!(expr, crate::ast::Expr::UnsafeBlock(_))) {
+            Err("unsafe code requires an explicit memory and effect contract")
+        } else {
+            ir.ok_or("missing checked IR").and_then(|ir| prove(p, ir))
+        };
         self.facts.insert(p.disk_id(id), Fact { head, body, result });
     }
 

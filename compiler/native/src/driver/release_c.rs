@@ -44,15 +44,18 @@ fn hash64(s: &str) -> u64 {
     std::hash::Hasher::finish(&x)
 }
 
+/// One identity for a function across LLVM, release C and Cargo dev objects.
+pub(crate) fn function_id(program: &Program, id: LocalDefId) -> String {
+    let d = program.disk_id(id);
+    format!("{:016x}", hash64(&format!("{:016x}{:016x}", d.krate.0, d.hash.0)))
+}
+
 /// The stable names of `program`'s release C: each slot's fn by a hash of its
 /// `DiskDefId`, each Adt by its def hash (`d`) or instance key hash (`i`).
 pub fn names(program: &Program, fn_slot: &[u32], n_slots: usize, inst_adts: &[(u32, u64)]) -> Arc<cgen::names::Names> {
     // The names are made on the pool (7 ms on one thread for tsgo's 78k fns).
     let fn_ids: Vec<u32> = (0..fn_slot.len().min(program.fns.len()) as u32).collect();
-    let made = crate::pool::par_map(&fn_ids, |&i| {
-        let d = program.disk_id(LocalDefId(i));
-        format!("{:016x}", hash64(&format!("{:016x}{:016x}", d.krate.0, d.hash.0)))
-    });
+    let made = crate::pool::par_map(&fn_ids, |&i| function_id(program, LocalDefId(i)));
     let mut fns = vec![None; n_slots];
     for (i, name) in made.into_iter().enumerate() {
         if let Some(x) = fns.get_mut(fn_slot[i] as usize) {

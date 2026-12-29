@@ -233,6 +233,7 @@ pub struct RecordDefinition<'a> {
 
 #[derive(Debug)]
 pub struct ScalarConstant<'a> {
+    pub module: Option<(&'a str, u64, bool)>,
     pub name: &'a str,
     pub path_hash: u64,
     pub ty: crate::ScalarType,
@@ -734,6 +735,39 @@ pub fn read_cargo_crate<'a>(
     Some((index.identity, Some(projection)))
 }
 
+/// A constant belongs to its defining module even when reached via a
+/// reexport. Validate the key, visibility, value and CTFE body together.
+fn read_constant<'a>(
+    krate: &IndexedCrate<'a>, index: usize, names: &mut BTreeSet<&'a str>,
+    module: Option<(usize, &'a str, u64, bool)>,
+) -> Option<Option<ScalarConstant<'a>>> {
+    let (parent, owner) = module.map_or((0, krate.identity.stable_id), |m| (m.0, m.2));
+    let mut key = krate.record("def_keys", index)?;
+    (key.byte()? == 1 && key.leb()? == parent && key.byte()? == 6).then_some(())?;
+    let name = key.symbol()?;
+    let path_hash = crate::identity::function_path_hash(owner, name);
+    let mut visibility = krate.record("visibility", index)?;
+    let public = match visibility.byte()? {
+        0 => true,
+        1 if visibility.leb()? == parent => false,
+        _ => return None,
+    };
+    (valid_identifier(name) && names.insert(name) && key.leb()? == 0
+        && krate.value("def_path_hashes", index)? == path_hash.to_le_bytes()
+        && krate.record("generics_of", index)?.take(7)? == [0; 7]
+        && krate.record("explicit_clauses_of", index)?.take(2)? == [0; 2]).then_some(())?;
+    read_doc_comments(krate, index)?;
+    (krate.record("mir_const_qualif", index)?.take(4)? == [0; 4]).then_some(())?;
+    let ty = krate.record("type_of", index)?.scalar_type()?;
+    let crate::ScalarBody::Expression(steps) = read_const_body(krate, index, &[], ty)? else { return None; };
+    let [crate::ScalarStep::Literal(kind, bits)] = steps.as_slice() else { return None; };
+    (*kind == ty && ty.valid_bits(*bits)).then_some(())?;
+    Some(public.then(|| ScalarConstant {
+        module: module.map(|(_, name, hash, public)| (name, hash, public)),
+        name, path_hash, ty, bits: *bits,
+    }))
+}
+
 fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<ScalarCrate<'a>> {
     (krate.traits.1 == 0 && krate.trait_impls.1 == 0).then_some(())?;
     let data = krate.data;
@@ -762,13 +796,13 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     let mut private_constants = 0;
     let mut public_targets = BTreeMap::new();
     let mut private_children = BTreeSet::new();
-    let mut module_count = 0;
+    let mut leaf_count = child_count;
     let mut fields = FieldReader { krate: &krate, slots, remaining: crate::MAX_FIELD_NODES };
     for (index, kind) in inventory {
         match kind {
             [1] => {
                 // Never flatten a file module into root bindings. The
-                // module DefKey is the parent of every listed function.
+                // module DefKey is the parent of every listed value.
                 let mut key = krate.record("def_keys", index)?;
                 (key.take(3)? == [1, 0, 5]).then_some(())?;
                 let name = key.symbol()?;
@@ -790,43 +824,38 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                 let mut local_names = BTreeSet::new();
                 for _ in 0..n {
                     let id = members.leb()?;
-                    (id != 0 && indices.insert(id) && krate.value::<1>("def_kind", id)? == [12]).then_some(())?;
-                    if let Some(function) = read_callable(&krate, id, None, Some((index, name, hash, public)))? {
-                        local_names.insert(function.name).then_some(())?;
-                        public_targets.insert(id, (PublicKind::Function, function.path_hash));
-                        if !public { private_children.insert(id); }
-                        functions.push(function);
+                    (id != 0 && indices.insert(id)).then_some(())?;
+                    let module = Some((index, name, hash, public));
+                    match krate.value::<1>("def_kind", id)? {
+                        [12] => {
+                            let Some(function) = read_callable(&krate, id, None, module)? else { continue; };
+                            local_names.insert(function.name).then_some(())?;
+                            public_targets.insert(id, (PublicKind::Function, function.path_hash));
+                            functions.push(function);
+                        }
+                        [13] => {
+                            let Some(c) = read_constant(&krate, id, &mut local_names, module)? else {
+                                private_constants += 1;
+                                continue;
+                            };
+                            public_targets.insert(id, (PublicKind::Constant, c.path_hash));
+                            constants.push(c);
+                        }
+                        _ => return None,
                     }
+                    if !public { private_children.insert(id); }
                 }
-                module_count += 1;
+                // Count actual leaves when deciding whether an archive can
+                // be code-free. A namespace is neither code nor a data item.
+                leaf_count = leaf_count.checked_add(n - 1)?;
             }
             [13] => {
-                let mut key = krate.record("def_keys", index)?;
-                (key.byte()? == 1 && key.leb()? == 0 && key.byte()? == 6).then_some(())?;
-                let name = key.symbol()?;
-                let path_hash = crate::identity::function_path_hash(krate.identity.stable_id, name);
-                let mut visibility = krate.record("visibility", index)?;
-                let public = match visibility.byte()? {
-                    0 => true,
-                    1 if visibility.leb()? == 0 => false,
-                    _ => return None,
-                };
-                (valid_identifier(name) && names.insert(name) && key.leb()? == 0
-                    && krate.value("def_path_hashes", index)? == path_hash.to_le_bytes()
-                    && krate.record("generics_of", index)?.take(7)? == [0; 7]
-                    && krate.record("explicit_clauses_of", index)?.take(2)? == [0; 2]).then_some(())?;
-                read_doc_comments(&krate, index)?;
-                (krate.record("mir_const_qualif", index)?.take(4)? == [0; 4]).then_some(())?;
-                let ty = krate.record("type_of", index)?.scalar_type()?;
-                let crate::ScalarBody::Expression(steps) = read_const_body(&krate, index, &[], ty)? else { return None; };
-                let [crate::ScalarStep::Literal(kind, bits)] = steps.as_slice() else { return None; };
-                (*kind == ty && ty.valid_bits(*bits)).then_some(())?;
-                if !public {
+                if let Some(c) = read_constant(&krate, index, &mut names, None)? {
+                    public_targets.insert(index, (PublicKind::Constant, c.path_hash));
+                    constants.push(c);
+                } else {
                     private_constants += 1;
-                    continue;
                 }
-                public_targets.insert(index, (PublicKind::Constant, path_hash));
-                constants.push(ScalarConstant { name, path_hash, ty, bits: *bits });
             }
             [12] => {
                 if let Some(function) = read_scalar_function(&krate, index)? {
@@ -891,15 +920,15 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     (child_count > 0 || !krate.identity.imported_exports.is_empty()).then_some(())?;
     // Every publicly visible item in an admitted private module must
     // have been accounted for. Never expose a raw module child at root.
-    (private_children.is_empty() && (module_count == 0 || !functions.is_empty())).then_some(())?;
+    private_children.is_empty().then_some(())?;
     krate.identity.public_items = public_targets;
     krate.identity.constants = constants;
-    (data_items == 0 || !functions.is_empty() || data_items == child_count).then_some(())?;
+    (data_items == 0 || !functions.is_empty() || data_items == leaf_count).then_some(())?;
     if ordinals.iter().copied().ne(0..ordinals.len() as u32) { return None; }
     crate::valid_fields(&records.iter().map(|record| (
         record.parameters.len(), record.fields.iter().map(|(_, ty)| ty).collect(),
     )).collect::<Vec<_>>()).then_some(())?;
-    krate.identity.code_free = data_items == child_count && records.iter().all(|r| r.methods.is_empty());
+    krate.identity.code_free = data_items == leaf_count && records.iter().all(|r| r.methods.is_empty());
     krate.identity.records = records;
     krate.identity.functions = functions;
     Some(krate.identity)

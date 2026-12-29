@@ -817,7 +817,7 @@ impl<'p> Lower<'p> {
         for pr in &pl.proj {
             t = match *pr {
                 Proj::Deref => match self.kind(t) {
-                    TyKind::Ref(_, _, i) => i,
+                    TyKind::Ref(_, _, i) | TyKind::RawPtr(_, i) => i,
                     _ => self.body.tys.smart_elem(t)?,
                 },
                 Proj::Downcast(v) => {
@@ -2199,7 +2199,7 @@ impl<'p> Lower<'p> {
                     self.assign(d.clone(), Rvalue::Use(op), span);
                 }
             }
-            Expr::Block(b) => self.block_into(*b, dest),
+            Expr::Block(b) | Expr::UnsafeBlock(b) => self.block_into(*b, dest),
             Expr::If { cond, then, els } if self.is_let_chain(*cond) => {
                 let (eb, end) = (self.new_block(), self.new_block());
                 self.scopes.push(Vec::new());
@@ -3132,7 +3132,6 @@ impl<'p> Lower<'p> {
             Expr::Float(_)
             | Expr::Await(_)
             | Expr::AsyncBlock { .. }
-            | Expr::UnsafeBlock(_)
             | Expr::Let { .. }
             | Expr::ConstBlock(_)
             | Expr::Underscore

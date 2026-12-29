@@ -22,7 +22,7 @@ pub fn parse(l: &Lexed, i: &Interner, k: &Known) -> Result<Ast> { parse_seeded(l
 pub fn parse_seeded(l: &Lexed, i: &Interner, k: &Known, seed: &[Attr]) -> Result<Ast> {
     let failure = match baseline::parse_seeded(l, i, k, seed) {
         Ok(ast) => return Ok(ast),
-        Err(d) if d.code == "L0404" => d,
+        Err(d) if !cfg!(feature = "exclusive-native") && d.code == "L0404" => d,
         Err(d) => return Err(d),
     };
     // Scope/attribute and macro-generated safety semantics need their own
@@ -58,7 +58,7 @@ pub fn parse_items(l: &Lexed, r: std::ops::Range<usize>, i: &Interner, k: &Known
 pub fn parse_items_seeded(l: &Lexed, r: std::ops::Range<usize>, i: &Interner, k: &Known, seed: &[Attr]) -> Result<Ast> {
     match baseline::parse_items_seeded(l, r.clone(), i, k, seed) {
         Ok(ast) => return Ok(ast),
-        Err(d) if d.code == "L0404" => (),
+        Err(d) if !cfg!(feature = "exclusive-native") && d.code == "L0404" => (),
         Err(d) => return Err(d),
     }
     let mut tokens = l.tokens[r].to_vec(); eof(&mut tokens);
@@ -68,7 +68,7 @@ pub fn parse_body(t: &[Token], s: &[String], a: &mut Ast, i: &Interner, k: &Know
     parse_body_seeded(t, s, a, i, k, &[])
 }
 pub fn parse_body_seeded(t: &[Token], s: &[String], a: &mut Ast, i: &Interner, k: &Known, seed: &[Attr]) -> Result<ParsedBody> {
-    if !has_unsafe(t) { return baseline::parse_body_seeded(t, s, a, i, k, seed); }
+    if cfg!(feature = "exclusive-native") || !has_unsafe(t) { return baseline::parse_body_seeded(t, s, a, i, k, seed); }
     if t.len() > LIMIT || !seed.is_empty() || t.iter().any(|t| t.span.ctxt != CtxtId::ROOT || t.tok == Tok::Pound) {
         return Err(unsupported(t.first().map_or(Span::default(), |t| t.span)));
     }

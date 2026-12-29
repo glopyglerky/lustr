@@ -182,7 +182,7 @@ mod tests {
             public_items: BTreeMap::from([(1, (PublicKind::Function, id + 100)), (2, (PublicKind::Constant, id + 200))]),
             name, stable_id: id, svh: [id as u8; 16], filename_suffix: "-hash", requires_abort: false, records: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(),
             constants: alloc::vec![crate::extern_metadata::ScalarConstant {
-                name: "LIMIT", path_hash: id + 200,
+                module: None, name: "LIMIT", path_hash: id + 200,
                 ty: crate::ScalarType::Integer(IntegerType::U64), bits: 42,
             }],
             functions: alloc::vec![ScalarFunction { module: None, const_body: None, impl_ordinal: 0, name: "run", path_hash: id + 100,

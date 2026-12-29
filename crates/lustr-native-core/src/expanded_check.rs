@@ -119,6 +119,9 @@ pub mod collect {
         }
     }
     fn lower(ast: Arc<Ast>, interner: &Interner) -> Result<(Arc<Ast>, BTreeSet<u32>), Vec<Diag>> {
+        // The exclusive compiler checks raw operations and retains the
+        // original lexical scope through type checking and proof admission.
+        if cfg!(feature = "exclusive-native") { return Ok((ast, BTreeSet::new())); }
         let mut sites = Vec::new();
         for (n,e) in ast.exprs.iter().enumerate() {
             if let Expr::UnsafeBlock(b) = e {
@@ -182,7 +185,7 @@ pub mod collect {
     }
     pub fn collect_reuse(a: Arc<Ast>, i: Arc<Interner>, k: Arc<Known>, c: CrateIds, walk: bool, order: &mut DefOrder, r: Option<Arc<crate::resolve::imports::ResolvedTables>>, reuse: &mut crate::driver::gen_reuse::GenReuse, routes: &[&'static crate::ty::lang::StdFnDef]) -> Result<Program,Vec<Diag>> {
         let evidence = provenance::input(&a);
-        let extension = a.exprs.iter().any(|e| matches!(e,Expr::UnsafeBlock(_)));
+        let extension = !cfg!(feature = "exclusive-native") && a.exprs.iter().any(|e| matches!(e,Expr::UnsafeBlock(_)));
         let (lowered,calls) = lower(a,&i)?;
         if extension { reuse.clear(); }
         let result = original::collect_reuse(lowered,i,k,c,walk,order,r,reuse,routes);

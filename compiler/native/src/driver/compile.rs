@@ -5484,6 +5484,9 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
     // context around every step that prints C.
     let rnames = mixed_names.or_else(|| release.then(|| super::release_c::names(&program, &front.fn_slot, front.slot_of.len().max(caches.out.len()), &inst_adt_ids(&program))));
     let rn = rnames.as_ref();
+    let cargo_dev_symbols = cfg!(target_os = "linux") && rn.is_none()
+        && req.session.library.as_ref().is_some_and(|key| key.is_executable())
+        && req.library_options.debug.strip != crate::protocol::library_contract::Strip::Symbols;
     if program.import_llvm && !cgen::names::with(rn, || cgen::ll::on(&program)) {
         return Response {
             code: 3, stderr: "error: cannot issue required direct Rust calls for Cargo imports\n".into(), ..Default::default()
@@ -5524,6 +5527,9 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
                             &front.fn_slot, rust_debug.then_some(cargo_codegen.is_some()), library_functions.is_some())
                     } else if total {
                         cgen::gen_fn_total(&program, b, &map, line_base_of(front, *i), &front.fn_slot)
+                    } else if cargo_dev_symbols {
+                        let id = super::release_c::function_id(&program, b.fn_id);
+                        cgen::gen_fn_cargo_dev(&program, b, &map, line_base_of(front, *i), &front.fn_slot, &id)
                     } else {
                         cgen::gen_fn(&program, b, &map, line_base_of(front, *i), &front.fn_slot)
                     };
@@ -6991,11 +6997,11 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
             Ok(paths) => objs.extend(paths),
             Err(error) => return Response { code: 3, stderr: format!("error: {error}\n"), ..Default::default() },
         }
-        if unwind_frames {
-            crate::tcc::link_with_frames(&objs, &req.out, req.debug, true)
-        } else {
-            crate::tcc::link(&objs, &req.out, req.debug)
-        }
+        // The ELF linker in the pinned TinyCC keeps .symtab only in its
+        // debug mode. Set this on the final link alone. Cargo's default
+        // and strip=debuginfo both retain symbols, while the objects keep
+        // the exact source debug setting selected above.
+        crate::tcc::link_with_frames(&objs, &req.out, req.debug || cargo_dev_symbols, unwind_frames)
     } else {
         // The base library lives in a persistent dir under a content name
         // (see `resolve_base_dir`): the executable loads it by absolute

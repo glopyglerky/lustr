@@ -103,8 +103,17 @@ pub(crate) struct Artifact {
     pub archive: Arc<Vec<u8>>,
     native_serials:BTreeSet<u64>, rename_keys:BTreeSet<(u64,String)>,
 }
+fn digest_hex(digest: &[u8; 32]) -> String {
+    const HEX: &[u8] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &byte in digest {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 15) as usize] as char);
+    }
+    out
+}
 fn hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+    digest_hex(&Sha256::digest(bytes).into())
 }
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))
@@ -371,15 +380,16 @@ fn check_unwind_frame(file: &object::File<'_>, body_name: &str, compiled_with_cl
     Ok(())
 }
 
-fn check_object(object:&NativeObject, snapshot:&Snapshot, panic_abort:bool)->Result<Original,String> {
+fn check_object(
+    object: &NativeObject, function: &Function, linkage: &BTreeMap<def::DiskDefId, &str>,
+    panic_abort: bool,
+) -> Result<Original, String> {
     let symbols=unit_object::symbols(&object.bytes)?;
-    let function=snapshot.functions.iter().find(|f|f.definition()==object.definition).ok_or("object has no completed definition")?;
     let helpers: Vec<_> = (panic_abort && !object.uses_llvm).then(|| object.symbol.replacen("f_","tramp_",1)).into_iter().collect();
     let definitions = std::iter::once(&object.symbol).chain(&helpers)
         .map(|name| name.as_bytes().to_vec()).collect::<BTreeSet<_>>();
     let expected_calls:BTreeSet<Vec<u8>>=function.calls().iter().map(|id| {
-        snapshot.extern_symbols.get(id).map(String::as_str)
-            .or_else(|| snapshot.objects.iter().find(|(o,_)|o.definition==*id).map(|(o,_)|o.symbol.as_str()))
+        linkage.get(id)
             .map(|symbol| symbol.as_bytes().to_vec()).ok_or("completed call has no actual object or imported linkage")
     }).collect::<Result<_,_>>()?;
     if symbols.defined!=definitions || symbols.functions!=definitions || symbols.undefined!=expected_calls {
@@ -412,7 +422,12 @@ fn check_object(object:&NativeObject, snapshot:&Snapshot, panic_abort:bool)->Res
         }
     }
     if used!=expected_calls {return Err("completed native call lacks actual relocation evidence".into());}
-    Ok(Original{hash:hash(&object.bytes),digest:Sha256::digest(object.bytes.as_slice()).into(),helpers,symbols:symbols.defined.iter().chain(&symbols.undefined).map(|s|String::from_utf8(s.clone()).map_err(|e|e.to_string())).collect::<Result<_,_>>()?})
+    let digest: [u8; 32] = Sha256::digest(object.bytes.as_slice()).into();
+    Ok(Original {
+        hash: digest_hex(&digest), digest, helpers,
+        symbols: symbols.defined.into_iter().chain(symbols.undefined)
+            .map(|s| String::from_utf8(s).map_err(|e| e.to_string())).collect::<Result<_, _>>()?,
+    })
 }
 fn verify_members(bytes:&[u8],files:&BTreeMap<String,Arc<Vec<u8>>>,members:&[String])->Result<(),String> {
     let archive=object::read::archive::ArchiveFile::parse(bytes).map_err(|e|e.to_string())?;
@@ -496,9 +511,23 @@ impl Service {
         if !reused {
             let functions=mapped_functions(&snapshot.functions);
             let instances:Vec<_>=snapshot.objects.iter().map(|(o,_)|metadata::EmittedFunction{definition:native_id(o.definition),symbol:o.symbol.clone()}).collect();
-            for (object,_) in &snapshot.objects {
-                if !self.originals.contains_key(&object.serial) {
-                    self.originals.insert(object.serial,check_object(object,snapshot,self.context.profile.panic_abort)?);
+            // The native emitter produces one object in declaration order.
+            // Check that correspondence once and resolve every relocation
+            // through the same local and imported definition index.
+            if snapshot.objects.len() != snapshot.functions.len() {
+                return Err("native object inventory differs from completed declarations".into());
+            }
+            let mut linkage: BTreeMap<_, _> = snapshot.extern_symbols.iter()
+                .map(|(id, name)| (*id, name.as_str())).collect();
+            for ((object, _), function) in snapshot.objects.iter().zip(snapshot.functions.iter()) {
+                if function.definition() != object.definition
+                    || linkage.insert(object.definition, object.symbol.as_str()).is_some() {
+                    return Err("native object identity differs from completed declaration".into());
+                }
+            }
+            for ((object, _), function) in snapshot.objects.iter().zip(snapshot.functions.iter()) {
+                if let std::collections::btree_map::Entry::Vacant(entry) = self.originals.entry(object.serial) {
+                    entry.insert(check_object(object, function, &linkage, self.context.profile.panic_abort)?);
                 }
             }
             let mut objects:Vec<_>=snapshot.objects.iter().map(|(o,_)|metadata::ObjectMember{
@@ -534,26 +563,33 @@ impl Service {
                 metadata::encode_rlib_link(&member_names)?
             };
             files.insert("lib.rmeta-link".into(),Arc::new(archive::wrapper(b".rmeta-link",&link)?));
-            put(&stage.join("symbols.map"),rename_text.as_bytes())?;
+            let mut wrote_map = false;
             let mut object_records=Vec::new();
             let mut rename_keys=BTreeSet::new();
             let llvm=self.sysroot.join("lib/rustlib/x86_64-unknown-linux-gnu/bin");
-            for (object,object_reused) in &snapshot.objects {
+            for ((object, object_reused), function) in snapshot.objects.iter().zip(snapshot.functions.iter()) {
                 let member=format!("{}_{:016x}.o",self.context.crate_name,object.definition.hash.0);
                 let original_name=format!("native_{:016x}.o",object.definition.hash.0);
                 let extension = if object.uses_llvm { "ll" } else { "c" };
                 let source_name=format!("native_{:016x}.{extension}",object.definition.hash.0);
                 files.insert(original_name.clone(),object.bytes.clone());
                 files.insert(source_name.clone(),Arc::new(object.source_text.as_bytes().to_vec()));
-                put(&stage.join(&original_name),&object.bytes)?;
-                // Only names actually present in this object can change it.
-                // Adding an unrelated declaration must not rename every object.
-                let relevant_mapping:String=mapping.iter().filter(|(native,_)|self.originals[&object.serial].symbols.contains(*native))
-                    .map(|(native,rust)|format!("{native} {rust}\n")).collect();
+                // Both collections are ordered. Visiting only the object's
+                // symbols preserves the exact key without scanning the crate.
+                let relevant_mapping: String = self.originals[&object.serial].symbols.iter()
+                    .filter_map(|native| mapping.get(native).map(|rust| format!("{native} {rust}\n"))).collect();
                 let key=(object.serial,relevant_mapping);
                 rename_keys.insert(key.clone());
                 report["phase"]=json!("native-symbol-map");
-                let renamed=if let Some(renamed)=self.renamed.get(&key) {renamed.clone()} else {
+                let renamed=if let Some(renamed)=self.renamed.get(&key) {
+                    put(&stage.join(&member), &renamed.bytes)?;
+                    renamed.clone()
+                } else {
+                    if !wrote_map {
+                        put(&stage.join("symbols.map"), rename_text.as_bytes())?;
+                        wrote_map = true;
+                    }
+                    put(&stage.join(&original_name), &object.bytes)?;
                     command(step,&format!("objcopy-{:016x}",object.definition.hash.0),std::process::Command::new(llvm.join("llvm-objcopy"))
                         .current_dir(&stage).args(["--redefine-syms=symbols.map",&original_name,&member]),report)?;
                     let bytes=read(&stage.join(&member))?;
@@ -567,16 +603,23 @@ impl Service {
                     let renamed=Renamed{hash:hash(&bytes),bytes:Arc::new(bytes)};
                     self.renamed.insert(key,renamed.clone());renamed
                 };
-                if !stage.join(&member).exists() {put(&stage.join(&member),&renamed.bytes)?;}
                 files.insert(member.clone(),renamed.bytes.clone());
-                let mut record = json!({"name":snapshot.functions.iter().find(|f|f.definition()==object.definition).unwrap().name(),
+                let mut record = json!({"name":function.name(),
                     "native_id":id_value(object.definition),"native_symbol":object.symbol,"rust_symbol":mapping[&object.symbol],"member":member,
                     "original_sha256":self.originals[&object.serial].hash,"renamed_sha256":renamed.hash,"reused":object_reused,
                     "native_object_serial":object.serial,"original_path":format!("staging/{original_name}"),"renamed_path":format!("staging/{member}")});
                 record[if object.uses_llvm { "llvm_ir_path" } else { "c_path" }] = json!(format!("staging/{source_name}"));
                 object_records.push(record);
             }
-            for (name,bytes) in &files { if !stage.join(name).exists(){put(&stage.join(name),bytes)?;} }
+            // Leave observation-only inputs in memory for later replay. The
+            // archiver reads just the wrappers and the final renamed objects.
+            if materialize {
+                for (name, bytes) in &files {
+                    if !stage.join(name).try_exists().map_err(|e| e.to_string())? { put(&stage.join(name), bytes)?; }
+                }
+            } else {
+                for name in ["lib.rmeta", "lib.rmeta-link"] { put(&stage.join(name), &files[name])?; }
+            }
             let mut members=vec!["lib.rmeta".to_owned(),"lib.rmeta-link".to_owned()];
             members.extend(objects.iter().map(|o|o.member.clone()));
             report["phase"]=json!("original-archive");report["counts"]["archive_builds"]=json!(1);
@@ -613,9 +656,13 @@ impl Service {
         if materialize {
             for (key,value) in artifact.fields.as_object().unwrap(){report[key]=value.clone();}
             // Observation follows actual per-request native object reuse.
-            for record in report["objects"].as_array_mut().unwrap() {
-                let serial=record["native_object_serial"].as_u64().unwrap();
-                record["reused"]=json!(snapshot.objects.iter().find(|(o,_)|o.serial==serial).ok_or("artifact/native object generations differ")?.1);
+            let records = report["objects"].as_array_mut().unwrap();
+            if records.len() != snapshot.objects.len() { return Err("artifact object inventory changed".into()); }
+            for (record, (object, reused)) in records.iter_mut().zip(&snapshot.objects) {
+                if record["native_object_serial"].as_u64() != Some(object.serial) {
+                    return Err("artifact/native object generations differ".into());
+                }
+                record["reused"] = json!(reused);
             }
         }
         report["artifact_reused"]=json!(reused);

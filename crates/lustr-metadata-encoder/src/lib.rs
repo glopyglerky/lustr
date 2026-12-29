@@ -558,19 +558,23 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     {
         return Err(failure("source normalization/span context is unrepresented"));
     }
-    let named = |item: &NamedDefinition| {
-        identifier(&item.name) && item.span.file == 0 && item.name_span.file == 0
+    let source = |file: u32| if file == 0 { Some(input.source) }
+        else { input.modules.get(file as usize - 1).map(|m| m.source) };
+    let named_in = |item: &NamedDefinition, file| {
+        let Some(text) = source(file) else { return false; };
+        identifier(&item.name) && item.span.file == file && item.name_span.file == file
             && item.span.lo <= item.name_span.lo
             && item.name_span.hi <= item.span.hi
-            && input.source.get(item.span.lo as usize..item.span.hi as usize).is_some()
-            && input.source.get(item.name_span.lo as usize..item.name_span.hi as usize) == Some(item.name.as_str())
+            && text.get(item.span.lo as usize..item.span.hi as usize).is_some()
+            && text.get(item.name_span.lo as usize..item.name_span.hi as usize) == Some(item.name.as_str())
     };
+    let named = |item: &NamedDefinition| named_in(item, 0);
+    let mut record_names = BTreeSet::new();
     if !input.modules.is_empty() {
         let mut paths = BTreeSet::from([input.source_path]);
-        let mut module_names = BTreeSet::new();
-        if projection.is_some() || !input.records.is_empty() || !input.constants.is_empty() ||
+        if projection.is_some() ||
             input.modules.iter().any(|module| !named(&module.definition)
-                || !module_names.insert(&module.definition.name)
+                || !record_names.insert(&module.definition.name)
                 || !module.path.starts_with('/') || module.path.contains('\0') || !paths.insert(module.path)
                 || module.source.len() > 2 * 1024 * 1024 || !module.source.is_ascii()
                 || module.source.as_bytes().iter().enumerate().any(|(i, &c)|
@@ -604,7 +608,6 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     )).collect::<Vec<_>>()) {
         return Err(failure("unresolved, recursive or ill-formed record field types"));
     }
-    let mut record_names = BTreeSet::new();
     let mut end = 0;
     let mut count = input.modules.len().saturating_add(input.functions.len()).saturating_add(input.constants.len()).saturating_add(input.reexports.len());
     for record in input.records {
@@ -643,8 +646,6 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     }
     let mut definitions = BTreeMap::new();
     let mut names = BTreeSet::new();
-    let source = |file: u32| if file == 0 { Some(input.source) }
-        else { input.modules.get(file as usize - 1).map(|m| m.source) };
     let check_docs = |docs: &[DocComment], mut doc_end: u32, limit: u32, file: u32| {
         let text = |span: Span| {
             (span.file == file).then_some(())?;
@@ -689,22 +690,25 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         previous = item.span.hi;
     }
-    let mut previous = 0;
+    let mut previous = BTreeMap::new();
+    let mut module_names = BTreeSet::new();
     for c in input.constants {
         let item = &c.definition;
-        if projection.is_some() || !named(item) || c.value_span.file != 0 || c.type_span.file != 0 || !names.insert((None, &item.name))
-            || item.span.lo < previous || !c.ty.valid_bits(c.bits)
+        let file = item.span.file;
+        let end = previous.entry(file).or_insert(0);
+        let fresh = if file == 0 { names.insert((None, &item.name)) } else { module_names.insert((file, &item.name)) };
+        if projection.is_some() || !named_in(item, file) || c.value_span.file != file || c.type_span.file != file || !fresh
+            || item.span.lo < *end || !c.ty.valid_bits(c.bits)
             || c.type_span.lo <= item.name_span.hi || c.type_span.lo >= c.type_span.hi
             || c.value_span.lo < c.type_span.hi || c.value_span.lo >= c.value_span.hi
             || c.value_span.hi > item.span.hi
         { return Err(failure("constant type, value or span differs from checked declaration")); }
-        check_docs(&c.docs, previous, item.name_span.lo, 0)?;
-        previous = item.span.hi;
+        check_docs(&c.docs, *end, item.name_span.lo, file)?;
+        *end = item.span.hi;
     }
     let mut implementation: Option<(&String, &Span)> = None;
     let mut last_span_end = 0;
     let mut last_file = 0;
-    let mut module_names = BTreeSet::new();
     for function in input.functions {
         let file = function.span.file;
         if file < last_file || file.checked_sub(1) != function.module

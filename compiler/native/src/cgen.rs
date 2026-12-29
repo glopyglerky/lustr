@@ -2472,12 +2472,12 @@ fn trampoline(p: &Program, f: LocalDefId, slot: u32) -> String {
 /// Generates C for one function body. `base_line` is the line of its `fn` keyword, in the
 /// file that defines it; `slots` maps every LocalDefId to its slot in `lust_fns`.
 pub fn gen_fn(p: &Program, body: &Body, map: &SourceMap, base_line: u32, slots: &[u32]) -> FnOut {
-    gen_fn_policy(p, body, map, base_line, slots, false, None, false)
+    gen_fn_policy(p, body, map, base_line, slots, false, None, false, None)
 }
 
 /// Generate a body already proved total by the mixed object boundary.
 pub fn gen_fn_total(p: &Program, body: &Body, map: &SourceMap, base_line: u32, slots: &[u32]) -> FnOut {
-    gen_fn_policy(p, body, map, base_line, slots, true, None, false)
+    gen_fn_policy(p, body, map, base_line, slots, true, None, false, None)
 }
 
 pub(crate) fn gen_fn_cargo_llvm(p: &Program, body: &Body, map: &SourceMap, base_line: u32, slots: &[u32], debug_optimized: Option<bool>, scalar_library: bool) -> FnOut {
@@ -2485,7 +2485,7 @@ pub(crate) fn gen_fn_cargo_llvm(p: &Program, body: &Body, map: &SourceMap, base_
     if debug_optimized.is_some() && source.is_none() && !shipped_debug_body(p, body.fn_id) {
         return FnOut { error: Some("Rust debug function source cannot be bound to the native body".into()), ..Default::default() };
     }
-    let mut output = gen_fn_policy(p, body, map, base_line, slots, scalar_library, debug_optimized, scalar_library);
+    let mut output = gen_fn_policy(p, body, map, base_line, slots, scalar_library, debug_optimized, scalar_library, None);
     output.rust_debug_source = source;
     output
 }
@@ -2509,7 +2509,11 @@ fn shipped_debug_body(p: &Program, id: LocalDefId) -> bool {
     p.std_source_span(p.fn_def(id).name_span) || p.fn_shipped_crate(id).is_some()
 }
 
-fn gen_fn_policy(p: &Program, body: &Body, map: &SourceMap, base_line: u32, slots: &[u32], nounwind: bool, debug_optimized: Option<bool>, scalar_library: bool) -> FnOut {
+pub(crate) fn gen_fn_cargo_dev(p: &Program, body: &Body, map: &SourceMap, base_line: u32, slots: &[u32], symbol: &str) -> FnOut {
+    gen_fn_policy(p, body, map, base_line, slots, false, None, false, Some(symbol))
+}
+
+fn gen_fn_policy(p: &Program, body: &Body, map: &SourceMap, base_line: u32, slots: &[u32], nounwind: bool, debug_optimized: Option<bool>, scalar_library: bool, symbol: Option<&str>) -> FnOut {
     if !has_generated_body(p, body.fn_id) {
         return FnOut { error: Some(no_body_error(p, body, body.fn_id)), ..Default::default() };
     }
@@ -2551,7 +2555,7 @@ fn gen_fn_policy(p: &Program, body: &Body, map: &SourceMap, base_line: u32, slot
             Err(e) => return FnOut { error: Some(e), ..Default::default() },
         }
     } else {
-        g.function();
+        g.function(symbol);
     }
     if g.bad_move {
         return FnOut { error: Some(bad_move_error(p, body)), ..Default::default() };
@@ -2915,7 +2919,7 @@ impl FnGen<'_, '_> {
         self.glue.insert((g, t.clone()));
     }
 
-    fn function(&mut self) {
+    fn function(&mut self, symbol: Option<&str>) {
         let p = self.p;
         let fid = self.body.fn_id;
         let slot = self.slots.of(fid);
@@ -2965,10 +2969,17 @@ impl FnGen<'_, '_> {
         }
         // Release C bodies are extern: other units call them directly (`names`).
         let linkage = if names::release() { "" } else { "static " };
+        // Preserve the inexpensive slot-based calls in the dev backend.
+        // Only change the assembler name of the actual local definition.
+        // No alias, wrapper, exported function or extra call is emitted.
+        let signature = fn_sig(p, fid, slot);
+        if let Some(id) = symbol {
+            let _ = writeln!(self.out, r#"static {signature} __asm__("f_{id}");"#);
+        }
         // The fn's own text starts here: the in-place rename below stays inside it (not the
         // frame struct before it, nor the cleanup fn after it).
         let body_start = self.out.len();
-        let _ = writeln!(self.out, "/* {} */\n{linkage}{} {{", p.display_path(p.fn_info(fid).name), fn_sig(p, fid, slot));
+        let _ = writeln!(self.out, "/* {} */\n{linkage}{} {{", p.display_path(p.fn_info(fid).name), signature);
         // Release C: a by-pointer parameter whose local the unwind frame holds lives in memory
         // anyway (the cleanup's drop takes its address, so the C compiler keeps it there), and
         // its copy-in was a real copy. The body uses the caller's fresh copy (`spill_by_ptr`)
@@ -3801,7 +3812,7 @@ impl FnGen<'_, '_> {
                 (Proj::Deref, CTy::BoxDyn | CTy::RcDyn) => {
                     t = CTy::Dyn;
                 }
-                (Proj::Deref, CTy::Boxed(inner)) => {
+                (Proj::Deref, CTy::Boxed(inner) | CTy::Ptr(inner)) => {
                     e = format!("(*{e})");
                     t = *inner;
                 }
