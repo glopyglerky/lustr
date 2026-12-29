@@ -208,6 +208,7 @@ impl Import {
         let code_free = projection.as_ref().map_or(leaf.code_free, |item| item.code_free);
         let records = leaf.records.iter().map(|record| RecordDefinition {
             module: record.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
+            variants: record.variants.as_ref().map(|vs| vs.iter().map(|v| (*v).into()).collect()),
             name: record.name.into(),
             hash: def::DefPathHash(record.path_hash),
             methods: record.methods.iter().map(|method| ScalarFunction {
@@ -379,12 +380,19 @@ impl Import {
             span: Span::default(),
             derive_bounds: Vec::new(),
         }).collect();
-        program.regions.adt_fields.insert(def, vec![fields.iter().map(|field| field.ty).collect()]);
-        let variant = collect::Variant {
-            name: info.flat, shape: collect::VariantShape::Named, fields, disc: 0, non_exhaustive: false,
+        let variants = if let Some(names) = &record.variants {
+            names.iter().enumerate().map(|(slot, name)| collect::Variant {
+                name: program.interner.intern(name), shape: collect::VariantShape::Unit,
+                fields: Vec::new(), disc: slot as i128, non_exhaustive: false,
+            }).collect()
+        } else {
+            vec![collect::Variant {
+                name: info.flat, shape: collect::VariantShape::Named, fields, disc: 0, non_exhaustive: false,
+            }]
         };
+        program.regions.adt_fields.insert(def, variants.iter().map(|v| v.fields.iter().map(|field| field.ty).collect()).collect());
         program.adts.push(collect::AdtDef::new(
-            info.flat, false, vec![variant], Default::default(), Span::default(), Default::default(), false,
+            info.flat, record.variants.is_some(), variants, Default::default(), Span::default(), Default::default(), false,
         ));
         let mut generics = ty::Generics::default();
         for (slot, name) in record.parameters.iter().enumerate() {
@@ -408,7 +416,8 @@ impl Import {
         program.gx.adt_scopes.push(Default::default());
         program.gx.adt_instance_of.push(None);
         let mut data = ty::defs::DefData::skeleton(
-            ty::defs::DefKind::Struct, None, info.flat, ty::defs::Vis::Pub, Span::default(),
+            if record.variants.is_some() { ty::defs::DefKind::Enum } else { ty::defs::DefKind::Struct },
+            None, info.flat, ty::defs::Vis::Pub, Span::default(),
         );
         data.module = info.module;
         data.generics = generics;
@@ -518,6 +527,13 @@ impl Import {
         }
         for record in &self.facts.records {
             let id = def::DefId { krate: self.facts.index, hash: record.hash };
+            if let Some(variants) = &record.variants {
+                let names = variants.iter().map(|name| interner.intern(name)).collect();
+                if tables.variants.insert(id, names).is_some() {
+                    return Err(Self::failure("extern enum variants conflict with an existing binding"));
+                }
+                continue;
+            }
             let fields = record.fields.iter().map(|(name, _, public)| {
                 (interner.intern(name), if *public { VisKind::Pub } else { VisKind::Priv })
             }).collect();
@@ -665,17 +681,32 @@ impl driver::imports::Definitions for Import {
             let def = def::DefId { krate: self.facts.index, hash: record.hash };
             let id = program.adt_by_def(def).ok_or("checked extern record is absent")?;
             let adt = program.adt(id);
-            let [variant] = adt.variants.as_slice() else { return Err("extern struct variant count changed".into()); };
             let tables = program.resolved.as_ref().ok_or("checked extern resolver absent")?;
-            let (owner, access) = tables.field_vis.get(&def).ok_or("checked extern field visibility absent")?;
-            if tables.def_info.get(&def).is_none_or(|info| info.module != *owner)
-                || access.len() != record.fields.len()
-                || program.tys.local_adt_of(def) != Some(id) || program.def_of_adt(id) != def
-                || adt.name != self.flat_definition(&program.interner, record.hash) || adt.is_enum || adt.non_exhaustive
-                || adt.repr != ty::layout::Repr::default() || variant.shape != collect::VariantShape::Named
+            if program.tys.local_adt_of(def) != Some(id) || program.def_of_adt(id) != def
+                || adt.name != self.flat_definition(&program.interner, record.hash) || adt.is_enum != record.variants.is_some()
+                || adt.non_exhaustive || adt.repr != ty::layout::Repr::default()
                 || program.gx.adt_info[id.0 as usize] != (def, record.parameters.len())
                 || program.gx.adt_generics[id.0 as usize].params.iter().map(|p| program.interner.get(p.name))
                     .ne(record.parameters.iter().map(String::as_str))
+            {
+                return Err("checked extern type identity or representation changed".into());
+            }
+            if let Some(names) = &record.variants {
+                if !record.fields.is_empty() || !record.parameters.is_empty() || !record.methods.is_empty()
+                    || adt.variants.len() != names.len()
+                    || tables.variants.get(&def).is_none_or(|vs| vs.iter().copied().ne(adt.variants.iter().map(|v| v.name)))
+                    || adt.variants.iter().zip(names).enumerate().any(|(slot, (variant, name))|
+                        program.interner.get(variant.name) != name || variant.disc != slot as i128
+                            || variant.shape != collect::VariantShape::Unit || !variant.fields.is_empty() || variant.non_exhaustive)
+                {
+                    return Err("checked extern enum variants changed".into());
+                }
+                continue;
+            }
+            let [variant] = adt.variants.as_slice() else { return Err("extern struct variant count changed".into()); };
+            let (owner, access) = tables.field_vis.get(&def).ok_or("checked extern field visibility absent")?;
+            if tables.def_info.get(&def).is_none_or(|info| info.module != *owner)
+                || access.len() != record.fields.len() || variant.shape != collect::VariantShape::Named
                 || variant.fields.len() != record.fields.len()
                 || variant.fields.iter().zip(&record.fields).any(|(field, (name, ty, public))| {
                     !matches!((*public, access.get(&field.name)), (true, Some(VisKind::Pub)) | (false, Some(VisKind::Priv)))

@@ -322,6 +322,9 @@ fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
         definition: definition(&record.definition),
         parameters: record.parameters.iter().map(definition).collect(),
         docs: mapped_docs(&record.docs),
+        variants: record.variants.as_ref().map(|vs| vs.iter().map(|v| metadata::UnitVariant {
+            definition: definition(&v.definition), docs: mapped_docs(&v.docs),
+        }).collect()),
         fields: record.fields.iter().map(|field| metadata::RecordField {
             definition: definition(&field.definition),
             docs: mapped_docs(&field.docs),

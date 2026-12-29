@@ -63,6 +63,8 @@ impl ScalarConstant {
 /// scalar identities all participate in the retained declaration generation.
 #[derive(PartialEq, Eq)]
 pub struct RecordDefinition {
+    /// None is a named record. Unit enums keep their original variant order.
+    pub variants: Option<Vec<String>>,
     pub module: Option<(String, def::DefPathHash, bool)>,
     pub name: String,
     pub hash: def::DefPathHash,

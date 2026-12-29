@@ -170,7 +170,7 @@ pub(crate) fn encode(
     let mut owners = BTreeMap::new();
     for record in input.records {
         owners.insert((record.definition.span.file, &record.definition.name), (next_id, record));
-        next_id += 1 + (record.fields.len() + record.parameters.len()) as u32;
+        next_id += record.width() as u32;
     }
     let mut inherent = BTreeMap::new();
     let mut owner_impls = BTreeMap::<u32, Vec<u32>>::new();
@@ -345,7 +345,7 @@ pub(crate) fn encode(
                 }
                 crate::ExportTarget::Record(slot) => {
                     let record = input.records.get(slot).ok_or("reexported record is absent")?;
-                    (1, 0, owners[&(record.definition.span.file, &record.definition.name)].0)
+                    (if record.variants.is_some() { 3 } else { 1 }, 0, owners[&(record.definition.span.file, &record.definition.name)].0)
                 }
                 _ => return Err("reexported constant is absent".into()),
             };

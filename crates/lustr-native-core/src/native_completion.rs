@@ -239,7 +239,15 @@ pub(crate) enum ExportTarget {
     ImportedItem(def::DiskDefId),
 }
 
+/// A declaration slot is shared by records, enums and all fields naming
+/// them. For an enum the variants are stored in discriminant order.
+pub(crate) struct UnitVariant {
+    pub definition: NamedDefinition,
+    pub docs: Vec<DocComment>,
+}
+
 pub(crate) struct Record {
+    pub variants: Option<Vec<UnitVariant>>,
     pub id: def::DefId,
     pub definition: NamedDefinition,
     pub parameters: Vec<NamedDefinition>,
@@ -344,16 +352,22 @@ pub(crate) fn complete_types(
     let mut slots = BTreeMap::new();
     let mut declarations = Vec::new();
     for item in &p.ast.items {
-        if let ast::ItemKind::Struct(record) = &item.kind {
-            let id = p.type_names.get(&record.name).ok_or(Error::Failed("missing checked record"))?;
-            if slots.insert(p.def_of_adt(*id), declarations.len() as u32).is_some() {
-                return Err(Error::Failed("duplicate checked record"));
-            }
-            declarations.push((item, record));
+        let name = match &item.kind {
+            ast::ItemKind::Struct(record) => record.name,
+            ast::ItemKind::Enum(enumeration) => enumeration.name,
+            _ => continue,
+        };
+        let id = p.type_names.get(&name).ok_or(Error::Failed("missing checked nominal type"))?;
+        if slots.insert(p.def_of_adt(*id), declarations.len() as u32).is_some() {
+            return Err(Error::Failed("duplicate checked nominal type"));
         }
+        declarations.push(item);
     }
-    let records = declarations.into_iter().map(|(item, record)| complete_record(p, map, item, record, &slots))
-        .collect::<Result<Vec<_>, _>>()?;
+    let records = declarations.into_iter().map(|item| match &item.kind {
+        ast::ItemKind::Struct(record) => complete_record(p, map, item, record, &slots),
+        ast::ItemKind::Enum(enumeration) => complete_enum(p, map, item, enumeration),
+        _ => unreachable!(),
+    }).collect::<Result<Vec<_>, _>>()?;
     let mut constants = Vec::new();
     let mut constant_slots = BTreeMap::new();
     let unsupported = Error::Unintegrated("unrepresented constant declaration or initializer");
@@ -532,6 +546,59 @@ pub(crate) fn complete_types(
 
 /// Join the original field tokens and visibility to the exact resolved ADT.
 /// The type always comes from the collected field, never its spelling.
+fn complete_enum(
+    p: &check::collect::Program, map: &diag::SourceMap, item: &ast::Item, source: &ast::EnumDef,
+) -> Result<Record, Error> {
+    use crate::resolve::imports::VisKind;
+    let unsupported = Error::Unintegrated("enum requires explicit discriminants, payloads or additional obligations");
+    let mismatch = || Error::Failed("enum differs from its checked variants or module");
+    let token = source.name_span;
+    let file = token.file;
+    let Some(name) = map.text(file).and_then(|s| s.get(token.lo as usize..token.hi as usize))
+        else { return Err(unsupported); };
+    let nominal = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase()) && s.bytes().all(|c| c.is_ascii_alphanumeric());
+    if token.ctxt != diag::CtxtId::ROOT || file != item.span.file || !nominal(name) || item.vis != ast::Vis::Public
+        || !source.generics.params.is_empty() || !source.where_clause.preds.is_empty() || !source.derives.is_empty() {
+        return Err(unsupported);
+    }
+    let &id = p.type_names.get(&source.name).ok_or_else(mismatch)?;
+    let def = p.def_of_adt(id);
+    let adt = p.adt(id);
+    let tables = p.resolved.as_ref().ok_or_else(mismatch)?;
+    let info = tables.def_info.get(&def).ok_or_else(mismatch)?;
+    if def.krate != p.krate || p.adt_by_def(def) != Some(id) || !adt.is_enum || adt.name != source.name
+        || !matches!(info.vis, VisKind::Pub) || info.flat != source.name
+        || (info.module == ty::defs::ROOT_MODULE) != (file.0 == 0)
+        || file.0 == 0 && name != p.interner.get(tables.display_names.get(&info.flat).copied().unwrap_or(info.flat))
+        || !p.gx.adt_generics[id.0 as usize].params.is_empty()
+        || adt.variants.len() != source.variants.len()
+        || tables.variants.get(&def).is_none_or(|vs| vs.iter().copied().ne(source.variants.iter().map(|v| v.name))) {
+        return Err(mismatch());
+    }
+    if adt.non_exhaustive || adt.repr != ty::layout::Repr::default() || p.drop_adts.contains(&id) {
+        return Err(unsupported);
+    }
+    let docs = item.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
+    let mut variants = Vec::with_capacity(source.variants.len());
+    for (slot, (v, checked)) in source.variants.iter().zip(&adt.variants).enumerate() {
+        let name = p.interner.get(v.name);
+        if !matches!(v.fields, ast::VariantFields::Unit) || v.discriminant.is_some()
+            || checked.non_exhaustive || !nominal(name) || v.span.file != file || v.span.ctxt != diag::CtxtId::ROOT {
+            return Err(unsupported);
+        }
+        if checked.name != v.name || checked.shape != check::collect::VariantShape::Unit
+            || !checked.fields.is_empty() || checked.disc != slot as i128 { return Err(mismatch()); }
+        let docs = v.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
+        variants.push(UnitVariant {
+            definition: NamedDefinition { name: name.into(), span: v.span, name_span: v.span }, docs,
+        });
+    }
+    Ok(Record {
+        id: def, definition: NamedDefinition { name: name.into(), name_span: token, span: item.span }, docs,
+        variants: Some(variants), fields: Vec::new(), parameters: Vec::new(),
+    })
+}
+
 fn complete_record(
     p: &check::collect::Program, map: &diag::SourceMap, item: &ast::Item, record: &ast::StructDef,
     slots: &BTreeMap<def::DefId, u32>,
@@ -617,7 +684,7 @@ fn complete_record(
     }
     let definition = NamedDefinition { name: name.into(), name_span: record.name_span, span: item.span };
     if used.len() != parameters.len() { return Err(unsupported); }
-    Ok(Record { id: def, definition, docs, parameters, fields })
+    Ok(Record { id: def, definition, docs, parameters, fields, variants: None })
 }
 
 fn record_field(

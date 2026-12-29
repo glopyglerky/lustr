@@ -89,9 +89,23 @@ pub struct Constant {
     pub value_span: Span,
 }
 
-/// A public named struct with default Rust representation and direct fields.
+/// A public nominal definition. Some(variants) is a fieldless enum,
+/// including an empty enum. None denotes a named struct.
+#[derive(Clone, Debug)]
+pub struct UnitVariant {
+    pub definition: NamedDefinition,
+    pub docs: Vec<DocComment>,
+}
+
+impl Record {
+    fn width(&self) -> usize {
+        1 + self.fields.len() + self.parameters.len() + self.variants.as_ref().map_or(0, |vs| 2 * vs.len())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Record {
+    pub variants: Option<Vec<UnitVariant>>,
     pub docs: Vec<DocComment>,
     pub definition: NamedDefinition,
     pub parameters: Vec<NamedDefinition>,
@@ -641,7 +655,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     let mut ends = BTreeMap::new();
     let mut count = input.modules.len().saturating_add(input.functions.len()).saturating_add(input.constants.len()).saturating_add(input.reexports.len());
     for record in input.records {
-        count = count.saturating_add(1).saturating_add(record.fields.len());
+        count = count.saturating_add(record.width());
         let item = &record.definition;
         let file = item.span.file;
         let end = ends.entry(file).or_insert(0);
@@ -652,7 +666,20 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         let mut field_names = BTreeSet::new();
         let mut previous = item.name_span.hi;
         let mut param_names = BTreeSet::new();
-        count = count.saturating_add(record.parameters.len());
+        if let Some(variants) = &record.variants {
+            if !record.parameters.is_empty() || !record.fields.is_empty() {
+                return Err(failure("invalid unit enum declaration"));
+            }
+            for v in variants {
+                let variant = &v.definition;
+                check_docs(&v.docs, previous, variant.name_span.lo, file)?;
+                if !named_in(variant, file) || !field_names.insert(&variant.name)
+                    || variant.span.lo < previous || variant.span.hi > item.span.hi {
+                    return Err(failure("variant identity, span or order differs from its enum"));
+                }
+                previous = variant.span.hi;
+            }
+        }
         if !record.parameters.is_empty() && (sdk.core_ordinal().is_none() || sdk.core_size_traits.is_none() || record.parameters.len() > 16) {
             return Err(failure("unrepresented generic record context"));
         }
@@ -686,7 +713,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         let fresh = match export.target {
             ExportTarget::Record(_) => record_names.insert((0, &item.name)),
             ExportTarget::ImportedItem(id) => match sdk.dependency_items.get(&id) {
-                Some((PublicKind::Record, _, _)) => record_names.insert((0, &item.name)),
+                Some((PublicKind::Record | PublicKind::Enum, _, _)) => record_names.insert((0, &item.name)),
                 Some(_) => names.insert((None, &item.name)),
                 None => return Err(failure("reexport is absent from the dependency context")),
             },

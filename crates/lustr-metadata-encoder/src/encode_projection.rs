@@ -140,6 +140,23 @@ fn unit_type(cx: &mut Context, name: &str, seed: u64) {
 fn record_header(cx: &mut Context, id: u32, record: &Record, seed: u64, parent: u32) {
     cx.opaque.emit_u8(5); // TyKind::Adt
     cx.def(id);
+    if let Some(variants) = &record.variants {
+        cx.opaque.emit_usize(variants.len());
+        for (i, variant) in variants.iter().enumerate() {
+            let definition = id + 1 + 2 * i as u32;
+            cx.def(definition);
+            cx.opaque.emit_raw_bytes(&[1, 1]); // Some(CtorKind::Const, ...)
+            cx.def(definition + 1);
+            cx.symbol(&variant.definition.name);
+            cx.opaque.emit_u8(1); // VariantDiscr::Relative
+            cx.opaque.emit_u32(i as u32);
+            cx.opaque.emit_raw_bytes(&[0, 0, 0]); // No fields, untainted, exhaustive.
+        }
+        cx.opaque.emit_raw_bytes(&[1, 0]); // AdtFlags::IS_ENUM
+        default_repr(cx, seed);
+        cx.opaque.emit_usize(0);
+        return;
+    }
     cx.opaque.emit_usize(1);
     cx.def(id); // A struct is its own sole variant.
     cx.opaque.emit_u8(0); // Named fields give no value-namespace constructor.
@@ -310,7 +327,7 @@ pub(super) fn encode_records(
     let mut next = id;
     let inventory = records.iter().map(|record| {
         let slot = next;
-        next += 1 + (record.parameters.len() + record.fields.len()) as u32;
+        next += record.width() as u32;
         let seed = root.wrapping_mul(3).wrapping_add(path(record));
         (slot, seed, record, record.definition.span.file.checked_sub(1).map_or(0, |i| first_module + i))
     }).collect::<Vec<_>>();
@@ -327,12 +344,54 @@ pub(super) fn encode_records(
             children.push(id);
             0
         };
-        named(id, parent, 2, hash, &record.definition).write_key(cx, 0, &record.docs);
+        let kind = if record.variants.is_some() { 4 } else { 2 };
+        named(id, parent, kind, hash, &record.definition).write_key(cx, 0, &record.docs);
         public(cx, id);
         cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
         record_parameters(cx, sdk, path_map, id, hash, record)?;
         let seed = root.wrapping_mul(3).wrapping_add(hash);
         cx.fact("repr_options", index, |cx| default_repr(cx, seed));
+        if let Some(variants) = &record.variants {
+            // Each constructor and variant has the same type as its enum.
+            // Share the encoded type node so the representation stays linear.
+            let ty = cx.node(|cx| record_type(cx, id, record, seed, parent));
+            cx.table("type_of").set_position(index, ty);
+            let mut children = Vec::with_capacity(2 * variants.len());
+            for (n, variant) in variants.iter().enumerate() {
+                let slot = n as u32;
+                let child = id + 1 + 2 * slot;
+                let ctor = child + 1;
+                let path = type_path_hash(hash, &variant.definition.name);
+                let constructor = unit_constructor_hash(path);
+                if path_map.insert(&path, &child).is_some() || path_map.insert(&constructor, &ctor).is_some() {
+                    return Err("metadata enum variant or constructor identity collision".into());
+                }
+                named(child, id, 5, path, &variant.definition).write_key(cx, 0, &variant.docs);
+                Definition { index: ctor, parent: child, key: 11, kind: 39, hash: constructor,
+                    name: None, span: variant.definition.span, ident_span: Some(variant.definition.name_span) }.write(cx);
+                for member in [child, ctor] {
+                    children.push(member);
+                    public(cx, member);
+                    let m = member as usize;
+                    cx.table("type_of").set_position(m, ty);
+                    cx.fact("generics_of", m, empty_generics);
+                    cx.fact("explicit_clauses_of", m, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+                    cx.array_fact::<()>("variances_of", m, &[], |_, _| unreachable!());
+                }
+                cx.fact("variant_data", child as usize, |cx| {
+                    cx.opaque.emit_u32(slot);
+                    cx.opaque.emit_u8(1);
+                    cx.opaque.emit_u32(slot);
+                    cx.opaque.emit_raw_bytes(&[1, 1]);
+                    cx.local_def(ctor);
+                    cx.opaque.emit_bool(false);
+                });
+                cx.array_fact::<()>("associated_item_or_field_def_ids", child as usize, &[], |_, _| unreachable!());
+            }
+            cx.array_fact("module_children_non_reexports", index, &children, |cx, child| cx.local_def(*child));
+            id += record.width() as u32;
+            continue;
+        }
         // Variant index zero, relative discriminant zero, no ctor, exhaustive.
         cx.fact("variant_data", index, |cx| cx.opaque.emit_raw_bytes(&[0, 1, 0, 0, 0]));
         let mut fields = Vec::with_capacity(record.fields.len());

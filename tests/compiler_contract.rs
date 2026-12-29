@@ -8370,3 +8370,57 @@ fn cargo_native_record_visibility_follows_the_defining_module() {
     f.source("src/main.rs", app);
     f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_unit_enums_keep_variants_ownership_and_discriminants() {
+    let f = Fixture::new("unit-enums");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let root = "#![no_std]\nmod decision;\npub use decision::Placement as Choice;\npub struct Request { pub site: decision::Placement }\npub enum State { Local, Peer }\n";
+    f.source("policy/src/lib.rs", root);
+    let path = "policy/src/decision.rs";
+    let initial = "/// Selected execution site.\npub enum Placement {\n    /// On this machine.\n    Local, Peer,\n}\n";
+    f.source(path, initial);
+    let app = r#"use model::Choice;
+fn score(request: model::Request) -> u32 {
+    match request.site { Choice::Local => 7, Choice::Peer => 41 }
+}
+fn main() {
+    let request = model::Request { site: Choice::Peer };
+    println!("{} {} {}", score(request), Choice::Peer as u32, model::State::Peer as u32);
+}
+"#;
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"41 1 1\n");
+    f.source(path, &initial.replace("Local, Peer", "Peer, Local"));
+    f.compare_library_readers("reordered", "policy", "model", &main, &exe, b"41 0 1\n");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    let metadata = std::fs::read_to_string(f.root.join("reordered-check.stdout")).unwrap().lines().find_map(|line| {
+        let artifact: serde_json::Value = serde_json::from_str(line).ok()?;
+        if artifact["reason"] != "compiler-artifact" || artifact["target"]["name"] != "policy" { return None; }
+        artifact["filenames"].as_array()?.iter().filter_map(|p| p.as_str()).find(|p| p.ends_with(".rmeta")).map(PathBuf::from)
+    }).expect("checked policy metadata");
+    let reject = |label: &str, invalid: &str, code: &str| {
+        f.source("src/main.rs", invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{label}-{op}: {err}");
+            assert!(err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+        }
+        let out = f.invoke(&format!("{label}-sdk"), Command::new(&oracle).current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+            .args(["--edition=2024", "--emit=metadata", "--extern"]).arg(format!("model={}", metadata.display())).arg(&main));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(code) && !err.contains("panicked"), "{label}: {err}");
+    };
+    reject("wrong-owner", &app.replace("site: Choice::Peer", "site: model::State::Peer"), "E0308");
+    reject("hidden", &app.replace("site: Choice::Peer", "site: model::decision::Placement::Peer"), "E0603");
+    reject("missing", &app.replace("site: Choice::Peer", "site: Choice::Absent"), "E0599");
+    f.source(path, &initial.replace("Local, Peer", "Peer, Local, Remote"));
+    reject("nonexhaustive", app, "E0004");
+    f.source("src/main.rs", &app.replace("Peer => 41", "Peer => 42, Choice::Remote => 43"));
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 0 1\n");
+}

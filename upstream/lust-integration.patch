@@ -16597,10 +16597,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..503a7918de8b103a39f46d4bb81b76ac
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9c30f021bb259656d78a11072d5c312642ac56d6
+index 0000000000000000000000000000000000000000..4f8e5d11ff45f0eb64bee408d1fcfa07c588a3de
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,227 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -16666,6 +16666,8 @@ index 0000000000000000000000000000000000000000..9c30f021bb259656d78a11072d5c3126
 +/// scalar identities all participate in the retained declaration generation.
 +#[derive(PartialEq, Eq)]
 +pub struct RecordDefinition {
++    /// None is a named record. Unit enums keep their original variant order.
++    pub variants: Option<Vec<String>>,
 +    pub module: Option<(String, def::DefPathHash, bool)>,
 +    pub name: String,
 +    pub hash: def::DefPathHash,
