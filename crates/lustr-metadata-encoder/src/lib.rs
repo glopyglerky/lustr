@@ -420,6 +420,7 @@ pub struct ObjectMember {
 }
 
 pub struct Module<'a> {
+    pub public: bool,
     pub definition: NamedDefinition,
     pub path: &'a str,
     pub source: &'a str,

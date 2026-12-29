@@ -382,7 +382,9 @@ pub(crate) fn encode(
             cx.symbol(&item.name);
             cx.opaque.emit_u32(0);
         });
-        cx.fact("visibility", index, |cx| cx.opaque.emit_raw_bytes(&[1, 0]));
+        cx.fact("visibility", index, |cx| {
+            if module.public { cx.opaque.emit_u8(0); } else { cx.opaque.emit_raw_bytes(&[1, 0]); }
+        });
         cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
         cx.fact("def_span", index, |cx| cx.span(item.span));
         cx.fact("def_ident_span", index, |cx| cx.span(item.name_span));

@@ -16308,10 +16308,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..503a7918de8b103a39f46d4bb81b76ac
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..32757851fa43d107ae766308329bc2dda357ed69
+index 0000000000000000000000000000000000000000..f32ab80bb12434bae6f9f2fcb7bd2f49bc8b6be4
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,221 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -16433,6 +16433,7 @@ index 0000000000000000000000000000000000000000..32757851fa43d107ae766308329bc2dd
 +
 +#[derive(PartialEq, Eq)]
 +pub struct ScalarFunction {
++    pub module: Option<(String, def::DefPathHash, bool)>,
 +    pub const_body: Option<ty::defs::ScalarBody>,
 +    pub name: String,
 +    pub hash: def::DefPathHash,

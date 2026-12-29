@@ -173,6 +173,7 @@ impl Import {
             .functions
             .iter()
             .map(|function| ScalarFunction {
+                module: function.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
                 const_body: function.const_body.as_ref().map(|body| {
                     use crate::{ast::BinOp as B, ty::defs::ScalarBody};
                     use lustr_metadata_encoder::{ScalarOp as P, ScalarBody as Imported};
@@ -209,7 +210,7 @@ impl Import {
             name: record.name.into(),
             hash: def::DefPathHash(record.path_hash),
             methods: record.methods.iter().map(|method| ScalarFunction {
-                const_body: None,
+                module: None, const_body: None,
                 name: method.name.into(),
                 hash: def::DefPathHash(method.path_hash),
                 parameters: method.parameters.iter().copied().map(native_scalar_type).collect(),
@@ -446,18 +447,36 @@ impl Import {
                 unsupported: None,
             });
         }
-        let mut bind = |name: &str, hash, kind, namespace, namespace_index: usize| {
+        let mut modules = std::collections::BTreeMap::new();
+        for (name, hash, public) in self.facts.functions.iter().filter_map(|f| f.module.as_ref()) {
+            let name = interner.intern(name);
+            if let Some(&(previous, visibility, _)) = modules.get(hash) {
+                if (previous, visibility) != (name, *public) {
+                    return Err(Self::failure("inconsistent imported module identity"));
+                }
+                continue;
+            }
+            let vis = if *public { VisKind::Pub } else { VisKind::Priv };
+            let module = tables.add_module(root, name, vis.clone(), Span::default());
+            tables.module_defs[module.0 as usize] = def::DefId { krate: self.facts.index, hash: *hash };
+            let binding = Bind { target: Target::Module(module), vis, rank: 2, def_module: root };
+            if !matches!(tables.insert(root, Namespace::Type, name, binding), InsertOut::Changed) {
+                return Err(Self::failure("imported module name conflicts with another binding"));
+            }
+            modules.insert(*hash, (name, *public, module));
+        }
+        let mut bind = |module, name: &str, hash, kind, namespace, namespace_index: usize| {
             let id = def::DefId { krate: self.facts.index, hash };
             let flat = self.flat_definition(interner, hash);
-            let info = DefInfo { kind, flat, module: root, vis: VisKind::Pub };
+            let info = DefInfo { kind, flat, module, vis: VisKind::Pub };
             if tables.def_info.insert(id, info).is_some()
                 || tables.flat[namespace_index].insert(flat, id).is_some()
                 || !matches!(
                     tables.insert(
-                        root,
+                        module,
                         namespace,
                         interner.intern(name),
-                        Bind { target: Target::Def(id), vis: VisKind::Pub, rank: 2, def_module: root }
+                        Bind { target: Target::Def(id), vis: VisKind::Pub, rank: 2, def_module: module }
                     ),
                     InsertOut::Changed
                 )
@@ -468,17 +487,18 @@ impl Import {
             Ok(())
         };
         for c in &self.facts.constants {
-            bind(&c.name, c.hash, ResKind::Const, Namespace::Value, 1)?;
+            bind(root, &c.name, c.hash, ResKind::Const, Namespace::Value, 1)?;
         }
         for function in &self.facts.functions {
-            bind(&function.name, function.hash, ResKind::Fn, Namespace::Value, 1)?;
+            let module = function.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);
+            bind(module, &function.name, function.hash, ResKind::Fn, Namespace::Value, 1)?;
         }
         if let Some(projection) = &self.facts.projection {
-            bind(&projection.receiver.0, projection.receiver.1, ResKind::Adt, Namespace::Type, 0)?;
-            bind(&projection.family.0, projection.family.1, ResKind::Trait, Namespace::Type, 0)?;
+            bind(root, &projection.receiver.0, projection.receiver.1, ResKind::Adt, Namespace::Type, 0)?;
+            bind(root, &projection.family.0, projection.family.1, ResKind::Trait, Namespace::Type, 0)?;
         }
         for record in &self.facts.records {
-            bind(&record.name, record.hash, ResKind::Adt, Namespace::Type, 0)?;
+            bind(root, &record.name, record.hash, ResKind::Adt, Namespace::Type, 0)?;
         }
         for (alias, hash) in &self.facts.reexports {
             let id = def::DefId { krate: self.facts.index, hash: *hash };

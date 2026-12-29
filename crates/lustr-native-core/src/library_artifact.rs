@@ -269,9 +269,9 @@ fn mapped_field(ty: &crate::driver::imports::FieldType) -> metadata::FieldType {
 
 fn mapped_modules(types: Option<&Types>) -> Vec<metadata::Module<'_>> {
     let Some(modules) = types.and_then(Types::modules) else { return Vec::new(); };
-    modules.declarations.iter().map(|&(file, ref item)| {
+    modules.declarations.iter().map(|&(file, ref item, public)| {
         let file = diag::FileId(file);
-        metadata::Module { definition: definition(item), path: modules.sources.path(file),
+        metadata::Module { public, definition: definition(item), path: modules.sources.path(file),
             source: modules.sources.text(file).expect("matched file module") }
     }).collect()
 }

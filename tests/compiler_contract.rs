@@ -8091,3 +8091,51 @@ fn cargo_native_file_module_reexports_keep_identity_and_invalidate_both_readers(
     assert_eq!(row["module_sources"].as_array().unwrap().len(), 2);
     assert_eq!(row["backend_verified"], false);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_public_file_modules_are_namespaces_not_root_bindings() {
+    let f = Fixture::new("public-file-modules");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let lib = "policy/src/lib.rs";
+    let root = "#![no_std]\npub mod storage;\npub mod compute;\npub use storage::grant as reserve;\n";
+    f.source(lib, root);
+    f.source("policy/src/storage.rs", "fn mask(x: u64) -> u64 { x ^ 19 }\npub fn grant(x: u64) -> u64 { mask(x) }\n");
+    f.source("policy/src/compute.rs", "pub fn grant(x: u64) -> u64 { x ^ 18 }\n");
+    let app = r#"fn main() {
+    println!("{} {} {}", model::storage::grant(57), model::compute::grant(57), model::reserve(57));
+}
+"#;
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("both", "policy", "model", &main, &exe, b"42 43 42\n");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    let metadata = std::fs::read_to_string(f.root.join("both-check.stdout")).unwrap().lines().find_map(|line| {
+        let artifact: serde_json::Value = serde_json::from_str(line).ok()?;
+        if artifact["reason"] != "compiler-artifact" || artifact["target"]["name"] != "policy" { return None; }
+        artifact["filenames"].as_array()?.iter().filter_map(|p| p.as_str())
+            .find(|p| p.ends_with(".rmeta")).map(PathBuf::from)
+    }).expect("checked policy metadata");
+    for (label, path, code) in [("root", "grant", "E0425"), ("private", "storage::mask", "E0603"),
+                                ("missing", "compute::mask", "E0425")] {
+        f.source("src/main.rs", &app.replace("storage::grant", path));
+        for op in ["check", "build"] {
+            let result = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            assert_eq!(result.status.code(), Some(101), "{label}-{op}");
+        }
+        let result = f.invoke(&format!("{label}-sdk"), Command::new(&oracle).current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+            .args(["--edition=2024", "--emit=metadata", "--extern"]).arg(format!("model={}", metadata.display())).arg(&main));
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success() && err.contains(code), "{label} {err}");
+    }
+    f.source("src/main.rs", app);
+    f.source(lib, &root.replace("pub mod storage", "mod storage"));
+    for op in ["check", "build"] {
+        let result = f.invoke(&format!("visibility-{op}"), f.native_cargo().args([op, "--offline"]));
+        assert_eq!(result.status.code(), Some(101), "visibility-{op}");
+    }
+    f.source("src/main.rs", &app.replace("storage::grant", "reserve"));
+    f.compare_library_readers("alias", "policy", "model", &main, &exe, b"42 43 42\n");
+}

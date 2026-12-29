@@ -489,7 +489,7 @@ impl driver::imports::Definitions for Provider {
             ValueKind::Nominal(_) => None,
         };
         let functions = self.functions.iter().map(|function| Some(driver::imports::ScalarFunction {
-            const_body: None,
+            module: None, const_body: None,
             name: function.name.clone(),
             hash: function.disk.hash,
             parameters: function.inputs.iter().map(integer).collect::<Option<Vec<_>>>()?,

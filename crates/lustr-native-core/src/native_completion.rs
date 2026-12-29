@@ -198,7 +198,7 @@ pub(crate) enum Types {
 /// reconstruction or file read may change the universe being serialized.
 #[derive(Default)]
 pub(crate) struct Modules {
-    pub declarations: Vec<(u32, NamedDefinition)>,
+    pub declarations: Vec<(u32, NamedDefinition, bool)>,
     pub sources: diag::SourceMap,
     members: BTreeMap<def::DefId, (u32, String)>,
 }
@@ -383,8 +383,8 @@ pub(crate) fn complete_types(
     };
     const UNSUPPORTED: Error = Error::Unintegrated("unrepresented module or reexport");
     let mut modules = Modules::default();
-    // Only private file modules with root reexports are closed here. A public
-    // module needs an import subtree of its own, never a flattened root alias.
+    // A file module owns a distinct namespace in both the native resolver
+    // and Rust metadata, even if every public child is also reexported.
     if map.file_count() > 1 {
         if !records.is_empty() || !constants.is_empty() || !p.shipped_ranges.is_empty() {
             return Err(UNSUPPORTED);
@@ -395,7 +395,7 @@ pub(crate) fn complete_types(
             if module.krate_root != root || module.parent.is_none() { continue; }
             let token = module.name_span.ok_or(UNSUPPORTED)?;
             let name = p.interner.get(module.name);
-            if module.parent != Some(root) || !matches!(module.vis, VisKind::Priv)
+            if module.parent != Some(root) || !matches!(module.vis, VisKind::Priv | VisKind::Pub)
                 || module.macro_use || module.span.file != diag::FileId(0)
                 || token.file != module.span.file || token.ctxt != diag::CtxtId::ROOT
                 || source.get(token.lo as usize..token.hi as usize) != Some(name)
@@ -422,9 +422,9 @@ pub(crate) fn complete_types(
                 || !std::path::Path::new(map.path(file)).is_absolute() { return Err(UNSUPPORTED); }
             modules.declarations.push((file.0, NamedDefinition {
                 name: name.into(), name_span: token, span: diag::Span { hi: token.hi, ..module.span },
-            }));
+            }, matches!(module.vis, VisKind::Pub)));
         }
-        modules.declarations.sort_unstable_by_key(|(file, _)| *file);
+        modules.declarations.sort_unstable_by_key(|(file, ..)| *file);
         if seen.len() + 1 != map.file_count() { return Err(UNSUPPORTED); }
     }
     let mut origins = BTreeMap::new();
@@ -438,6 +438,14 @@ pub(crate) fn complete_types(
         for (&name, binding) in bindings {
             let BindState::One(binding) = binding else { return Err(UNSUPPORTED); };
             if !matches!(binding.vis, VisKind::Pub) { continue; }
+            if let Target::Module(id) = binding.target {
+                let module = tables.modules.get(id.0 as usize).ok_or(UNSUPPORTED)?;
+                if module.parent != Some(root) || module.name != name || !matches!(module.vis, VisKind::Pub)
+                    || !modules.declarations.iter().any(|(_, item, public)| *public && item.name == p.interner.get(name)) {
+                    return Err(UNSUPPORTED);
+                }
+                continue;
+            }
             let Target::Def(id) = binding.target else { return Err(UNSUPPORTED); };
             let Some(info) = tables.def_info.get(&id) else { return Err(UNSUPPORTED); };
             if id.krate == p.krate {
@@ -1068,7 +1076,8 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
             ExportTarget::Function(id) => Some(id), _ => None,
         }).collect();
         for f in &functions {
-            if f.module.is_some() && f.visibility == Visibility::Public && !exports.contains(&f.definition) {
+            if f.module.is_some_and(|slot| !modules.declarations[slot as usize].2)
+                && f.visibility == Visibility::Public && !exports.contains(&f.definition) {
                 return Err(Error::Unintegrated("unexported module function requires reachability and lint metadata"));
             }
         }

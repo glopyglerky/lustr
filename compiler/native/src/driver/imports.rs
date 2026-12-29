@@ -119,6 +119,7 @@ impl ScalarType {
 
 #[derive(PartialEq, Eq)]
 pub struct ScalarFunction {
+    pub module: Option<(String, def::DefPathHash, bool)>,
     pub const_body: Option<ty::defs::ScalarBody>,
     pub name: String,
     pub hash: def::DefPathHash,
