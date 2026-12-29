@@ -44,6 +44,20 @@ verus! {
             }
     }
 
+    // Join the subtraction and comparison obligations in mathematical
+    // integers. The capacity is itself a value of the operands' type.
+    proof fn bounded_sum(op: &BinOp, reversed: bool, short: usize, edge: usize,
+                         capacity: u128, used: u128, charge: u128, room: u128)
+        requires
+            sufficient(op, reversed, short), edge < 2, edge != short,
+            room as int + used as int == capacity as int,
+            on_edge(op, reversed, charge, edge, room),
+        ensures
+            used as int + charge as int <= capacity as int,
+    {
+        assert(charge <= room);
+    }
+
     spec fn rank(value: int, max: u128, increasing: bool) -> int {
         if increasing { max - value } else { value }
     }

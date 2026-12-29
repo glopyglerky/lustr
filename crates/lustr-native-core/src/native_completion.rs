@@ -1256,6 +1256,11 @@ fn value_block(
     }
     let tail = block.tail.ok_or(Error::Unintegrated("non-expression function body"))?;
     for statement in &block.stmts {
+        if let ast::Stmt::Expr { expr, attrs, .. } = statement
+            && attrs.is_empty() && matches!(syntax.expr(*expr), ast::Expr::If { els: None, .. }) {
+            expression(p, body, *expr, depth + 1, Position::Guard, reads)?;
+            continue;
+        }
         let ast::Stmt::Let { pat, init: Some(init), els: None, attrs, .. } = statement else {
             return Err(Error::Unintegrated("statement or lint-scope obligations"));
         };
@@ -1281,6 +1286,8 @@ enum Position {
     Value,
     Operand,
     Else,
+    Guard,
+    GuardExit,
 }
 
 fn expression(
@@ -1314,6 +1321,28 @@ fn expression(
             && p.fn_def(body.local()).self_param.is_some() =>
         {
             expression(p, body, *base, depth + 1, Position::Operand, reads)?;
+        }
+        ast::Expr::If { cond, then, els: None } if position == Position::Guard => {
+            // Keep both the guard and its return in the checked expression
+            // inventory. The return value can itself read a binding or call
+            // another function. A fallthrough branch needs separate lint
+            // and reachability handling and is not admitted here.
+            let guard = p.ast.block(*then);
+            let unsupported = Error::Unintegrated("guard must have one unconditional return");
+            if !guard.inner_attrs.is_empty() || !guard.tail_attrs.is_empty() {
+                return Err(unsupported);
+            }
+            let exit = match (guard.stmts.as_slice(), guard.tail) {
+                ([ast::Stmt::Expr { expr, attrs, .. }], None) if attrs.is_empty() => *expr,
+                ([], Some(expr)) => expr,
+                _ => return Err(unsupported),
+            };
+            if !matches!(p.ast.expr(exit), ast::Expr::Return(Some(_))) { return Err(unsupported); }
+            expression(p, body, *cond, depth + 1, Position::Value, reads)?;
+            expression(p, body, exit, depth + 1, Position::GuardExit, reads)?;
+        }
+        ast::Expr::Return(Some(value)) if position == Position::GuardExit => {
+            expression(p, body, *value, depth + 1, Position::Value, reads)?;
         }
         ast::Expr::If { cond, then, els: Some(otherwise) } => {
             expression(p, body, *cond, depth + 1, Position::Value, reads)?;
@@ -1349,7 +1378,7 @@ fn expression(
                 ast::BinOp::And | ast::BinOp::Or => actual == Resolution::None,
                 // The native verifier must have closed the graph for this
                 // generation, including every guard on a checked debit.
-                ast::BinOp::Sub | ast::BinOp::Div | ast::BinOp::Rem =>
+                ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Div | ast::BinOp::Rem =>
                     p.totality.get().is_some() && actual == Resolution::PrimitiveOperands,
                 ast::BinOp::BitAnd | ast::BinOp::BitOr | ast::BinOp::BitXor => actual == Resolution::PrimitiveOperands,
                 _ => op.is_cmp() && actual == Resolution::PrimitiveOperands,

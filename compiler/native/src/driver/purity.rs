@@ -417,6 +417,55 @@ fn safe_debits(
     super::nonzero::separates(&cut.edges, &cut.possible, sites)
 }
 
+// Under the hypothesis that a + b overflows, a comparison of b with
+// capacity - a must take the insufficient edge. Every subtraction is a
+// separate obligation checked by safe_debits. Walk only the current
+// block's reaching definitions, never a similarly named temporary or an
+// assignment after the comparison.
+fn safe_sum(body: &Body<'_>, graph: &[Vec<usize>], a: u32, b: u32, sites: &[usize]) -> bool {
+    let Some(left) = body.locals.get(a as usize) else { return false };
+    let Some(right) = body.locals.get(b as usize) else { return false };
+    if left.ty != right.ty || !matches!(body.tys.kind(left.ty), TyKind::Int(ty) if !ty.signed())
+        || !stable(body, a) || !stable(body, b) {
+        return false;
+    }
+    let cut = reachable(body, graph, |block, _| {
+        let Terminator::If(test, yes, no) = &block.term else { return None };
+        let mut target = scalar(test)?;
+        let mut comparison = None;
+        for stmt in block.stmts.iter().rev() {
+            match &stmt.kind {
+                StmtKind::StorageDead(id) | StmtKind::Drop(id) if *id == target => return None,
+                StmtKind::Assign(place, value) if place.local == target && local(place) => {
+                    if let Rvalue::Use(src) = value {
+                        target = scalar(src)?;
+                        continue;
+                    }
+                    let Rvalue::Bin(op, x, y) = value else { return None };
+                    let (x, y) = (scalar(x)?, scalar(y)?);
+                    if let Some((edge, used)) = comparison {
+                        if !matches!(op, BinOp::Sub) || y != used || !stable(body, x)
+                            || body.locals.get(x as usize)?.ty != left.ty {
+                            return None;
+                        }
+                        return Some(if edge == 0 { yes.0 as usize } else { no.0 as usize });
+                    }
+                    // Locate the exact summand compared to the headroom.
+                    let reversed = x == a || x == b;
+                    let charge = if reversed { x } else { y };
+                    if charge != a && charge != b { return None; }
+                    let used = if charge == a { b } else { a };
+                    comparison = Some((insufficient_edge(op, reversed)?, used));
+                    target = if reversed { y } else { x };
+                }
+                _ => {}
+            }
+        }
+        None
+    });
+    super::nonzero::separates(&cut.edges, &cut.possible, sites)
+}
+
 struct Guard {
     counter: u32,
     ty: IntTy,
@@ -587,6 +636,7 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
     let mut calls = BTreeSet::new();
     let mut failures = Vec::new();
     let mut arithmetic = BTreeSet::new();
+    let mut sums = BTreeMap::<(u32, u32), Vec<usize>>::new();
     let mut debits = BTreeMap::<(u32, u32), Vec<usize>>::new();
     let mut divisors = BTreeMap::<u32, Vec<usize>>::new();
     // Start at the actual entry. Lowering also emits disconnected
@@ -617,6 +667,12 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
                         let id = scalar(y).ok_or("divisor has no scalar proof")?;
                         divisors.entry(id).or_default().push(i);
                     }
+                }
+                StmtKind::Assign(place, Rvalue::Bin(BinOp::Add, x, y))
+                    if local(place) && scalar(x).is_some() && scalar(y).is_some() =>
+                {
+                    let (x, y) = (scalar(x).unwrap(), scalar(y).unwrap());
+                    sums.entry((x.min(y), x.max(y))).or_default().push(i);
                 }
                 StmtKind::Assign(place, Rvalue::Bin(BinOp::Sub, x, y))
                     if local(place) && scalar(x).is_some() && scalar(y).is_some() =>
@@ -675,6 +731,11 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
     for ((balance, charge), sites) in debits {
         if !safe_debits(body, &edges, balance, charge, &sites) {
             return Err("unsigned subtraction needs a sufficient balance on every path");
+        }
+    }
+    for ((a, b), sites) in sums {
+        if !safe_sum(body, &edges, a, b, &sites) {
+            return Err("checked addition requires sufficient unsigned capacity on every path");
         }
     }
     for (divisor, sites) in divisors {

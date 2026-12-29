@@ -7858,3 +7858,68 @@ fn driver_free_import_policy_follows_each_worker_request() {
         assert!(!f.root.join("libconsumer.rmeta").exists());
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn native_pure_reservation_proves_both_sides_of_the_capacity_check() {
+    let f = Fixture::new("proof-capacity");
+    let record = f.root.join("proofs.jsonl");
+    let archive = f.root.join("libbudget.rlib");
+    let metadata = f.root.join("libbudget.rmeta");
+    let reader = f.source("reader.rs", r#"
+fn main() {
+    for (cap, used, want, expected) in [
+        (0, 0, 0, 0), (1, 2, 3, 2), (42, 40, 2, 42), (42, 41, 2, 41),
+        (u64::MAX, u64::MAX - 1, 1, u64::MAX), (u64::MAX, 1, u64::MAX, 1),
+    ] {
+        assert_eq!(budget::allocate(cap, used, want), expected);
+    }
+}
+"#);
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    let exercise = |label: &str, body: &str, accepted: bool| {
+        f.source("budget.rs", &format!("#![no_std]\npub fn allocate(cap: u64, used: u64, want: u64) -> u64 {{ {body} }}\n"));
+        let before = [&record, &archive, &metadata].map(|path| std::fs::read(path).ok());
+        for (operation, path) in [("metadata", &metadata), ("link", &archive)] {
+            let out = f.invoke(&format!("{label}-{operation}"), f.command("rustc")
+                .env("LUSTR_DENY_RUST_DRIVER", "1").env("LUSTR_PROOF_PATH", &record)
+                .env("LUST_DAEMON_IDLE", "120")
+                .args(["--edition=2024", "--crate-name=budget", "--crate-type=rlib", "-Cembed-bitcode=no",
+                       "--lustr-verify=pure", "budget.rs", "-o"])
+                .arg(path).arg(format!("--emit={operation}"))
+                .args((operation == "link").then_some("-Zembed-metadata=yes")));
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.success(), accepted, "{label} {operation}: {errors}");
+            if !accepted {
+                assert!(errors.contains("verification failed"), "{label}: {errors}");
+                assert_eq!(before, [&record, &archive, &metadata].map(|p| std::fs::read(p).ok()));
+            }
+        }
+        if accepted {
+            let exe = f.root.join("oracle");
+            f.succeeds(&format!("{label}-check-reader"), Command::new(&sdk).env_remove("LD_LIBRARY_PATH")
+                .arg("--edition=2024").arg(&reader).arg("--extern").arg(format!("budget={}", metadata.display()))
+                .arg("--emit=metadata").arg("-o").arg(exe.with_extension("rmeta")));
+            f.succeeds(&format!("{label}-consumer"), Command::new(&sdk).env_remove("LD_LIBRARY_PATH")
+                .arg("--edition=2024").arg(&reader).arg("--extern").arg(format!("budget={}", archive.display()))
+                .arg("-o").arg(&exe));
+            f.succeeds(&format!("{label}-run"), &mut Command::new(exe));
+        }
+    };
+    exercise("reserve", "if used > cap { return used; } if want <= cap - used { used + want } else { used }", true);
+    for (label, body) in [
+        ("underflow", "if want <= cap - used { used + want } else { used }"),
+        ("reversed", "if used > cap { return used; } if want > cap - used { used + want } else { used }"),
+        ("other", "if used > cap { return used; } if used <= cap - used { used + want } else { used }"),
+        ("too-late", "let sum = used + want; if used > cap { return used; } if want <= cap - used { sum } else { used }"),
+        ("one-sided", "if used > cap { return used; } if want <= cap - used { used + want } else { want + used }"),
+        ("bypass", "if used > cap { return used; } if cap == 0 || want <= cap - used { used + want } else { used }"),
+        ("stale", "if used > cap { return used; } let mut room = cap - used; room = cap; if want <= room { used + want } else { used }"),
+        ("signed", "if used > cap { return used; } if want <= cap - used { (used as i64 + want as i64) as u64 } else { used }"),
+    ] {
+        exercise(label, body, false);
+    }
+    exercise("repair", "if cap < want { return used; } if cap - want >= used { want + used } else { used }", true);
+    assert_eq!(std::fs::read_to_string(&record).unwrap().lines().count(), 4);
+}
