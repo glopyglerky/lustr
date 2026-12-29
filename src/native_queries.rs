@@ -135,10 +135,13 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
     }
     // Resolve fallible inputs before output. The native compiler owns cfg;
     // the entry does not copy SDK target tables or execute an SDK compiler.
-    let cfg = if wasm && !prints.contains(&"cfg") {
-        std::borrow::Cow::Borrowed("")
-    } else if !wasm && cfg_options.is_empty() {
-        std::borrow::Cow::Borrowed(include_str!(concat!(env!("OUT_DIR"), "/native-host-cfg.txt")))
+    let defaults = if wasm {
+        include_str!(concat!(env!("OUT_DIR"), "/native-wasm-cfg.txt"))
+    } else {
+        include_str!(concat!(env!("OUT_DIR"), "/native-host-cfg.txt"))
+    };
+    let cfg = if cfg_options.is_empty() {
+        std::borrow::Cow::Borrowed(defaults)
     } else {
         let output = Command::new(bin.join("lust-core"))
             .arg("--lustr-print-cfg")
@@ -149,7 +152,14 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
         if !output.status.success() {
             return Err(format!("native target query failed: {}", String::from_utf8_lossy(&output.stderr).trim_end()));
         }
-        std::borrow::Cow::Owned(String::from_utf8(output.stdout).map_err(|_| "native target facts are not UTF-8")?)
+        let facts = String::from_utf8(output.stdout).map_err(|_| "native target facts are not UTF-8")?;
+        // Custom cfg adds facts to the sorted default set. A truncated answer
+        // or a helper returning the host row for another target is unusable.
+        let mut lines = facts.lines();
+        if !facts.ends_with('\n') || !defaults.lines().all(|fact| lines.any(|line| line == fact)) {
+            return Err("incomplete native target facts".into());
+        }
+        std::borrow::Cow::Owned(facts)
     };
     // Cargo adds the reported target library directory to the loader search
     // path for its programs and tests. It must include the Rust component's

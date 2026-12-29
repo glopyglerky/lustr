@@ -151,8 +151,20 @@ def main():
         env.pop("LUST_DAEMON_SOCKET")
         # A query carrying compilation options must never become a successful
         # no-op, and target queries must not advertise unimplemented targets.
-        for flag in [["--emit=obj"], ["-o", str(root / "unwritten")], [str(source)], ["--target", "wasm32-unknown-unknown"]]:
+        for flag in [["--emit=obj"], ["-o", str(root / "unwritten")], [str(source)], ["--target", "wasm64-unknown-unknown"]]:
             run("query-refuses-" + flag[0], ["--print=cfg", *flag], 2, [], "integration is incomplete")
+        wasm = ["--target", "wasm32-unknown-unknown", "--print=cfg"]
+        defaults = run("query-wasm-native-facts", wasm, 0, []).stdout.splitlines()
+        assert b'target_arch="wasm32"' in defaults and b'target_family="wasm"' in defaults
+        custom = [*wasm, "--cfg", "has_native_test"]
+        # The synthetic native helper exits successfully without any facts.
+        for label, args_for_query in [("wasm", custom), ("host", ["--print=cfg", "--cfg", "custom"])]:
+            invalid = run("query-empty-" + label, args_for_query, 2, ["native-core"], "incomplete native target facts")
+            assert not invalid.stdout
+        executable(binary / "lust-core", '#!/bin/sh\necho native-core >> "$TEST_LOG"\necho \'target_arch="x86_64"\'\n')
+        invalid = run("query-wrong-wasm-facts", ["--print=sysroot", *custom], 2, ["native-core"], "incomplete native target facts")
+        assert not invalid.stdout
+        executable(binary / "lust-core", '#!/bin/sh\necho native-core >> "$TEST_LOG"\nexit 0\n')
         run("query-refuses-source-dependent-name", ["--print=crate-name", "-"], 2, [], "explicit crate name")
         log.write_text("")
         query = subprocess.run([str(binary / "lustr"), "--print=crate-name", "--crate-name", "named", "-"], input=b'#![crate_name="source"]\n', env=env, cwd=root, capture_output=True)
@@ -194,6 +206,8 @@ def main():
                 else:
                     shutil.copy2(native / "bin" / name, binary / name)
             (package / "lib/lust").symlink_to(native / "lib/lust", target_is_directory=True)
+            expanded = run("query-wasm-custom-cfg", custom, 0, []).stdout.splitlines()
+            assert expanded == sorted([*defaults, b"has_native_test"]), expanded
             artifact = root / "native-output"
             log.write_text("")
             result = subprocess.run([str(binary / "lustr"), "build", str(source), "-o", str(artifact)], env=env, cwd=root, capture_output=True)
