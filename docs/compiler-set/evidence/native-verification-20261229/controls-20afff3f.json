@@ -1,0 +1,92 @@
+{
+  "compiler": {
+    "bluefe_commit": "2b3f347a1a65b3fdec17bee6ec3b7fb69842d848",
+    "bluefe_dirty": false,
+    "bluefe_protected": {
+      "compiler": "299994e3d34bfac5f40804811272735c1fc9102e",
+      "library": "d4ac412e3ec42df9d95c405295b93ecabd463b15",
+      "src/bootstrap": "09e5d5c1fd2274a3d3cc4d857d005d9c91f649a2",
+      "src/stage0": "341d8499f8ce89248212bb2c53828f8e56b2aba7",
+      "src/tools/bump-stage0": "e21cb8dfcd60252ed46d9ab2fec480a1631dadc5"
+    },
+    "bluefe_rust_pin_sha256": "1d393521eed1937c8a536e838c216797f77d8ca21609617594e2602723da40c8",
+    "bluefe_rust_source": "5767825cb4234bf1bfd01ed4786ff33a53464208",
+    "bluefe_tree": "c6a60d4c1f9bdf0b38b1fd86ce77f62c87272c8b",
+    "bluefe_upstream_tree": "6a1254fff16363d83aad94c4fbdf83fa51c8f37f",
+    "build": {
+      "rust_driver": false,
+      "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+      "schema": "lustr-build-v1",
+      "sha256": {
+        "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+        "bin/lust": "6d7b1934d9ac1de755a703f3b95b536f9aa0e49ea9a70934230661a605ccfb1a",
+        "bin/lust-core": "4d7b6b34b26b2ed729408b5824ed2099ad95376fef85fdc4eef8a8f807ddfce9",
+        "bin/lustr": "36d6cdaa66d802865d23978cb3d1d8982490ecee4c3654ab62de4325015c564a",
+        "lib/liblustr_native_core.so": "6353c42ccb2b2891bf5853b0f97810f6695aaddc091c6fc359dec7b34969eb9a"
+      },
+      "source_commit": "20afff3f2a974b4e721d7e4a78444fdedbbeaeed",
+      "source_tree": "3eb23bd47a4066406e1994cfd2c68ff4816848b7"
+    },
+    "build_receipt_sha256": "7518996e7ab6f4fad41f96a853735981e689a717e1eee138f3b3528f499fbe26",
+    "metadata_sdk": {
+      "cfg_version": "1.102.0-nightly (5b7b37aef 2026-11-08)",
+      "installed_closure_sha256": "4050958d11657572bbaf6621743cb6b7963ce843b7a1759badf540bbb8c9f72d",
+      "installed_dependencies": {
+        "lib/libLLVM.so.23.1-rust-1.102.0-nightly": "5b12901d3a06a2eca8eae8e0781f678a6b2213740e2754f90dc22aef3f23dc21",
+        "lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-ar": "c43dcd1bf79f4df283e4599a1c9ef6c0d71d68d74b1a276fd748a7c4f98eb96b",
+        "lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objcopy": "a8afaf147c812f54faaa9d47a59be44361dd086a125f25685519ac79f6695cc5",
+        "lib/rustlib/x86_64-unknown-linux-gnu/lib/libcompiler_builtins-fb8df4e3730e7261.rlib": "a6880b190d7503c6e1ebac86d7558aea5e2be6721099cf2a50b23ab1885123d8",
+        "lib/rustlib/x86_64-unknown-linux-gnu/lib/libcompiler_builtins-fb8df4e3730e7261.rmeta": "d92b960e5b30ce65a1e723559cdcd03675bf8aac247e69f23265eba900e7788d",
+        "lib/rustlib/x86_64-unknown-linux-gnu/lib/libcore-b13a99ac1c8a27b3.rlib": "6f862495cb024770784bc42a4322ddaeb746c6cbf87f46fbf91de28438e88649",
+        "lib/rustlib/x86_64-unknown-linux-gnu/lib/libcore-b13a99ac1c8a27b3.rmeta": "394c67398a935dc62bbd8e31df88ffa10e0fa00fdcd49526f2a577bd7e72c936"
+      },
+      "metadata_version": 12,
+      "receipts": {
+        "artifact-tools.json": "d1bd48f3b362645dce89172ce862f66189a1847c26e443f1861f9222021af9ff",
+        "sdk-receipt.json": "4e400b263bf9923616dea44ead2d77213703177d3bfaf6becd6a19a4c5a657a7",
+        "standard-sdk-receipt.json": "fa35ba66edb2400611692c9c64a7575e0658b9876a03b0be0531aa4ed6658e9d"
+      },
+      "rust_revision": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+      "sdk_checked": true,
+      "sdk_sha256": {
+        "cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+        "driver": "ace7e2aa6ae11ca4c9b1edaf70701fc9390de38dd86bcf16bb8f22d5e658bd72",
+        "llvm": "5b12901d3a06a2eca8eae8e0781f678a6b2213740e2754f90dc22aef3f23dc21",
+        "rustc": "ca9d833d09469a534ca1449e71ca9961608409cdb257df96cf8035338fac28de"
+      },
+      "source_checked": true,
+      "source_pin_sha256": "ae93e7fb837097658ddda8881795aec4c6abe474b00f133806079a044c7dec2b",
+      "target": "x86_64-unknown-linux-gnu"
+    },
+    "pairing_script_sha256": "35df50da04c0d22115fc57c97053f5c8efc029e1a2aecf535d6a3982097d24f6",
+    "runner_sha256": "9b3c459461e012ce34e4b2a5d06ead4e108783ea7eb54f1db06ce4b34947b12c",
+    "runtime_sha256": {
+      "host/ar": "ca57f8d3eff7005fedf6a2d076db12fb8d59379601458f08cc29d8b395f21697",
+      "host/c++": "354b8861f418e7c2d02bbc07a547cd3d2bffeeb7846aba9218de70cf69e7b4b0",
+      "host/cc": "354b8861f418e7c2d02bbc07a547cd3d2bffeeb7846aba9218de70cf69e7b4b0",
+      "host/clang": "354b8861f418e7c2d02bbc07a547cd3d2bffeeb7846aba9218de70cf69e7b4b0",
+      "host/clang++": "354b8861f418e7c2d02bbc07a547cd3d2bffeeb7846aba9218de70cf69e7b4b0",
+      "host/ld": "020ea0b68a07b3440700cb6efee6ab9f971dbb2a4098af3000d28e11956c5cbc",
+      "host/ld.lld": "020ea0b68a07b3440700cb6efee6ab9f971dbb2a4098af3000d28e11956c5cbc",
+      "liblustr_test_runtime.a": "627f4bc26b564cdb6f33eedc2502c1d56b41f219465a79cecd64d1feb864ac4a",
+      "lust/library": "42b3ab8c3e1dcddd9659ecaf9c9fa7ce2d1545b8057db99032f567565d2811ca",
+      "lust/tcc": "c1a972bb6034b2a6fa349457b42321244efa7356858a1942709bf701de9f379b",
+      "lustr-cargo-runtime/unit-56cd221e5fbda6f98b1a83befe8c2967.o": "c470e05d036a921d340731c83b4e065468ef23861577e6810920ee2d5fff6a9d",
+      "lustr-cargo-runtime/unit-56cd221e5fbda6f98b1a83befe8c2967.receipt": "42fdfc225960ffcdc399e925b2ca6f3c3e9e9354bfcdda1c96ba7e47f6e05d0b",
+      "lustr-cargo-runtime/unit-708bf4d8878155d4d120323fd1f45b6b.o": "bff54a14aa1f51f9c0519c322bdbdccbc53f049a94afb89ff2998cdb519af6ef",
+      "lustr-cargo-runtime/unit-708bf4d8878155d4d120323fd1f45b6b.receipt": "af7f4e9f40d3aa55a94f548a5cfb6323d2ce3e6f652dc86d5a406cfb68ee353f",
+      "lustr-native.id": "302324382fab7d90045f0cbc968bbc400c77b01e01d061424b99af99115dfa8d",
+      "lustr-selection-tools.txt": "bc1b5e741b2a7eb0879acb9fd8631cb84acb78f52ef81436a3984127a72f9f19",
+      "tcc": "c1a972bb6034b2a6fa349457b42321244efa7356858a1942709bf701de9f379b"
+    },
+    "solver_snapshot": {
+      "donor_compiler_tree": "9bb98adca40010656ac057f2c4103cf72f5cdc6f",
+      "graph_sha256": "5c05ca478cac474949f721d835e8985de9121e9fe478f507cc7c877331eaa03b",
+      "isolation_sha256": "e2479f0835bdd48c988149973306d7e92e8d7eba59b0a0272484e5bb8c3305bf",
+      "lock_sha256": "7ec2b15b85f04971506029277eba7bfcf39337e345d19d2fe43edeb0af580046",
+      "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494"
+    }
+  },
+  "records_sha256": "4092fbb727de103c00b3c43f7aff05da80be84c436dd3816757c6b2793b544fe",
+  "schema": "bluefe-verification-controls-v1"
+}

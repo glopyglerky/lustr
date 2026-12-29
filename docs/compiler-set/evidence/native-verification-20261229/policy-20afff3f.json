@@ -1,0 +1,28 @@
+{
+  "build_status": 101,
+  "check_status": 101,
+  "diagnostics": {
+    "build": "native library completion: UnintegratedInventory { reason: \"provider requires generic, nested or generated metadata\", files: 26, scanned: 1197, collected: 1400, inventory: Inventory { provider: Functions { plain: 95, templates: 48, stubs: 0, instances: 4, closures: 14, unclassified: 0 }, shipped: Functions { plain: 784, templates: 289, stubs: 73, instances: 81, closures: 12, unclassified: 0 }, provider_scanned: 143, shipped_scanned: 1054, trait_defaults: 19, provider_structs: 53, provider_enums: 26, provider_impls: 53, provider_traits: 0, provider_const_fns: 22, provider_declarations: 231 } }",
+    "check": "native library completion: UnintegratedInventory { reason: \"provider requires generic, nested or generated metadata\", files: 26, scanned: 1197, collected: 1330, inventory: Inventory { provider: Functions { plain: 95, templates: 48, stubs: 0, instances: 0, closures: 14, unclassified: 0 }, shipped: Functions { plain: 784, templates: 289, stubs: 73, instances: 27, closures: 0, unclassified: 0 }, provider_scanned: 143, shipped_scanned: 1054, trait_defaults: 19, provider_structs: 53, provider_enums: 26, provider_impls: 53, provider_traits: 0, provider_const_fns: 22, provider_declarations: 231 } }"
+  },
+  "downstream_qualified": false,
+  "operations": "Separate fresh targets, cargo {check,build,test} --lib --offline, LUSTR_DENY_RUST_DRIVER=1",
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "6d7b1934d9ac1de755a703f3b95b536f9aa0e49ea9a70934230661a605ccfb1a",
+      "bin/lust-core": "4d7b6b34b26b2ed729408b5824ed2099ad95376fef85fdc4eef8a8f807ddfce9",
+      "bin/lustr": "36d6cdaa66d802865d23978cb3d1d8982490ecee4c3654ab62de4325015c564a",
+      "lib/liblustr_native_core.so": "6353c42ccb2b2891bf5853b0f97810f6695aaddc091c6fc359dec7b34969eb9a"
+    },
+    "source_commit": "20afff3f2a974b4e721d7e4a78444fdedbbeaeed",
+    "source_tree": "3eb23bd47a4066406e1994cfd2c68ff4816848b7"
+  },
+  "policy_tree": "59af52e1a08b424f3ffe14906badf925b4aee55c",
+  "project": "omnidia-main/crates/policy",
+  "project_commit": "afad369b1ed6fde75b7d0e429fdb268f8720a48d",
+  "test_passed": 23
+}

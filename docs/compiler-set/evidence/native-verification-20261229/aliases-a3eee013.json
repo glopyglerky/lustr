@@ -1,0 +1,21 @@
+{
+  "commit": "a3eee013ea6972de728b4a2c19f26384386200f0",
+  "host": "x86_64-unknown-linux-gnu",
+  "kit": "development exclusive-native, source-native-runtime",
+  "release_qualified": false,
+  "scope": "Local single-hop reexports, scalar constants, generic named record identity and inventory. SDK 5b7b37ae checks metadata and links the native archive as an independent reader.",
+  "sha256": {
+    "lust": "b7a31bdbe053682f321eef2b66c0be111979baef2a075e5eb3760096c0dc73d8",
+    "lust-core": "48e44a48b0e43b30529bb00540ef7532b553b21e7870b227ba6408e4f6c58bf3",
+    "lustr": "973a453486045c5933b70dd8ccaf7e98118a8fe7b37c7ccf43cec959b872821a"
+  },
+  "tests": [
+    "cargo_native_library_inventory_separates_templates_from_generated_instances",
+    "cargo_native_library_inventory_excludes_only_unused_shipped_methods",
+    "cargo_native_named_records_cross_a_renamed_dependency_and_track_field_edits",
+    "cargo_native_named_records_have_typed_fields_in_rust_metadata",
+    "cargo_native_public_aliases_keep_generic_record_identity",
+    "cargo_native_public_aliases_share_definitions_and_track_rebinding",
+    "cargo_native_public_constants_are_typed_and_invalidate_both_readers"
+  ]
+}

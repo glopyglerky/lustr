@@ -25,6 +25,21 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 29, `20afff3f` with blueFe `2b3f347a`, then `b2e8c51b` and `a3eee013`.
+P1/P2 join the scanner and collector by definition, retain the distinction
+between templates and generated instances, publish checked constants and
+open explicit archives. The [two independent readers](evidence/native-verification-20261229/aliases-a3eee013.json)
+also agree on edited function, constant and generic record aliases.
+P4/P5 use typed constant inputs without claiming evaluator verification.
+The [publication proof](evidence/native-verification-20261229/publication-b2e8c51b.json)
+covers 23 named checks and rejects 25 mutations. Filesystem and full
+backend proofs stay open. P6 handles more generic async methods. The
+[blueFe controls](evidence/native-verification-20261229/controls-20afff3f.json)
+bind 82 SDK and 82 native observations to the optimized package.
+P9 [paired timings](../../README.md#cold-and-warm-compilation-compared-with-lust-and-native-rust)
+measure that package with verification disabled. The two fresh intervals
+against Lust include parity. Full Rust, performance and release gates stay open.
+
 December 28, `a09ee0d4` with blueFe `0cf9a499`. P1/P2 publish typed
 scalar constant expressions and use direct Rust calls for narrow integers
 in development and release executables. P4/P5 check guarded subtraction
@@ -441,6 +456,20 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 29, `a3eee013`. The [installed run](evidence/native-verification-20261229/installed-20afff3f.json)
+on `20afff3f` reports 92 exercised passes, 22 failures and one early
+return. This predates the target discovery and alias changes. Preserve
+the historical assertions and check driver-free witnesses independently.
+The [unchanged policy crate](evidence/native-verification-20261229/policy-20afff3f.json)
+passed 23 native tests. Cargo check and build still reject publication.
+P1/P2 must connect public uses to actual dependency identities, then carry
+multi-file source coordinates, module parents, enums, generic bodies and
+instances through publication and both readers. P4/P5 need restart-safe
+admission beyond the worker grant and crash recovery across output names.
+P6 retains an open partial-move case for an awaited receiver field.
+Finish macro production, remaining ABIs and non-Linux qualification before
+the ecosystem, self-hosting and verification-inclusive benchmarks.
 
 December 28, `a09ee0d4` with blueFe `0cf9a499`. The wider installed
 suite reported 86 of 108 passes (one early return without the optional
