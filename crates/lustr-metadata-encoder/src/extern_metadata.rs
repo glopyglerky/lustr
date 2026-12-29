@@ -231,7 +231,7 @@ pub struct ScalarConstant<'a> {
 #[derive(Debug)]
 pub struct ScalarCrate<'a> {
     pub constants: Vec<ScalarConstant<'a>>,
-    /// Root value aliases reference existing definitions, never new symbols.
+    /// Root aliases reference existing definitions, never new symbols.
     pub reexports: Vec<(&'a str, u64)>,
     pub name: &'a str,
     pub stable_id: u64,
@@ -692,7 +692,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
         inventory.push((index, kind));
     }
     let mut constants = Vec::new();
-    let mut public_values = BTreeMap::new();
+    let mut public_targets = BTreeMap::new();
     let mut fields = FieldReader { krate: &krate, slots, remaining: crate::MAX_FIELD_NODES };
     for (index, kind) in inventory {
         match kind {
@@ -712,12 +712,12 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                 let crate::ScalarBody::Expression(steps) = read_const_body(&krate, index, &[], ty)? else { return None; };
                 let [crate::ScalarStep::Literal(kind, bits)] = steps.as_slice() else { return None; };
                 (*kind == ty && ty.valid_bits(*bits)).then_some(())?;
-                public_values.insert(index, (12, path_hash));
+                public_targets.insert(index, (12, path_hash));
                 constants.push(ScalarConstant { name, path_hash, ty, bits: *bits });
             }
             [12] => {
                 if let Some(function) = read_scalar_function(&krate, index)? {
-                    public_values.insert(index, (11, function.path_hash));
+                    public_targets.insert(index, (11, function.path_hash));
                     names.insert(function.name).then_some(())?;
                     functions.push(function);
                 }
@@ -725,6 +725,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
             [2] => {
                 let record = read_record(&krate, index, &mut indices, &mut ordinals, sdk, &mut fields)?;
                 type_names.insert(record.name).then_some(())?;
+                public_targets.insert(index, (1, record.path_hash));
                 records.push(record);
             }
             _ => return None,
@@ -740,7 +741,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
         let mut child = Read::new(data, offset);
         for ordinal in 0..count {
             let alias = child.symbol()?;
-            (valid_identifier(alias) && names.insert(alias)).then_some(())?;
+            valid_identifier(alias).then_some(())?;
             // The encoder has already emitted the use's identifier span.
             let tag = child.byte()?;
             let width = usize::from(tag >> 3);
@@ -748,7 +749,9 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
             child.take(width)?;
             (child.byte()? == 0).then_some(())?; // Res::Def
             let kind = child.byte()?;
-            let &(expected, hash) = public_values.get(&child.local_def()?)?;
+            let &(expected, hash) = public_targets.get(&child.local_def()?)?;
+            let namespace = if expected == 1 { &mut type_names } else { &mut names };
+            namespace.insert(alias).then_some(())?;
             // Only public, single-hop reexports of known local definitions.
             (kind == expected && child.take(3)? == [0, 1, 0]).then_some(())?;
             let usage = child.local_def()?;

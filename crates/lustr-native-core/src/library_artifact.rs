@@ -274,6 +274,7 @@ fn mapped_reexports(types: Option<&Types>) -> Vec<metadata::Reexport> {
         target: match item.target {
             ExportTarget::Function(id) => metadata::ExportTarget::Function(native_id(id)),
             ExportTarget::Constant(index) => metadata::ExportTarget::Constant(index),
+            ExportTarget::Record(index) => metadata::ExportTarget::Record(index),
         },
     }).collect()
 }

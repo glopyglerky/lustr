@@ -7531,3 +7531,28 @@ fn cargo_native_public_aliases_share_definitions_and_track_rebinding() {
     f.source("src/main.rs", &consumer.replace("::read", "::changed"));
     f.compare_library_readers("repair", "provider", "model", &main, &exe, b"43\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_public_aliases_keep_generic_record_identity() {
+    let f = Fixture::new("type-reexports");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='provider',path='provider'}\n");
+    f.source("provider/Cargo.toml", "[package]\nname='provider'\nversion='0.1.0'\nedition='2024'\n");
+    let lib = "provider/src/lib.rs";
+    let source = "#![no_std]\npub struct Payload<T> { pub field: T }\npub use Payload as Packet;\n";
+    f.source(lib, source);
+    let consumer = "use model::Packet;\nfn value(p: model::Payload<u32>) -> u32 { p.field }\nfn main() { println!(\"{}\", value(Packet { field: 42u32 })) }\n";
+    let main = f.source("src/main.rs", consumer);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("generic", "provider", "model", &main, &exe, b"42\n");
+    f.source(lib, &source.replace("field", "renamed"));
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("invalid-{op}"), f.native_cargo().args([op, "--offline"]));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{err}");
+        assert!(err.contains("field"), "{err}");
+    }
+    f.source("src/main.rs", &consumer.replace("field", "renamed").replace("42u32", "43u32"));
+    f.compare_library_readers("edit", "provider", "model", &main, &exe, b"43\n");
+}

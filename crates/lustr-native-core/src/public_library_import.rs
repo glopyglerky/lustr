@@ -465,9 +465,12 @@ impl driver::imports::Definitions for Import {
         for (alias, hash) in &self.facts.reexports {
             let id = def::DefId { krate: self.facts.index, hash: *hash };
             let binding = Bind { target: Target::Def(id), vis: VisKind::Pub, rank: 2, def_module: root };
-            if !tables.def_info.contains_key(&id)
-                || !matches!(tables.insert(root, Namespace::Value, interner.intern(alias), binding), InsertOut::Changed)
-            {
+            let ns = match tables.def_info.get(&id).map(|info| info.kind) {
+                Some(ResKind::Adt) => Namespace::Type,
+                Some(ResKind::Fn | ResKind::Const) => Namespace::Value,
+                _ => return Err(Self::failure("missing extern reexport target")),
+            };
+            if !matches!(tables.insert(root, ns, interner.intern(alias), binding), InsertOut::Changed) {
                 return Err(Self::failure("extern reexport conflicts with an existing binding"));
             }
         }

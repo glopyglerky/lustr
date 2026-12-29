@@ -306,6 +306,10 @@ pub(crate) fn encode(
             let (kind, target) = match reexport.target {
                 crate::ExportTarget::Function(id) => (11, *public.get(&id).ok_or("reexported function is not public")?),
                 crate::ExportTarget::Constant(slot) if slot < input.constants.len() => (12, first_const + slot as u32),
+                crate::ExportTarget::Record(slot) => {
+                    let record = input.records.get(slot).ok_or("reexported record is absent")?;
+                    (1, owners[&record.definition.name].0)
+                }
                 _ => return Err("reexported constant is absent".into()),
             };
             let item = &reexport.definition;

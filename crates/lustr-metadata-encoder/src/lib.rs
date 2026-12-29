@@ -72,6 +72,7 @@ pub struct Reexport {
 pub enum ExportTarget {
     Function(NativeId),
     Constant(usize),
+    Record(usize),
 }
 
 /// A checked, evaluated root constant with no runtime initializer.
@@ -647,7 +648,11 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     if input.reexports.len() > 65_535 { return Err(failure("too many reexports")); }
     for export in input.reexports {
         let item = &export.definition;
-        if projection.is_some() || !named(item) || !names.insert((None, &item.name)) || item.span.lo < previous {
+        let fresh = match export.target {
+            ExportTarget::Record(_) => record_names.insert(&item.name),
+            _ => names.insert((None, &item.name)),
+        };
+        if projection.is_some() || !named(item) || !fresh || item.span.lo < previous {
             return Err(failure("invalid public reexport identity or use site"));
         }
         previous = item.span.hi;

@@ -222,6 +222,7 @@ pub(crate) struct Reexport {
 pub(crate) enum ExportTarget {
     Function(def::DiskDefId),
     Constant(usize),
+    Record(usize),
 }
 
 pub(crate) struct Record {
@@ -393,7 +394,9 @@ pub(crate) fn complete_types(
                 || !matches!(info.vis, VisKind::Pub) || binding.rank != 2 {
                 return Err(unsupported);
             }
-            let target = if let Some(local) = p.local_def(id.hash).filter(|&f| p.def_id(f) == id) {
+            let target = if let Some(&slot) = slots.get(&id) {
+                ExportTarget::Record(slot as usize)
+            } else if let Some(local) = p.local_def(id.hash).filter(|&f| p.def_id(f) == id) {
                 ExportTarget::Function(p.disk_id(local))
             } else if let Some(slot) = p.const_by_def(id) {
                 let original = p.interner.get(p.consts[slot as usize].name);
