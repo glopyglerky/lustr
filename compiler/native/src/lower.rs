@@ -2439,6 +2439,9 @@ impl<'p> Lower<'p> {
                     }
                 }
                 let ops: Vec<Operand> = match res {
+                    Res::NativeFn(def) if args.len() == 1
+                        && self.p.defs.parent_of(def).is_some_and(|parent| self.p.gx.index.trait_record(parent).is_some()) =>
+                        vec![self.native_value_receiver(args[0])],
                     Res::Fn(_) | Res::NativeFn(_) | Res::Indirect => self.call_arg_operands(args, span),
                     _ => self.ordered_operands(args),
                 };
@@ -3133,7 +3136,10 @@ impl<'p> Lower<'p> {
             // the plain path's fn value; a qualified const lowered
             // above from its value.
             Expr::QPath { .. } => {
-                if let Res::Fn(f) = self.ck.res(e) {
+                if let Res::NativeFn(def) = self.ck.res(e) {
+                    let want = self.fn_ptr_dest(dest).unwrap_or(ty);
+                    self.set_or_temp(dest, Rvalue::NativeFnValue(def, want), ty, span)
+                } else if let Res::Fn(f) = self.ck.res(e) {
                     // A generic fn (an impl's or a trait default) names
                     // its mono instance, as on a plain path.
                     let f = self.resolve_generic_fn(e, f);
@@ -4909,21 +4915,24 @@ impl<'p> Lower<'p> {
         Some(t)
     }
 
+    fn native_value_receiver(&mut self, recv: ExprId) -> Operand {
+        // Move the entire nominal receiver before evaluating arguments.
+        // Only the private temporary is projected to its scalar ABI.
+        let value = self.operand(recv);
+        if matches!(self.kind(self.ty(recv)), TyKind::Adt(..)) {
+            let held = self.temp(self.ty(recv));
+            self.assign(Place::local(held), Rvalue::Use(value), self.span(recv));
+            Operand::Copy(Place::local(held).project(Proj::Field(0)))
+        } else {
+            // A primitive implementing an imported trait already has
+            // the exact scalar ABI of the selected implementation.
+            value
+        }
+    }
+
     fn method_into(&mut self, e: ExprId, recv: ExprId, args: &[ExprId], dest: Option<&Place>, span: Span) {
         if let Res::NativeFn(def) = self.ck.res(e) {
-            // Move the entire nominal receiver before evaluating arguments.
-            // Only the private temporary is projected to its scalar ABI.
-            let value = self.operand(recv);
-            let receiver = if matches!(self.kind(self.ty(recv)), TyKind::Adt(..)) {
-                let held = self.temp(self.ty(recv));
-                self.assign(Place::local(held), Rvalue::Use(value), self.span(recv));
-                Operand::Copy(Place::local(held).project(Proj::Field(0)))
-            } else {
-                // A primitive implementing an imported trait already has
-                // the exact scalar ABI of the selected implementation.
-                value
-            };
-            let mut ops = vec![receiver];
+            let mut ops = vec![self.native_value_receiver(recv)];
             ops.extend(self.call_arg_operands(args, span));
             let d = self.call_dest(dest, self.ty(e));
             self.call_into(CallTarget::NativeFn(def), ops, d, span);

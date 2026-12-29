@@ -801,9 +801,7 @@ pub(super) fn trait_probe_for(
             // local, deferred, and language candidates at this receiver step.
             if let Selection::Impl { id, .. } = &sel
                 && let selected = p.gx.index.get(*id)
-                && !selected.local && trait_def.krate != p.krate
-                && let Some(def) = selected.items.iter().copied().find(|&d|
-                    p.defs.get(d).is_some_and(|data| data.name == name) && p.native_fn(d).is_some())
+                && let Some(def) = p.native_impl_method(selected, name)
             {
                 let exact = form == ReceiverForm::Value && derefs == 0
                     && cx.deep(step) == selected.self_ty(&p.tys);

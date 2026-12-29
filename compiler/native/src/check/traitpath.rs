@@ -21,6 +21,9 @@ pub(super) enum TraitFnRes {
     /// A real fn (an impl's, a trait default's, or a stub) with its
     /// full generic arguments.
     Fn(LocalDefId, Vec<GenericArg>),
+    /// A checked import is identified by its foreign definition, never
+    /// by reinterpreting the provider's hash as a local function.
+    Native(DefId),
     /// One std conversion builtin (`ConvInto`, `Clone`, `ToString`).
     Builtin(Builtin),
     /// A numeric widening `From`/`Into`: a cast.
@@ -397,7 +400,17 @@ impl<'p> Ctx<'p> {
             }
         }
         // A written impl's fn, or the trait's default body.
-        if let Some((f, mut prefix)) = self.trait_fn_of(tr, name, true, span) {
+        let selection = self.select_obligation_at(tr, span, 0);
+        if let Selection::Impl { id, unbound, .. } = &selection
+            && own.is_empty() && unbound.is_empty()
+            && let selected = p.gx.index.get(*id)
+            && let Some(def) = p.native_impl_method(selected, name)
+            && targs.as_slice() == [selected.self_ty(&p.tys)]
+        {
+            let _ = p.sig_of(&mut self.out.reads, def);
+            return TraitFnRes::Native(def);
+        }
+        if let Some((f, mut prefix)) = self.selected_trait_fn(tr, name, true, selection) {
             prefix.extend(own.iter().copied());
             return TraitFnRes::Fn(f, prefix);
         }
@@ -570,6 +583,22 @@ impl<'p> Ctx<'p> {
                             self.rewrite_fn_def(method, &from, to);
                         }
                         self.out.expr_ty[ei] = to;
+                    }
+                }
+                TraitFnRes::Native(def) => {
+                    let from = self.tys.args(tr.args).to_vec();
+                    // Function values must preserve the actual Rust item
+                    // signature. A nominal receiver still needs a shim.
+                    if let [GenericArg::Ty(t)] = from.as_slice()
+                        && matches!(self.kind(*t), TyKind::Int(_) | TyKind::Char | TyKind::Bool)
+                        && let TyKind::FnDef(method, _) = self.kind(self.out.expr_ty[ei])
+                    {
+                        self.set_res(e, Res::NativeFn(def));
+                        let to = self.tys.intern(TyKind::FnDef(def, EMPTY_ARGS));
+                        self.rewrite_fn_def(method, &from, to);
+                        self.out.expr_ty[ei] = to;
+                    } else {
+                        self.trait_fn_failed(tr, name, span, true);
                     }
                 }
                 TraitFnRes::Builtin(b) => {
@@ -774,6 +803,10 @@ impl<'p> Ctx<'p> {
                         self.generic_sites.push((ei, f, full));
                     }
                     self.set_res(e, Res::Fn(f));
+                }
+                TraitFnRes::Native(def) => {
+                    self.set_res(e, Res::NativeFn(def));
+                    self.check_native_const_call(Res::NativeFn(def), span);
                 }
                 TraitFnRes::Builtin(b) => self.set_res(e, Res::Builtin(b)),
                 TraitFnRes::Cast => self.set_res(e, Res::FromCast),

@@ -280,9 +280,11 @@ static void lust_unw_raise_exc(lust_exc *ex, const uint8_t *msg, uint64_t len, c
 typedef struct lust_static_msg { struct lust_static_msg *next; uint8_t bytes[]; } lust_static_msg;
 static lust_static_msg *lust_static_msgs;
 static uint8_t *lust_static_copy(const uint8_t *msg, uint64_t len) {
+    if (len > SIZE_MAX - sizeof(lust_static_msg) - 1) abort();
     lust_static_msg *m = (lust_static_msg *)malloc(sizeof(lust_static_msg) + len + 1);
     if (!m) abort();
     if (len) memcpy(m->bytes, msg, len);
+    m->bytes[len] = 0;
     lust_static_msg *head;
     do { __atomic_load(&lust_static_msgs, &head, 2); m->next = head; } while (!__atomic_compare_exchange(&lust_static_msgs, &head, &m, 0, 3, 2));
     return m->bytes;
@@ -794,11 +796,11 @@ static void lust_panic_kind(uint32_t kind, const uint8_t *p, uint64_t n, lust_lo
 /* A checked scalar library calls core's #[track_caller] overflow
    functions. The native loader binds them to the same panic payload and
    source location here. Library frames require table unwinding or abort.
-   Lustr's Location constants retain a trailing NUL outside the str slice. */
+   Rust str slices have no trailing NUL guarantee for the panic hook. */
 #ifdef LUST_IMPL
 static void lust_scalar_overflow(const lust_location *site, const char *message) {
     const uint8_t *text = (const uint8_t *)message;
-    const char *file = (const char *)site->file.ptr;
+    const char *file = (const char *)lust_static_copy(site->file.ptr, site->file.len);
     uint64_t n = strlen(message);
     if (lust_unwind_mode || lust_hook_on) {
         lust_fmt_nested_check(text, n, file, site->line, site->col);

@@ -576,6 +576,16 @@ impl Program {
             _ => None,
         }
     }
+    /// A foreign trait method can only be reached through its selected
+    /// implementation. Its hash is meaningful within its own crate.
+    pub fn native_impl_method(&self, selected: &crate::traits::index::ImplRecord, name: Sym) -> Option<DefId> {
+        if selected.local || selected.trait_def.krate == self.krate { return None; }
+        selected.items.iter().copied().find(|&def| {
+            def.krate == selected.def.krate && self.defs.get(def).is_some_and(|data|
+                data.name == name && data.parent == Some(selected.trait_def)) && self.native_fn(def).is_some()
+        })
+    }
+
     /// An installed independent native signature, never a local FnInfo.
     pub fn native_fn(&self, def: DefId) -> Option<(&[Ty], Ty, &crate::ty::defs::NativeLinkage)> {
         if def.krate == self.krate { return None; }

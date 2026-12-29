@@ -212,6 +212,20 @@ pub(super) struct Inherent<'a> {
     pub methods: Vec<u32>,
 }
 
+/// The pin stores a DefIdMap<Vec<DefId>> for every trait and impl.
+/// Each method has an entry even if it declares no return-position
+/// impl Trait. A downstream impl queries these rows before comparing types.
+fn method_inventory(cx: &mut Context, owner: usize, methods: &[u32]) {
+    cx.array_fact("associated_item_or_field_def_ids", owner, methods, |cx, &id| cx.local_def(id));
+    cx.fact("associated_types_for_impl_traits_in_trait_or_impl", owner, |cx| {
+        cx.opaque.emit_usize(methods.len());
+        for &method in methods {
+            cx.def(method);
+            cx.opaque.emit_usize(0);
+        }
+    });
+}
+
 impl Inherent<'_> {
     fn parent(&self, first_module: u32) -> u32 {
         self.span.file.checked_sub(1).map_or(0, |slot| first_module + slot)
@@ -232,7 +246,7 @@ impl Inherent<'_> {
         let index = self.id as usize;
         cx.table("constness").set(index, &[1]); // NotConst
         cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
-        cx.array_fact("associated_item_or_field_def_ids", index, &self.methods, |cx, id| cx.local_def(*id));
+        method_inventory(cx, index, &self.methods);
         cx.fact("generics_of", index, empty_generics);
         cx.fact("explicit_clauses_of", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
         cx.fact("type_of", index, |cx| self.self_type(cx, root, first_module));
@@ -616,7 +630,7 @@ pub(super) fn encode_records(
                 cx.span(at);
             });
         }
-        cx.array_fact("associated_item_or_field_def_ids", id as usize, &requirements, |cx, &def| cx.local_def(def));
+        method_inventory(cx, id as usize, &requirements);
         cx.array_fact("module_children_non_reexports", id as usize, &requirements, |cx, &def| cx.local_def(def));
         let mut candidates = Vec::new();
         use crate::TraitSubject;
@@ -647,7 +661,8 @@ pub(super) fn encode_records(
                 self_type(cx);
                 cx.opaque.emit_raw_bytes(&[0, 1, 1]); // positive, safe, non-const
             });
-            cx.array_fact("associated_item_or_field_def_ids", index, &imp.methods, |cx, &def| cx.local_def(def));
+            cx.table("impl_is_fully_generic_for_reflection").set(index, &[1]);
+            method_inventory(cx, index, &imp.methods);
         }
         if !candidates.is_empty() {
             groups.push((id, cx.array(&candidates, |cx, &(implementation, subject)| {

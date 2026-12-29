@@ -13325,9 +13325,14 @@ impl<'p> Ctx<'p> {
     /// One trait's fn `name` for trait ref `tr` (see `trait_fn_value`):
     /// selection must confirm a written impl with every impl param known.
     fn trait_fn_of(&mut self, tr: TraitRef, name: Sym, generic: bool, span: Span) -> Option<(LocalDefId, Vec<GenericArg>)> {
+        let selection = self.select_obligation_at(tr, span, 0);
+        self.selected_trait_fn(tr, name, generic, selection)
+    }
+
+    fn selected_trait_fn(&mut self, tr: TraitRef, name: Sym, generic: bool, selection: Selection) -> Option<(LocalDefId, Vec<GenericArg>)> {
         use crate::traits::index::Synthetic;
         let p = self.p;
-        let Selection::Impl { id, args: impl_args, unbound, .. } = self.select_obligation_at(tr, span, 0) else { return None };
+        let Selection::Impl { id, args: impl_args, unbound, .. } = selection else { return None };
         let rec_impl = p.gx.index.get(id);
         if !unbound.is_empty() || rec_impl.synthetic != Synthetic::None {
             return None;

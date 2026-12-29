@@ -1129,8 +1129,8 @@
   },
   "adapted_sources_sha256": {
     "src/encode.rs": "f0973a621c146c1ebc1c82189239b0b31fca9e1af3f0bfffd39f9c12eaf6c5fd",
-    "src/encode_projection.rs": "d29e2eb87eb2defa53adde442e63f1b593122ff1124acf7a0d0931c8e075675f",
-    "src/extern_metadata.rs": "2cbf94214dbe19e7c2aae5c1a64545d62a444de6cd13a989f8bca420cdc6d0e6",
+    "src/encode_projection.rs": "a6b696ead61a94838e4e77a4b17df63dce4b664ac3038a05587677853f7d7153",
+    "src/extern_metadata.rs": "f238d0a6f3eb21bbe8b893b49b82fb87a309cdeb71465e6b54a5c9d6df3a2973",
     "src/identity.rs": "386e9ad87275b5fbc2d13a08175f1cd0b062d5bde9e5b704ec01a6a096993de3",
     "src/lib.rs": "29c82f1215487579383cd746cd4bd99ebbdc026710c8d4448a0b51ba64926ea5",
     "src/sdk.rs": "5e78be88b4fa24a8d7c7f7c2129bbaa515d42aedc7a69dac95d15692c454c4ae",

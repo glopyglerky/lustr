@@ -433,6 +433,20 @@ pub(crate) fn read_core_identity(
 }
 
 impl<'a> IndexedCrate<'a> {
+    // Check the two tables as sets. The rustc DefIdMap iteration order
+    // need not be the declaration order of the associated methods.
+    fn concrete_method_ids(&self, owner: usize, at: usize, count: usize) -> Option<()> {
+        let mut map = self.record("associated_types_for_impl_traits_in_trait_or_impl", owner)?;
+        (map.leb()? == count).then_some(())?;
+        let mut ids = BTreeSet::new();
+        let mut methods = Read::new(self.data, at);
+        for _ in 0..count { ids.insert(methods.leb()?).then_some(())?; }
+        for _ in 0..count {
+            (ids.remove(&map.local_def()?) && map.leb()? == 0).then_some(())?;
+        }
+        Some(())
+    }
+
     fn record(&self, name: &str, index: usize) -> Option<Read<'a>> {
         let position = self.position(name, index)?;
         (0 < position && position < self.data.len()).then(|| Read::new(self.data, position))
@@ -1156,6 +1170,7 @@ fn read_traits<'a>(
         }
         let (at, count) = krate.array("associated_item_or_field_def_ids", id)?;
         (indices.len().checked_add(count)? <= 65_535).then_some(())?;
+        krate.concrete_method_ids(id, at, count)?;
         let mut slots = Read::new(krate.data, at);
         let (at, children) = krate.array("module_children_non_reexports", id)?;
         (children == count).then_some(())?;
@@ -1245,6 +1260,7 @@ fn read_traits<'a>(
                 && fields.read(&mut header, &[], 0)? == ty && header.take(3)? == [0, 1, 1]).then_some(())?;
             let (at, count) = krate.array("associated_item_or_field_def_ids", index)?;
             (count == t.methods.len() && indices.len().checked_add(count)? <= 65_535).then_some(())?;
+            krate.concrete_method_ids(index, at, count)?;
             let mut members = Read::new(krate.data, at);
             let mut methods = Vec::with_capacity(count);
             let mut seen = BTreeSet::new();

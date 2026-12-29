@@ -9285,3 +9285,52 @@ pub fn scale(x: u16, n: u16) -> u16 { x * n }
 "#);
     f.compare_library_readers("wrapping", "model", "model", &main, &exe, b"0 2147483647 0\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_trait_paths_and_bounds_select_the_same_definition() {
+    let f = Fixture::new("trait-paths");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("model/src/lib.rs", r#"#![no_std]
+pub trait Count { fn count(self) -> u64; }
+pub struct Token { pub bits: u64 }
+impl Count for u64 { fn count(self) -> u64 { self ^ 19 } }
+impl Count for Token { fn count(self) -> u64 { self.bits ^ 18 } }
+"#);
+    let source = r#"use model::{Count, Token};
+struct Local(u64);
+impl Count for Local { fn count(self) -> u64 { self.0 } }
+fn via_bound<T: Count>(x: T) -> u64 { x.count() }
+fn main() {
+    let a = <u64 as Count>::count(57);
+    let t = Token { bits: 56 };
+    let b = Count::count(t);
+    // A wildcard pattern does not read the moved place (also checked by the SDK).
+    let _ = t.bits;
+    let c = via_bound(57u64);
+    let d = via_bound(Local(42));
+    let e = <Token as Count>::count(Token { bits: 56 });
+    let f: fn(u64) -> u64 = <u64 as Count>::count;
+    println!("{a} {b} {c} {d} {e} {}", f(57));
+}
+"#;
+    let main = f.source("src/main.rs", source);
+    let exe = f.root.join("target/debug/calls");
+    f.compare_library_readers("paths", "model", "model", &main, &exe, b"42 42 42 42 42 42\n");
+    for (label, client, message) in [
+        ("bad-ret", source.replace("-> u64 { self.0 }", "-> bool { false }"), "incompatible type"),
+        ("missing", source.replace("fn count(self) -> u64 { self.0 }", ""), "missing the trait method"),
+        ("wrong-type", source.replace("<u64 as Count>::count(57)", "<u64 as Count>::count(false)"), "u64"),
+        ("moved", source.replace("let _ = t.bits;", "println!(\"{}\", t.bits);"), "moved"),
+    ] {
+        f.source("src/main.rs", &client);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{err}");
+            assert!(err.contains(message) && err.contains("main.rs") && !err.contains("panicked"), "{err}");
+        }
+    }
+}
