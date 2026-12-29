@@ -1274,3 +1274,20 @@ one establishes a general cost for verification.
 | `8e9e0121` | [Package](evidence/retained-cargo-20261226/optimized-8e9e0121.json) · [Direct](evidence/retained-cargo-20261226/direct-8e9e0121.jsonl.gz) · [Cargo](evidence/retained-cargo-20261226/commands-8e9e0121.jsonl.gz) | [Two modes](evidence/native-verification-20261227/overhead-8e9e0121.json) · [Records](evidence/native-verification-20261227/overhead-8e9e0121.jsonl.gz) | [Graph](evidence/native-verification-20261227/workspace-8e9e0121-release.json) · [Cargo](evidence/native-verification-20261227/cargo-8e9e0121-release.jsonl.gz) · [Guards](evidence/native-verification-20261227/guarded-library-8e9e0121-release.json) · [ABI](evidence/native-verification-20261227/abi-8e9e0121-release.json) · [Trace](evidence/native-verification-20261227/campaign-8e9e0121.json) |
 | `f252e12b` | [Package](evidence/retained-cargo-20261226/optimized-f252e12b.json) · [Direct](evidence/retained-cargo-20261226/direct-f252e12b.jsonl.gz) · [Cargo](evidence/retained-cargo-20261226/commands-f252e12b.jsonl.gz) | [Two modes](evidence/native-verification-20261227/overhead-f252e12b.json) · [Records](evidence/native-verification-20261227/overhead-f252e12b.jsonl.gz) | [Graph](evidence/native-verification-20261227/workspace-f252e12b-release.json) · [Cargo](evidence/native-verification-20261227/cargo-f252e12b-release.jsonl.gz) · [Guards](evidence/native-verification-20261227/guarded-library-f252e12b-release.json) · [ABI](evidence/native-verification-20261227/abi-f252e12b-release.json) · [Trace](evidence/native-verification-20261227/campaign-f252e12b.json) |
 | `89c0f9e8` | [Package](evidence/retained-cargo-20261226/optimized-89c0f9e8.json) · [Direct](evidence/retained-cargo-20261226/direct-89c0f9e8.jsonl.gz) · [Cargo](evidence/retained-cargo-20261226/commands-89c0f9e8.jsonl.gz) | [Three modes](evidence/native-verification-20261227/compare-89c0f9e8.json) · [Records](evidence/native-verification-20261227/compare-89c0f9e8.jsonl.gz) | [Async and records](evidence/native-verification-20261227/async-89c0f9e8.json) · [ABI](evidence/native-verification-20261227/abi-89c0f9e8-release.json) · [Trace](evidence/native-verification-20261227/campaign-89c0f9e8.json) |
+
+## Checked module inputs
+
+[Guard inference at aba506e1](evidence/native-verification-20261229/inference-aba506e1.json)
+uses the checked body to decide whether supported guarded arithmetic can
+be published. Only an explicit verification request can authorize proof
+imports. [Module checks at 45d73285](evidence/native-verification-20261229/modules-45d73285.json)
+record the file identity, input path and digest for each loaded child alongside
+the root source digest. The evidence includes the exact check record and
+the outputs of both native and independent Rust consumers before and after
+editing only a module. The ordinary record still reports `backend_verified: false`.
+
+These records cover scalar functions in first-level file modules, including
+public and private modules and root reexports. Nested trees and general
+generic templates remain open. Input digests permit a separate comparison
+with the observed Cargo dependencies. They do not authenticate the log or
+authorize imports in a new compiler process.

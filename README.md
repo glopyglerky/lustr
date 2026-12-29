@@ -32,7 +32,7 @@ bytes used across crates. It refuses unsupported operations. General Rust and fu
 ### Cold and warm compilation compared with Lust and native Rust
 
 On a Rust 2024 program with 512 called helpers, optimized Lustr built a
-fresh executable in **227.14 ms** and rebuilt it after an edit in **17.28 ms**
+fresh executable in **148.78 ms** and rebuilt it after an edit in **20.89 ms**
 at the median. These direct compiler measurements cover the common
 subset. Each time cell gives **median / p95** in milliseconds. Speedup
 divides the reference compiler's total elapsed time by Lustr's for the
@@ -40,44 +40,43 @@ same requests. A value above 1× favors Lustr.
 
 | Direct request | Lustr ms | Lust ms | Native `rustc` ms | vs Lust | vs `rustc` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Check fresh | 55.77 / 124.69 | 60.92 / 113.15 | 118.15 / 217.92 | 1.006× | 2.012× |
-| Build fresh | 227.14 / 384.25 | 218.74 / 401.02 | 303.77 / 560.70 | 1.030× | 1.437× |
-| Check after edit | 9.37 / 16.22 | 11.25 / 26.98 | 66.32 / 108.50 | 1.252× | 6.543× |
-| Build after edit | 17.28 / 33.76 | 19.01 / 42.13 | 170.77 / 301.98 | 1.203× | 9.859× |
-| Check unchanged | 6.43 / 18.81 | 9.95 / 38.08 | 54.43 / 113.53 | 1.531× | 7.268× |
-| Build unchanged | 13.01 / 30.13 | 14.52 / 38.53 | 139.30 / 294.14 | 1.172× | 10.663× |
+| Check fresh | 41.38 / 99.03 | 50.73 / 105.64 | 87.22 / 181.62 | 1.208× | 1.994× |
+| Build fresh | 148.78 / 230.71 | 162.25 / 279.43 | 211.31 / 365.80 | 1.070× | 1.404× |
+| Check after edit | 12.34 / 27.63 | 14.98 / 48.93 | 82.72 / 156.84 | 1.332× | 5.909× |
+| Build after edit | 20.89 / 45.12 | 22.37 / 43.15 | 202.49 / 338.02 | 0.996× | 9.175× |
+| Check unchanged | 10.22 / 28.80 | 13.63 / 38.25 | 76.32 / 126.98 | 1.209× | 5.704× |
+| Build unchanged | 15.04 / 36.17 | 16.36 / 40.18 | 167.33 / 257.20 | 1.211× | 9.947× |
 
-By total elapsed time, Lustr built this program **1.437× faster than rustc
-fresh** and **9.859× faster after an edit**. Against Lust the fresh build
-ratio was 1.030×, with a slightly slower median. Both cold intervals include
-parity. The four warm intervals favor Lustr on this run. This comparison
-excludes proof checks and does not establish an overall speed advantage
-across Rust projects.
+Lustr took less total time than stock Rust for all six operations.
+Compared with Lust, fresh builds were **1.070×** as fast. Edited builds
+were **0.996×** as fast, with a lower median and a higher p95. The
+edited-build interval includes parity. These measurements exclude
+proof checks and cover one shared program.
 
 | Paired 95% bootstrap interval | vs Lust | vs native Rust |
 | --- | ---: | ---: |
-| Check fresh | 0.876–1.151× | 1.686–2.343× |
-| Build fresh | 0.861–1.230× | 1.325–1.538× |
-| Check after edit | 1.075–1.431× | 5.782–7.365× |
-| Build after edit | 1.049–1.398× | 8.674–11.106× |
-| Check unchanged | 1.326–1.755× | 6.597–8.052× |
-| Build unchanged | 1.024–1.349× | 9.566–11.940× |
+| Check fresh | 1.040–1.435× | 1.725–2.333× |
+| Build fresh | 1.001–1.139× | 1.287–1.521× |
+| Check after edit | 1.097–1.635× | 5.111–6.844× |
+| Build after edit | 0.885–1.115× | 8.416–9.994× |
+| Check unchanged | 1.023–1.427× | 4.912–6.616× |
+| Build unchanged | 1.031–1.447× | 9.209–10.826× |
 
-Compare the previous [fresh](docs/compiler-set/evidence/native-verification-20261227/direct-cold-17959dea.json)
-and [warm](docs/compiler-set/evidence/native-verification-20261227/direct-warm-17959dea.json) runs on the same shared Linux x86-64 host.
+Compare the previous [fresh](docs/compiler-set/evidence/native-verification-20261227/direct-cold-20afff3f.json)
+and [warm](docs/compiler-set/evidence/native-verification-20261227/direct-warm-20afff3f.json) runs on the same shared Linux x86-64 host.
 Load varies across runs, so these measurements cannot isolate the
 effect of a specific change.
 
 The [benchmark](docs/compiler-set/evidence/native-verification-20261227/direct-workers.py) rotates all six compiler orders
-for [Lustr `20afff3f`](https://github.com/glopyglerky/lustr/commit/20afff3f2a974b4e721d7e4a78444fdedbbeaeed),
+for [Lustr `f720ed84`](https://github.com/glopyglerky/lustr/commit/f720ed847e0513a257755861fbb5f004988d1347),
 [Lust `240e08d9`](https://github.com/t3dotgg/lust-lang/tree/240e08d91d4aed0299639f6f11fd522912b248f9)
-and `rustc 1.102.0-nightly` (`5b7b37aef`). Each [cold row](docs/compiler-set/evidence/native-verification-20261227/direct-cold-20afff3f.json)
+and `rustc 1.102.0-nightly` (`5b7b37aef`). Each [cold row](docs/compiler-set/evidence/native-verification-20261227/direct-cold-f720ed84.json)
 uses 60 fresh work directories and compiler sessions with filesystem
-caches left intact. Each [warm row](docs/compiler-set/evidence/native-verification-20261227/direct-warm-20afff3f.json)
+caches left intact. Each [warm row](docs/compiler-set/evidence/native-verification-20261227/direct-warm-f720ed84.json)
 uses 144 requests with retained workers and incremental rustc. All enable
 overflow checks, debug assertions and unwinding. Executable output is
-checked outside the timer. Download the raw [cold](docs/compiler-set/evidence/native-verification-20261227/direct-cold-20afff3f.jsonl.gz)
-and [warm](docs/compiler-set/evidence/native-verification-20261227/direct-warm-20afff3f.jsonl.gz) requests.
+checked outside the timer. Download the raw [cold](docs/compiler-set/evidence/native-verification-20261227/direct-cold-f720ed84.jsonl.gz)
+and [warm](docs/compiler-set/evidence/native-verification-20261227/direct-warm-f720ed84.jsonl.gz) requests.
 
 To check the numbers without running any compiler, use the
 [replay script](docs/compiler-set/evidence/native-verification-20261227/replay-direct.py)
@@ -86,7 +85,7 @@ rejection and repair history and recomputes all six rows, resampling
 blocks of six that contain every compiler order.
 
 ```sh
-python3 docs/compiler-set/evidence/native-verification-20261227/replay-direct.py 20afff3f
+python3 docs/compiler-set/evidence/native-verification-20261227/replay-direct.py f720ed84
 ```
 
 ### Nested async builds
@@ -172,19 +171,33 @@ log. All three lanes ran the resulting executable outside the timer.
 
 | Build | Lustr | Verified Lustr | Native `rustc` |
 | --- | ---: | ---: | ---: |
-| Fresh | 1,228.72 ms | 1,386.53 ms | 545.16 ms |
-| Edited provider | 308.25 ms | 295.45 ms | 283.60 ms |
-| Unchanged | 27.66 ms | 41.07 ms | 31.48 ms |
+| Fresh | 1,057.91 ms | 968.18 ms | 353.60 ms |
+| Edited provider | 242.12 ms | 307.31 ms | 240.80 ms |
+| Unchanged | 29.47 ms | 38.01 ms | 30.53 ms |
 
 Each cell is the median of six runs, one per compiler order, on a shared
 Linux x86-64 host with other builds running. Fresh runs start with empty
 targets and separate workers. Only verified Lustr checks the pure contract.
 An unchanged Cargo build can reuse artifacts without invoking the compiler.
-This sample cannot establish an edited-build verification advantage.
-The [54 observations](docs/compiler-set/evidence/native-verification-20261229/verified-cargo-20afff3f.json)
+The verified median was higher after an edit and lower on fresh builds.
+With six samples per operation the difference cannot isolate proof cost.
+The [54 observations](docs/compiler-set/evidence/native-verification-20261229/verified-cargo-f720ed84.json)
 and [runner](docs/compiler-set/evidence/native-verification-20261229/verified-cargo.py)
-cover the optimized native package at `20afff3f`. Stock Lust has no
+cover the optimized native package at `f720ed84`. Stock Lust has no
 equivalent Cargo measurement here.
+
+### Optimized execution
+
+On Linux x86-64, each program made 16,777,216 calls to the same
+cross-crate capacity function. Both returned the checksum `565548866816`.
+Across [36 alternating pairs](docs/compiler-set/evidence/native-verification-20261229/runtime-f720ed84.json),
+the median wall time including startup was **23.66 ms for Lustr** at
+`f720ed84` and **22.65 ms for stock rustc**. Median process CPU times
+were 20.27 and 20.51 ms, respectively. The
+[benchmark](tools/verification/abi/runtime_reservation.py) checks that
+the timed native binary contains the validated provider instructions.
+The proof covers only that function. This timing leaves general runtime
+performance open.
 
 ## Current status
 
@@ -194,15 +207,12 @@ Full Rust coverage and overall performance qualification are still in progress.*
 The integration branch is [`next`](https://github.com/glopyglerky/lustr/tree/next).
 Each qualification record applies to its recorded source, package and workload.
 
-The [optimized native package at `20afff3f`](docs/compiler-set/evidence/native-verification-20261229/installed-20afff3f.json)
-ran the installed Linux x86-64 suite. Of 115 tests, **92 passed, 22 failed
-and one returned early** because the optional macro host was absent.
-The performance table measures this same package. The later
+The [optimized native package at `f720ed84`](docs/compiler-set/evidence/native-verification-20261229/installed-f720ed84.json)
+ran 127 installed tests on Linux x86-64. **105 passed, 21 failed and one
+returned early** because the optional macro host was absent. The
 [development run at `2a0414d3`](docs/compiler-set/evidence/native-verification-20261229/installed-2a0414d3.json)
-had **102 exercised passes, 21 failures and one early return** across 124
-tests. Three tests were added since the [previous run](docs/compiler-set/evidence/native-verification-20261229/installed-75d26e68.json).
-The same 21 tests failed in both runs. Non-host target reporting
-now passes. Some historical failures
+had 102 exercised passes and the same failures and early return.
+Non-host target reporting now passes. Some historical failures
 require Rust driver traces or mixed symbol counts. The
 [development tests at `a3eee013`](docs/compiler-set/evidence/native-verification-20261229/aliases-a3eee013.json)
 check both readers against local aliases for functions, constants and
@@ -217,7 +227,11 @@ The [unchanged Omnidia policy library](docs/compiler-set/evidence/native-verific
 passed 24 unit tests. Its normal library check and build still refuse
 publication. All [82 native entry checks](docs/compiler-set/evidence/native-verification-20261229/entry-da8e8243.json)
 passed at `da8e8243`, including driver denial during discovery.
-The performance numbers do not cover these edits.
+[Checked guards](docs/compiler-set/evidence/native-verification-20261229/inference-aba506e1.json)
+can now support ordinary library publication without granting proof authority.
+[File module tests](docs/compiler-set/evidence/native-verification-20261229/modules-45d73285.json)
+also exercise the same library through native and Rust consumers, including
+child-only edits. The performance numbers above predate these changes.
 
 | Capability | Implemented and exercised scope |
 | --- | --- |

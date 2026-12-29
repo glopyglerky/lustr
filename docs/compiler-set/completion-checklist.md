@@ -1196,3 +1196,15 @@ owners; any remaining duplicate analysis or gap; and exact source-bound
 correctness/performance evidence. A requested-engine label or planner trace is
 not proof of actual ownership. Reject architecture substitutions even when a
 compatibility demonstration passes.
+
+### File module publication and retained arithmetic
+
+* [x] Exercise [ordinary guarded arithmetic](evidence/native-verification-20261229/inference-aba506e1.json)
+  without issuing an import grant. Check fresh and retained invalidations.
+* [x] Publish and consume [scalar functions in first-level file modules](evidence/native-verification-20261229/modules-45d73285.json)
+  through native and SDK readers. Check visibility, reexports, child-only
+  edits, invalid calls and recovery. Include the child source identities
+  in verification records.
+* [ ] Cover arbitrary nesting, generic and nominal definitions in children,
+  the complete unchanged policy library and independently authorized proof
+  reuse after a restart.

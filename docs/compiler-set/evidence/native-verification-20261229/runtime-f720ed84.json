@@ -1,0 +1,592 @@
+{
+  "package": {
+    "schema": "lustr-build-v1",
+    "source_commit": "f720ed847e0513a257755861fbb5f004988d1347",
+    "source_tree": "7435df638f38b6317970f823e7132b2fec52ac17",
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "rust_driver": false,
+    "sha256": {
+      "bin/lustr": "1a2d4654d40515badf925c8a88f5f56140184dd0f947702ca36226587abb36c3",
+      "bin/lust": "04dc98775beb0261deb7aecb627bb456afc6eb98707af639929d167d4ec816d7",
+      "bin/lust-core": "2305499c66985c868c97fd2cf9883ce5c07752a1c7c3712ceb14a1b15eca8be8",
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "lib/liblustr_native_core.so": "12b4ee6f4be62c7a1393a5dd7c7dc5b07566fef0c8933a82cabaf65744952809"
+    }
+  },
+  "stock_rustc_sha256": "ca9d833d09469a534ca1449e71ca9961608409cdb257df96cf8035338fac28de",
+  "provider": {
+    "schema": "lustr-linked-reservation-v1",
+    "tools": {
+      "cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "lustr": "1a2d4654d40515badf925c8a88f5f56140184dd0f947702ca36226587abb36c3",
+      "lust": "04dc98775beb0261deb7aecb627bb456afc6eb98707af639929d167d4ec816d7",
+      "lust-core": "2305499c66985c868c97fd2cf9883ce5c07752a1c7c3712ceb14a1b15eca8be8",
+      "llvm-ar": "c43dcd1bf79f4df283e4599a1c9ef6c0d71d68d74b1a276fd748a7c4f98eb96b",
+      "llvm-readobj": "9e02b07315a0780d0b4a32570dee1e0daad7921c43fd180830b1ddd407c27343"
+    },
+    "cargo_args": [
+      "build",
+      "--release",
+      "--frozen",
+      "--jobs",
+      "1",
+      "--message-format=json"
+    ],
+    "sources": {
+      "policy/src/lib.rs": "d91d154f7a06773bb3d22e2e2776db02c1100d8c85b1b32587cc0547585fa15f",
+      "src/main.rs": "2e1c566b64ecdb471429df4fa3239a67d3004883a217ee73a90d5b3261519ebc",
+      "policy/Cargo.toml": "19f236c89d6517c506e230b0a8ab05010ff5d3461df21105def53d3efaf9a3f3",
+      "Cargo.toml": "c35a4cc2372ddce5402769cc01adb97f7abf1542977badbbc4f791f8112bda0b",
+      "Cargo.lock": "2e7f5fe6a5316310367164c6827122c34d6eff926bfd4ccfb31d984922559eba",
+      "reservation.py": "e68bca767b6670e8d11ef95ffa55a7eea01cdceb025c5575823cd686bab1e5a2",
+      "partition.py": "01b24233f9a69f185b31f1dc33a10078e9362672e317e9a8e818487d420942b8"
+    },
+    "trace": [
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      },
+      {
+        "engine": "lust",
+        "entry": "daemon"
+      }
+    ],
+    "proofs": [
+      {
+        "artifact_sha256": [
+          "179abb7463d5b8556424c1ad6c2f8475d1b0cf4787e01d547e1265dbd66ea77a",
+          "366f5bac02efe65bd1f52fe969ee6480d0f8a2f45a6c9430258bb40f7bf28b1e"
+        ],
+        "backend_verified": false,
+        "blocks": 7,
+        "checked": 1,
+        "crate": "policy",
+        "dependencies": [],
+        "functions": 1,
+        "mode": "build",
+        "root_source_sha256": "d91d154f7a06773bb3d22e2e2776db02c1100d8c85b1b32587cc0547585fa15f",
+        "scalar_inputs": {
+          "evaluator_verified": false,
+          "imported": 0,
+          "local": 0
+        },
+        "schema": "lustr-purity-v1",
+        "scope": "scalar-ir-total-pure"
+      },
+      {
+        "artifact_sha256": [
+          "0429bb4e2e71c70bb0d8f98ef30acdf10ef54d791475ae2448bf0c9a95704ded"
+        ],
+        "backend_verified": false,
+        "blocks": 2,
+        "checked": 1,
+        "crate": "client",
+        "dependencies": [
+          {
+            "archive_sha256": "179abb7463d5b8556424c1ad6c2f8475d1b0cf4787e01d547e1265dbd66ea77a",
+            "metadata_input_sha256": "366f5bac02efe65bd1f52fe969ee6480d0f8a2f45a6c9430258bb40f7bf28b1e"
+          }
+        ],
+        "functions": 1,
+        "mode": "build",
+        "root_source_sha256": "2e1c566b64ecdb471429df4fa3239a67d3004883a217ee73a90d5b3261519ebc",
+        "scalar_inputs": {
+          "evaluator_verified": false,
+          "imported": 0,
+          "local": 0
+        },
+        "schema": "lustr-purity-v1",
+        "scope": "scalar-ir-total-pure"
+      }
+    ],
+    "symbol": "_RNvCs3v22bFplL6v_6policy8allocate",
+    "member_sha256": "620f988be313367663677642a70c8e70764ed16ed41dbe0e05fd70aa6518e564",
+    "solver": {
+      "code": "4889f94829f131c04839ca480f47d04839f7480f43c24801f0c3",
+      "query_sha256": "486ee44919a3eef30a80e9e6abbde1af1963ffe1f8fabf072ab987de7331842c",
+      "counterexample": "unsat",
+      "mutations": {
+        "wrong-balance": "sat",
+        "reversed-charge": "sat",
+        "reversed-limit": "sat",
+        "debit-instead-of-credit": "sat"
+      },
+      "z3_sha256": "e583c4186a45e72411fa2cb2048401eed03f0f8e5f24694676a8f6271a50b765"
+    },
+    "claim": "For all u64 triples, RAX equals used + reserved if the exact sum fits limit, else used",
+    "assumptions": "System V AMD64 integer arguments, valid return address, immutable text, ELF reader, instruction model and solver",
+    "full_backend_verified": false,
+    "release_qualified": false
+  },
+  "client_sha256": "44bb4ba771d8310baa0a6af602195502b3cb9a48e8948852e2b81413a2bf329b",
+  "client_flags": [
+    "--edition=2024",
+    "-Cpanic=abort",
+    "-Copt-level=3",
+    "-Cembed-bitcode=no",
+    "--crate-name=timed"
+  ],
+  "stock_archive_sha256": "0fee57e233a0eac067c0de21cf04df29dcd373d220ad6ddd7a33ce379477db08",
+  "native_trace": [
+    {
+      "engine": "lust",
+      "entry": "daemon"
+    }
+  ],
+  "native_function_sha256": "32066dfd669ff8949bb79717fddbba83421bbfdb017f866feb0a6fbb0b05336e",
+  "binary_sha256": {
+    "lustr": "0c402b4e1c6ae041576c3ed363271d6719788dd7908c97e93f5757a4e69ce24f",
+    "rustc": "91d50bb864317c35fe97a23381556d751827c07c0443f045d328936f44a9edbc"
+  },
+  "checksum": 565548866816,
+  "calls": 16777216,
+  "pairs": 36,
+  "median": {
+    "lustr": {
+      "wall_ns": 23664487.5,
+      "cpu_us": 20270.0
+    },
+    "rustc": {
+      "wall_ns": 22653255.5,
+      "cpu_us": 20513.5
+    }
+  },
+  "observations": [
+    {
+      "pair": 0,
+      "lane": "lustr",
+      "wall_ns": 18186309,
+      "cpu_us": 16398
+    },
+    {
+      "pair": 0,
+      "lane": "rustc",
+      "wall_ns": 21480222,
+      "cpu_us": 20194
+    },
+    {
+      "pair": 1,
+      "lane": "rustc",
+      "wall_ns": 16689065,
+      "cpu_us": 15176
+    },
+    {
+      "pair": 1,
+      "lane": "lustr",
+      "wall_ns": 20506039,
+      "cpu_us": 16340
+    },
+    {
+      "pair": 2,
+      "lane": "lustr",
+      "wall_ns": 21589717,
+      "cpu_us": 16316
+    },
+    {
+      "pair": 2,
+      "lane": "rustc",
+      "wall_ns": 35007236,
+      "cpu_us": 20133
+    },
+    {
+      "pair": 3,
+      "lane": "rustc",
+      "wall_ns": 25766599,
+      "cpu_us": 15678
+    },
+    {
+      "pair": 3,
+      "lane": "lustr",
+      "wall_ns": 23428276,
+      "cpu_us": 17058
+    },
+    {
+      "pair": 4,
+      "lane": "lustr",
+      "wall_ns": 19486629,
+      "cpu_us": 17353
+    },
+    {
+      "pair": 4,
+      "lane": "rustc",
+      "wall_ns": 20555906,
+      "cpu_us": 15215
+    },
+    {
+      "pair": 5,
+      "lane": "rustc",
+      "wall_ns": 44048340,
+      "cpu_us": 16455
+    },
+    {
+      "pair": 5,
+      "lane": "lustr",
+      "wall_ns": 25009014,
+      "cpu_us": 17915
+    },
+    {
+      "pair": 6,
+      "lane": "lustr",
+      "wall_ns": 19510042,
+      "cpu_us": 17990
+    },
+    {
+      "pair": 6,
+      "lane": "rustc",
+      "wall_ns": 21701236,
+      "cpu_us": 20042
+    },
+    {
+      "pair": 7,
+      "lane": "rustc",
+      "wall_ns": 22703167,
+      "cpu_us": 17054
+    },
+    {
+      "pair": 7,
+      "lane": "lustr",
+      "wall_ns": 22669929,
+      "cpu_us": 18557
+    },
+    {
+      "pair": 8,
+      "lane": "lustr",
+      "wall_ns": 32541728,
+      "cpu_us": 20809
+    },
+    {
+      "pair": 8,
+      "lane": "rustc",
+      "wall_ns": 22518562,
+      "cpu_us": 20769
+    },
+    {
+      "pair": 9,
+      "lane": "rustc",
+      "wall_ns": 35087623,
+      "cpu_us": 16273
+    },
+    {
+      "pair": 9,
+      "lane": "lustr",
+      "wall_ns": 24166365,
+      "cpu_us": 22221
+    },
+    {
+      "pair": 10,
+      "lane": "lustr",
+      "wall_ns": 24805328,
+      "cpu_us": 22247
+    },
+    {
+      "pair": 10,
+      "lane": "rustc",
+      "wall_ns": 21069129,
+      "cpu_us": 20700
+    },
+    {
+      "pair": 11,
+      "lane": "rustc",
+      "wall_ns": 21341073,
+      "cpu_us": 20843
+    },
+    {
+      "pair": 11,
+      "lane": "lustr",
+      "wall_ns": 40641720,
+      "cpu_us": 18507
+    },
+    {
+      "pair": 12,
+      "lane": "lustr",
+      "wall_ns": 24495064,
+      "cpu_us": 19731
+    },
+    {
+      "pair": 12,
+      "lane": "rustc",
+      "wall_ns": 22839564,
+      "cpu_us": 20859
+    },
+    {
+      "pair": 13,
+      "lane": "rustc",
+      "wall_ns": 25770136,
+      "cpu_us": 20966
+    },
+    {
+      "pair": 13,
+      "lane": "lustr",
+      "wall_ns": 21015809,
+      "cpu_us": 18233
+    },
+    {
+      "pair": 14,
+      "lane": "lustr",
+      "wall_ns": 31321339,
+      "cpu_us": 22451
+    },
+    {
+      "pair": 14,
+      "lane": "rustc",
+      "wall_ns": 29272925,
+      "cpu_us": 20996
+    },
+    {
+      "pair": 15,
+      "lane": "rustc",
+      "wall_ns": 25705108,
+      "cpu_us": 20932
+    },
+    {
+      "pair": 15,
+      "lane": "lustr",
+      "wall_ns": 24846282,
+      "cpu_us": 18098
+    },
+    {
+      "pair": 16,
+      "lane": "lustr",
+      "wall_ns": 34326355,
+      "cpu_us": 22429
+    },
+    {
+      "pair": 16,
+      "lane": "rustc",
+      "wall_ns": 22380330,
+      "cpu_us": 20755
+    },
+    {
+      "pair": 17,
+      "lane": "rustc",
+      "wall_ns": 21259603,
+      "cpu_us": 20560
+    },
+    {
+      "pair": 17,
+      "lane": "lustr",
+      "wall_ns": 27384563,
+      "cpu_us": 22253
+    },
+    {
+      "pair": 18,
+      "lane": "lustr",
+      "wall_ns": 23206452,
+      "cpu_us": 22118
+    },
+    {
+      "pair": 18,
+      "lane": "rustc",
+      "wall_ns": 22412671,
+      "cpu_us": 20511
+    },
+    {
+      "pair": 19,
+      "lane": "rustc",
+      "wall_ns": 20772058,
+      "cpu_us": 20182
+    },
+    {
+      "pair": 19,
+      "lane": "lustr",
+      "wall_ns": 22621711,
+      "cpu_us": 22069
+    },
+    {
+      "pair": 20,
+      "lane": "lustr",
+      "wall_ns": 22957178,
+      "cpu_us": 22016
+    },
+    {
+      "pair": 20,
+      "lane": "rustc",
+      "wall_ns": 23387275,
+      "cpu_us": 20742
+    },
+    {
+      "pair": 21,
+      "lane": "rustc",
+      "wall_ns": 21171718,
+      "cpu_us": 20769
+    },
+    {
+      "pair": 21,
+      "lane": "lustr",
+      "wall_ns": 25195294,
+      "cpu_us": 22159
+    },
+    {
+      "pair": 22,
+      "lane": "lustr",
+      "wall_ns": 23382936,
+      "cpu_us": 22141
+    },
+    {
+      "pair": 22,
+      "lane": "rustc",
+      "wall_ns": 21142127,
+      "cpu_us": 20684
+    },
+    {
+      "pair": 23,
+      "lane": "rustc",
+      "wall_ns": 23199023,
+      "cpu_us": 20885
+    },
+    {
+      "pair": 23,
+      "lane": "lustr",
+      "wall_ns": 19821960,
+      "cpu_us": 17775
+    },
+    {
+      "pair": 24,
+      "lane": "lustr",
+      "wall_ns": 20607071,
+      "cpu_us": 17144
+    },
+    {
+      "pair": 24,
+      "lane": "rustc",
+      "wall_ns": 20331108,
+      "cpu_us": 19961
+    },
+    {
+      "pair": 25,
+      "lane": "rustc",
+      "wall_ns": 24587629,
+      "cpu_us": 20288
+    },
+    {
+      "pair": 25,
+      "lane": "lustr",
+      "wall_ns": 25955370,
+      "cpu_us": 22168
+    },
+    {
+      "pair": 26,
+      "lane": "lustr",
+      "wall_ns": 22821007,
+      "cpu_us": 22092
+    },
+    {
+      "pair": 26,
+      "lane": "rustc",
+      "wall_ns": 22754033,
+      "cpu_us": 20516
+    },
+    {
+      "pair": 27,
+      "lane": "rustc",
+      "wall_ns": 23773511,
+      "cpu_us": 20781
+    },
+    {
+      "pair": 27,
+      "lane": "lustr",
+      "wall_ns": 24647454,
+      "cpu_us": 22186
+    },
+    {
+      "pair": 28,
+      "lane": "lustr",
+      "wall_ns": 24450540,
+      "cpu_us": 22187
+    },
+    {
+      "pair": 28,
+      "lane": "rustc",
+      "wall_ns": 24465832,
+      "cpu_us": 17006
+    },
+    {
+      "pair": 29,
+      "lane": "rustc",
+      "wall_ns": 28303441,
+      "cpu_us": 18811
+    },
+    {
+      "pair": 29,
+      "lane": "lustr",
+      "wall_ns": 23900699,
+      "cpu_us": 22151
+    },
+    {
+      "pair": 30,
+      "lane": "lustr",
+      "wall_ns": 32471530,
+      "cpu_us": 22391
+    },
+    {
+      "pair": 30,
+      "lane": "rustc",
+      "wall_ns": 25608001,
+      "cpu_us": 21019
+    },
+    {
+      "pair": 31,
+      "lane": "rustc",
+      "wall_ns": 17912214,
+      "cpu_us": 17018
+    },
+    {
+      "pair": 31,
+      "lane": "lustr",
+      "wall_ns": 21070298,
+      "cpu_us": 17948
+    },
+    {
+      "pair": 32,
+      "lane": "lustr",
+      "wall_ns": 30798198,
+      "cpu_us": 18253
+    },
+    {
+      "pair": 32,
+      "lane": "rustc",
+      "wall_ns": 17274988,
+      "cpu_us": 16876
+    },
+    {
+      "pair": 33,
+      "lane": "rustc",
+      "wall_ns": 22603344,
+      "cpu_us": 20764
+    },
+    {
+      "pair": 33,
+      "lane": "lustr",
+      "wall_ns": 18521210,
+      "cpu_us": 18077
+    },
+    {
+      "pair": 34,
+      "lane": "lustr",
+      "wall_ns": 26561009,
+      "cpu_us": 22330
+    },
+    {
+      "pair": 34,
+      "lane": "rustc",
+      "wall_ns": 23194418,
+      "cpu_us": 17070
+    },
+    {
+      "pair": 35,
+      "lane": "rustc",
+      "wall_ns": 22490958,
+      "cpu_us": 20808
+    },
+    {
+      "pair": 35,
+      "lane": "lustr",
+      "wall_ns": 20571175,
+      "cpu_us": 18234
+    }
+  ],
+  "performance_qualified": false,
+  "client_verified": false,
+  "scope": "One simulated allocation loop with process startup. Only the native provider has a translation proof.",
+  "harness_sha256": "dadb227a719d10fdc6d4bd5ecd0a83520b63eb032acd05cec7dc6dbc2da427f0"
+}

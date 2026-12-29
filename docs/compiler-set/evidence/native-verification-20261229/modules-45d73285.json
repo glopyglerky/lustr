@@ -1,0 +1,89 @@
+{
+  "commit": "45d73285e637a2a3ad76bf43d7ca74c295c2821c",
+  "host": "x86_64-unknown-linux-gnu",
+  "kit": "development exclusive-native, source-native-runtime",
+  "sha256": {
+    "lustr": "decfb8a6335f54b49a6108917ae065b1f4642a6cbd744c03bd5461e26818632e",
+    "lust": "d7fb4b4ce958854ec6cad5c03a2076f35d044f6719745563aa094b65115d0f35",
+    "lust-core": "3c1aec8ec319564a766233eff48d4bac3cf04b9c5da44961a25c275810c0909b"
+  },
+  "release_qualified": false,
+  "performance_qualified": false,
+  "full_rust_coverage": false,
+  "scope": "First-level file modules with scalar functions in Cargo libraries. Includes private and public modules, reexports, edits and invalid consumers. Does not cover arbitrary module trees or generic library templates.",
+  "unit_passes": 483,
+  "contracts": [
+    "cargo_native_const_partition_uses_guarded_debits_and_rounded_halves",
+    "cargo_native_array_fields_keep_element_and_length_across_edits",
+    "cargo_native_export_graph_preserves_generic_types_and_function_owners",
+    "cargo_native_file_module_reexports_keep_identity_and_invalidate_both_readers",
+    "cargo_native_generic_records_substitute_across_crates_and_edits",
+    "cargo_native_infers_guarded_library_arithmetic_without_granting_a_proof",
+    "cargo_native_library_inventory_excludes_only_unused_shipped_methods",
+    "cargo_native_library_inventory_separates_templates_from_generated_instances",
+    "cargo_native_multihop_exports_retain_identity_through_library_consumers",
+    "cargo_native_public_aliases_keep_generic_record_identity",
+    "cargo_native_public_aliases_share_definitions_and_track_rebinding",
+    "cargo_native_public_file_modules_are_namespaces_not_root_bindings",
+    "cargo_native_pure_inventory_accounts_for_shipped_methods",
+    "cargo_native_pure_library_checks_guards_before_emitting_division",
+    "cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs",
+    "native_library_inactive_modules_do_not_request_shipped_functions",
+    "native_pure_reservation_proves_both_sides_of_the_capacity_check",
+    "native_standalone_library_publishes_only_requested_outputs"
+  ],
+  "runs": {
+    "initial": {
+      "native": "42 40 42\n",
+      "sdk": "42 40 42\n"
+    },
+    "edited": {
+      "native": "43 40 43\n",
+      "sdk": "43 40 43\n"
+    },
+    "repaired": {
+      "native": "42 40 42\n",
+      "sdk": "42 40 42\n"
+    },
+    "both": {
+      "native": "42 43 42\n",
+      "sdk": "42 43 42\n"
+    },
+    "alias": {
+      "native": "42 43 42\n",
+      "sdk": "42 43 42\n"
+    }
+  },
+  "metadata_proof": {
+    "artifact_sha256": [
+      "30c6c7d329a44f8c9ab20045c5a0c41921b4aa51c74f62ba183713403f99b9c0"
+    ],
+    "backend_verified": false,
+    "blocks": 4,
+    "checked": 3,
+    "crate": "policy",
+    "dependencies": [],
+    "functions": 3,
+    "mode": "check",
+    "module_sources": [
+      {
+        "file": 1,
+        "path": "policy/src/budget.rs",
+        "sha256": "21b3b335e30bbcdcf0112af50adce3d7848588346aa33f9b9a4c66bfc78abef0"
+      },
+      {
+        "file": 2,
+        "path": "policy/src/limits.rs",
+        "sha256": "26865f2e6adb397ad6ab6f60718ae41579aae549c65ea5cfe4b8163736d6c829"
+      }
+    ],
+    "root_source_sha256": "0ba3fce69cb4e22d088f9cd6b131accecbba29ead474934425bb8a75f50d1770",
+    "scalar_inputs": {
+      "evaluator_verified": false,
+      "imported": 0,
+      "local": 0
+    },
+    "schema": "lustr-purity-v1",
+    "scope": "scalar-ir-total-pure"
+  }
+}
