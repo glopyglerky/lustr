@@ -7765,3 +7765,71 @@ fn main() { println!("{}", pick(api::Record { left: 57, right: 2 })); }
         assert!(error.contains("bool"), "{error}");
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_initializers_bind_standard_and_core_providers() {
+    let f = Fixture::new("initializer-inputs");
+    f.source("Cargo.toml", "[workspace]\nmembers=['app','relay','provider']\nresolver='3'\n");
+    for (name, dependency) in [
+        ("app", "relay={path='../relay'}"),
+        ("relay", "limits={package='provider',path='../provider'}"),
+        ("provider", ""),
+    ] {
+        f.source(&format!("{name}/Cargo.toml"), &format!(
+            "[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n[dependencies]\n{dependency}\n"));
+    }
+    let reader = f.source("app/src/main.rs", "fn main() { println!(\"{}\", relay::MASK); }\n");
+    f.source("relay/src/lib.rs", "pub const MASK: u64 = limits::KEY ^ 57;\n");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    let mut previous = None;
+    for (label, prelude, key, expected) in [
+        ("std", "", 19, b"42\n"), ("std-edit", "", 18, b"43\n"),
+        ("core", "#![no_std]\n", 18, b"43\n"), ("core-edit", "#![no_std]\n", 21, b"44\n"),
+        ("local", "", 17, b"45\n"),
+    ] {
+        if label == "local" {
+            f.source("relay/src/lib.rs", "pub const MASK: u64 = 45;\n");
+        }
+        f.source("provider/src/lib.rs", &format!("{prelude}pub const KEY: u64 = {key};\n"));
+        f.succeeds(&format!("{label}-check"), f.native_cargo().args(["check", "--offline", "--workspace"]));
+        let built = f.succeeds(&format!("{label}-build"),
+            f.native_cargo().args(["build", "--offline", "--workspace", "--message-format=json"]));
+        let warnings = String::from_utf8_lossy(&built.stderr);
+        assert!(!warnings.contains("unused dependency `relay`"), "{warnings}");
+        assert_eq!(warnings.contains("unused dependency `limits`"), label == "local", "{warnings}");
+        let archive = cargo_library_archive(&built, "relay");
+        let provider = cargo_library_archive(&built, "provider");
+        let metadata = archive.with_extension("rmeta");
+        let facts = f.succeeds(&format!("{label}-dependencies"),
+            Command::new(&oracle).env_remove("LD_LIBRARY_PATH").arg("-Zls=root").arg(&metadata));
+        let used = String::from_utf8_lossy(&facts.stdout).lines().any(|line| line.starts_with("20 provider-"));
+        assert_eq!(used, label != "local", "{label}");
+        // The std-to-core edit changes only the provider identity. Folding
+        // to identical bits must not hide a changed metadata dependency.
+        let hash = std::fs::read(&metadata).unwrap()[24..40].to_vec();
+        assert_ne!(previous.replace(hash.clone()), Some(hash), "{label}");
+        let sdk = f.root.join("reader");
+        f.succeeds(&format!("{label}-sdk"), Command::new(&oracle).env_remove("LD_LIBRARY_PATH")
+            .arg("--edition=2024").arg(&reader)
+            .arg("--extern").arg(format!("relay={}", archive.display()))
+            .arg("--extern").arg(format!("relay={}", metadata.display()))
+            .arg("-L").arg(format!("dependency={}", provider.parent().unwrap().display()))
+            .arg("-o").arg(&sdk));
+        for (who, exe) in [("native", f.root.join("target/debug/app")), ("sdk", sdk)] {
+            assert_eq!(f.succeeds(&format!("{label}-{who}-run"), &mut Command::new(exe)).stdout, expected);
+        }
+    }
+    f.source("provider/src/lib.rs", "pub const KEY: bool = true;\n");
+    for (case, ty, expr) in [("bitwise", "u64", "limits::KEY ^ 57"), ("equality", "bool", "limits::KEY == 1")] {
+        f.source("relay/src/lib.rs", &format!("pub const MASK: {ty} = {expr};\n"));
+        for op in ["check", "build"] {
+            let bad = f.invoke(&format!("invalid-{case}-{op}"), f.native_cargo().args([op, "--offline", "--workspace"]));
+            let diagnostic = String::from_utf8_lossy(&bad.stderr);
+            assert_eq!(bad.status.code(), Some(101), "{diagnostic}");
+            assert!(diagnostic.contains("L0110") && diagnostic.contains(expr)
+                && diagnostic.contains("bool") && diagnostic.contains("integer"), "{diagnostic}");
+        }
+    }
+}

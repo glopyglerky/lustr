@@ -3157,13 +3157,30 @@ impl Evaluator {
                 self.unify_flex(&[a, b].concat());
             }
         }
+        // Primitive families cannot be coerced into each other here.
+        // Diagnose before equality can fold e.g. `false == 0` to false.
+        // Widths remain the type checker's responsibility. In particular
+        // an integer shift amount need not have the shifted value's type.
+        let family = |v: &ConstValue| match v {
+            ConstValue::Int(_) => Some("integer"),
+            ConstValue::Float(..) => Some("float"),
+            ConstValue::Bool(_) => Some("bool"),
+            ConstValue::Char(_) => Some("char"),
+            _ => None,
+        };
         let _ = rt;
+        let primitive = match (family(&lv), family(&rv)) {
+            (Some(left), Some(right)) if left != right => {
+                return Err(const_ty_mismatch(span, &format!("constant expression with `{left}` and `{right}` operands")));
+            }
+            (Some(_), Some(_)) => true,
+            _ => false,
+        };
         if op.is_cmp() {
             // Only primitive scalars compare in const: rustc has no const
             // `PartialEq` for tuples, arrays, `&str`, `Option`, or fn
             // pointers (E0658), and this accepted them.
-            let scalar = |v: &ConstValue| matches!(v, ConstValue::Int(_) | ConstValue::Float(..) | ConstValue::Bool(_) | ConstValue::Char(_));
-            if !scalar(&lv) || !scalar(&rv) {
+            if !primitive {
                 return Err(outside(span, "this comparison of non-scalar values"));
             }
             let eq = values_eq(&lv, &rv);

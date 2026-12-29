@@ -151,6 +151,9 @@ impl MetadataReader {
     pub(super) fn read(
         &self, alias: &str, path: &Path, bytes: &[u8], search_paths: &[PathBuf],
     ) -> Result<Interface, ImportFailure> {
+        if OBSERVATION.with_borrow(|obs| obs.deny_driver) {
+            return Err("extern metadata has no supported native interface and Rust driver queries are disabled".into());
+        }
         let inputs = self.inputs.get_or_init(|| self.verify()).as_ref().map_err(Clone::clone)?;
         require_unchanged(inputs)?;
         // Import::read_with_interface still checks the artifact stamp

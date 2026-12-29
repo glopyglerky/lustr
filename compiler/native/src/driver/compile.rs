@@ -2950,15 +2950,13 @@ impl PreparedRequest<'_> {
         let mut used = program.resolved.as_ref()?.executable_import_uses.clone()?;
         used.extend(program.const_imports.iter().copied());
         used.extend(program.ast.export_routes.iter().filter_map(|&(_, owner)| owner));
+        for (_, reads) in &program.const_body_reads {
+            used.extend(reads.imported(super::graph::ReadKeys::none(), program).map(|id| id.krate));
+        }
         let caches = &self.session.caches;
         for &slot in &self.session.front.fn_slot {
             if let Some(Some(reads)) = caches.slot_reads.get(slot as usize) {
-                for (key, read) in reads.iter(&caches.read_keys) {
-                    if let super::graph::ReadKey::Sig(definition) = key
-                        && !read.failed && program.imported_crates.contains_key(&definition.krate) {
-                        used.insert(definition.krate);
-                    }
-                }
+                used.extend(reads.imported(&caches.read_keys, program).map(|id| id.krate));
             }
         }
         Some(used)

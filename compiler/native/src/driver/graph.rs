@@ -481,6 +481,24 @@ impl Reads {
         self.iter(keys).map(|(k, _)| k)
     }
 
+    /// Definitions actually read from Cargo dependencies. Constant values
+    /// can be folded after binding, leaving no call or signature read. Use
+    /// this same set for executable lints and library publication.
+    pub(crate) fn imported<'a>(&'a self, keys: &'a ReadKeys, p: &'a Program) -> impl Iterator<Item = DefId> + 'a {
+        self.iter(keys).filter_map(|(key, read)| {
+            if read.failed { return None; }
+            let id = match key {
+                ReadKey::Sig(id) => *id,
+                ReadKey::Binding(key) => match p.binding_res_at(key) {
+                    BindingRes::Def(id) => id,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            p.imported_crates.contains_key(&id.krate).then_some(id)
+        })
+    }
+
     /// Every recorded (key, read) pair, in no stable order. The dirty walk
     /// (`Program::reads_dirty`) iterates this; order does not matter there.
     pub(crate) fn iter<'a>(&'a self, keys: &'a ReadKeys) -> impl Iterator<Item = (&'a ReadKey, Read)> + 'a {

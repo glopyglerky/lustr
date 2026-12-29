@@ -31,6 +31,7 @@ pub struct Sdk {
 /// Validated dependency facts retained independently of the artifact buffer.
 /// The complete input was decoded once against the provider's own SDK.
 pub struct ScalarImport {
+    standard: bool,
     dependency: SdkDependency,
     items: Vec<(NativeId, PublicKind, usize)>,
 }
@@ -45,6 +46,7 @@ impl ScalarImport {
     /// interface can supply identities to the consumer's metadata context.
     pub fn from_graph_node(leaf: &ScalarCrate<'_>) -> Self {
         Self {
+            standard: leaf.standard,
             dependency: SdkDependency {
                 name: leaf.name.into(), hash: leaf.svh, host_hash: None,
                 kind: 2, is_private: false, extra_filename: leaf.filename_suffix.into(),
@@ -133,8 +135,9 @@ impl Sdk {
     }
 
     pub fn add_scalar_import(&mut self, import: &ScalarImport) -> Option<()> {
-        // The pinned compiler registers a no_std leaf after core for a
-        // no_std consumer, and after the implicit std closure for a std root.
+        // A no_std root cannot silently omit a dependency's std closure.
+        if import.standard && !self.standard { return None; }
+        // Register user definitions after the consumer's implicit prelude.
         let ordinal = match (self.standard, self.dependencies.len()) {
             (false, count) if count == 2 + self.direct_dependency.len() => 1 + self.direct_dependency.len(),
             (true, count) if count == 19 + self.direct_dependency.len() => count,
@@ -174,6 +177,7 @@ mod tests {
             standard: false, core_size_traits: None,
         };
         let leaf = |name, id| ScalarCrate {
+            standard: false,
             code_free: false,
             public_items: BTreeMap::from([(1, (PublicKind::Function, id + 100)), (2, (PublicKind::Constant, id + 200))]),
             name, stable_id: id, svh: [id as u8; 16], filename_suffix: "-hash", requires_abort: false, records: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(),

@@ -36,7 +36,7 @@ use alloc::{collections::{BTreeMap, BTreeSet}, string::String, vec::Vec};
 
 pub use extern_metadata::{
     ProjectionDefinitions, PublicKind, ScalarCrate, archive_metadata_matches, archive_object_members,
-    read_executable_crate, read_link_crate, read_scalar_crate,
+    read_cargo_crate, read_executable_crate, read_link_crate, read_scalar_crate,
 };
 pub use sdk::{ScalarImport, Sdk, SdkDependency};
 

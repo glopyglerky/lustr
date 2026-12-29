@@ -15,7 +15,7 @@ use crate::{
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
     ty::{self, TyIntern},
 };
-use lustr_metadata_encoder::{IntegerType, Sdk, PublicKind, read_executable_crate, read_link_crate};
+use lustr_metadata_encoder::{IntegerType, Sdk, PublicKind, read_cargo_crate};
 
 use super::{Installed, Stamp, metadata_query::MetadataReader, stamp};
 
@@ -112,12 +112,7 @@ impl Import {
         // Use the supplied bytes, never a neighboring metadata sidecar.
         let from_archive = path.extension().is_some_and(|ext| ext == "rlib");
         let data: &[u8] = if from_archive { super::executable::embedded_metadata(&bytes)? } else { &bytes };
-        let local = if executable {
-            read_executable_crate(data, sdk)
-                .or_else(|| standard.and_then(|context| read_link_crate(data, context)).map(|leaf| (leaf, None)))
-        } else {
-            read_link_crate(data, sdk).map(|leaf| (leaf, None))
-        };
+        let local = read_cargo_crate(data, sdk, standard, executable);
         let Some((leaf, projection)) = local else {
             if from_archive && !executable {
                 return Err("library --extern archive lacks a supported full embedded interface".into());

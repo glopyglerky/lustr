@@ -481,6 +481,17 @@ pub(super) fn declarations(p: &check::collect::Program, front: &Front, source: &
     Ok(Declarations { providers, unsupported, inventory, scanned })
 }
 
+/// Folded values leave no relocation. Preserve the actual provider of
+/// every checked constant and const function read, including aliases.
+fn definition_reads(
+    p: &check::collect::Program, reads: &crate::driver::graph::Reads, keys: &crate::driver::graph::ReadKeys,
+    inputs: &mut BTreeSet<def::DiskDefId>,
+) {
+    inputs.extend(reads.imported(keys, p).map(|id| def::DiskDefId {
+        krate: p.imported_crates[&id.krate], hash: id.hash,
+    }));
+}
+
 pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, source: &str, caches: &Caches, verified: u64, declarations: Declarations)
     -> Result<Completed, completion::Error> {
     let state=caches.library.as_ref().ok_or(completion::Error::Failed("missing library session"))?;
@@ -493,7 +504,25 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
     let materialize = cached.is_none() && unsupported.is_none();
     let mut bodies = if materialize { Vec::with_capacity(providers.len()) } else { Vec::new() };
     let mut definition_inputs = BTreeSet::new();
-    let track_constants = materialize && !p.imported_crates.is_empty() && p.const_defs.iter().any(|id| id.krate != p.krate);
+    let track_inputs = materialize && !p.imported_crates.is_empty();
+    if track_inputs && p.const_defs.iter().any(|id| id.krate == p.krate) {
+        // Initializer checks store unfrozen reads under the original AST
+        // location. Never reuse a declaration without its checked inputs.
+        let mut checked = BTreeSet::new();
+        for (loc, reads) in &p.const_body_reads {
+            if let check::collect::FnLoc::ConstItem(index) = *loc {
+                if !checked.insert(index) {
+                    return Err(completion::Error::Failed("duplicate constant initializer read set"));
+                }
+                definition_reads(p, reads, crate::driver::graph::ReadKeys::none(), &mut definition_inputs);
+            }
+        }
+        for (index, item) in p.ast.items.iter().enumerate() {
+            if matches!(item.kind, ast::ItemKind::Const(_)) && !checked.contains(&(index as u32)) {
+                return Err(completion::Error::Unintegrated("missing checked constant initializer reads"));
+            }
+        }
+    }
     for ProviderBody { local: id, definition: disk, slot, head, body } in providers {
         let f = &p.fns[id.0 as usize];
         let stored=state.bodies.get(&disk).ok_or(completion::Error::Failed("native retained body has no checked metadata facts"))?;
@@ -502,24 +531,8 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
             || stored.body_hash != body || stored.head_hash != head {
             return Err(completion::Error::Failed("native retained metadata facts do not match the current validated body reads"));
         }
-        if track_constants {
-            // Reuse the exact checked read set. Value imports are metadata
-            // dependencies but never object-level calls or relocation edges.
-            use crate::driver::graph::{BindingRes, ReadKey};
-            for key in caches.slot_reads[slot].as_ref().unwrap().keys(&caches.read_keys) {
-                let def = match key {
-                    ReadKey::Sig(def) => *def,
-                    ReadKey::Binding(key) => match p.binding_res_at(key) {
-                        BindingRes::Def(def) => def,
-                        _ => continue,
-                    },
-                    _ => continue,
-                };
-                if let Some(&krate) = p.imported_crates.get(&def.krate)
-                    && p.const_by_def(def).is_some() {
-                    definition_inputs.insert(def::DiskDefId { krate, hash: def.hash });
-                }
-            }
+        if track_inputs {
+            definition_reads(p, caches.slot_reads[slot].as_ref().unwrap(), &caches.read_keys, &mut definition_inputs);
         }
         let f=f.def(&p.ast);
         if stored.facts.expressions.len()!=f.exprs.1.saturating_sub(f.exprs.0) as usize {
@@ -568,6 +581,7 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
     // An extern path can first cross a facade before reaching the original
     // definition. Retain both the import route and the definition owner.
     let import_routes = p.resolved.iter().flat_map(|tables| tables.executable_import_uses.iter().flatten())
+        .chain(&p.const_imports)
         .chain(p.ast.export_routes.iter().filter_map(|(_, owner)| owner.as_ref()))
         .filter_map(|id| p.imported_crates.get(id).copied()).collect();
     Ok(Completed { functions: Arc::new(functions), types, definition_inputs: Arc::new(definition_inputs),

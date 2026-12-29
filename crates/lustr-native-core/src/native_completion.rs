@@ -341,9 +341,6 @@ pub(crate) fn complete_types(
         let (Some(name), Some(value)) = (c.name, c.value) else { return Err(unsupported); };
         let text = p.interner.get(name);
         if !matches!(item.vis, ast::Vis::Public | ast::Vis::Private)
-            // Free initializers have no body read set yet. Refuse to lose
-            // a dependency when an initializer can read another crate.
-            || !p.imported_crates.is_empty()
             || !text.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
         { return Err(unsupported); }
         let index = *p.const_names.get(&name).ok_or_else(mismatch)? as usize;

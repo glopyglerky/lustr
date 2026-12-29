@@ -250,6 +250,8 @@ impl PublicKind {
 
 #[derive(Debug)]
 pub struct ScalarCrate<'a> {
+    /// True only after matching the complete standard SDK dependency set.
+    pub standard: bool,
     pub code_free: bool,
     pub constants: Vec<ScalarConstant<'a>>,
     /// Root aliases reference existing definitions, never new symbols.
@@ -587,8 +589,9 @@ fn read_projection_definitions<'a>(krate: &mut IndexedCrate<'a>, sdk: &Sdk) -> O
     Some(projection)
 }
 
-fn read_index<'a>(bytes: &'a [u8], sdk: &Sdk, link: bool) -> Option<IndexedCrate<'a>> {
-    let sdk_dependencies = &sdk.dependencies;
+fn read_index<'a, 's>(
+    bytes: &'a [u8], sdk: &'s Sdk, standard: Option<&'s Sdk>, link: bool,
+) -> Option<(IndexedCrate<'a>, &'s Sdk)> {
     let file = bytes.strip_suffix(b"rust-end-file")?;
     (file.starts_with(schema::METADATA_HEADER)).then_some(())?;
     let mut prefix = Read::new(file, 8);
@@ -620,7 +623,17 @@ fn read_index<'a>(bytes: &'a [u8], sdk: &Sdk, link: bool) -> Option<IndexedCrate
     // Unwind-in-drop default, edition 2024, no allocator or panic handler.
     (r.take(6)? == [0, 3, 0, 0, 0, 0] && r.array()?.1 == 0).then_some(())?;
     let (deps_position, dep_count) = r.array()?;
-    (dep_count == suffix_count && (link || dep_count == sdk_dependencies.len())).then_some(())?;
+    // The provider owns its prelude. Cargo can mix std and no_std nodes
+    // in one graph. Select the context from the first encoded dependency
+    // before validating all hashes, roles, suffixes and missing lang items.
+    (dep_count == suffix_count && dep_count != 0).then_some(())?;
+    let sdk = if let Some(std) = standard && Read::new(data, deps_position).symbol()? == "std" {
+        (std.standard && std.cfg_version == sdk.cfg_version).then_some(std)?
+    } else {
+        sdk
+    };
+    let sdk_dependencies = &sdk.dependencies;
+    (link || dep_count == sdk_dependencies.len()).then_some(())?;
     let mut deps = Read::new(data, deps_position);
     let mut dependencies = Vec::new();
     let mut seen = BTreeSet::new();
@@ -670,12 +683,13 @@ fn read_index<'a>(bytes: &'a [u8], sdk: &Sdk, link: bool) -> Option<IndexedCrate
     (count == 2 && Read::new(data, mitigations).take(6)? == [0, 1, 0, 1, 0, 0]).then_some(())?;
     // No special runtime roles or specialization, symbol ABI is original V0.
     (r.take(8)? == [0, 0, 0, 0, 0, 0, 1, 0] && r.at == unhashed).then_some(())?;
-    let identity = ScalarCrate { code_free: false, public_items: BTreeMap::new(), constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), records: Vec::new(), dependencies };
-    Some(IndexedCrate { identity, data, tables, traits, trait_impls })
+    let identity = ScalarCrate { standard: sdk.standard, code_free: false, public_items: BTreeMap::new(), constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), records: Vec::new(), dependencies };
+    Some((IndexedCrate { identity, data, tables, traits, trait_impls }, sdk))
 }
 
 fn read_crate<'a>(bytes: &'a [u8], sdk: &Sdk, link: bool) -> Option<ScalarCrate<'a>> {
-    read_scalar_index(read_index(bytes, sdk, link)?, sdk)
+    let (index, sdk) = read_index(bytes, sdk, None, link)?;
+    read_scalar_index(index, sdk)
 }
 
 /// Read an actual Cargo extern for an executable. The caller verifies any
@@ -683,11 +697,20 @@ fn read_crate<'a>(bytes: &'a [u8], sdk: &Sdk, link: bool) -> Option<ScalarCrate<
 pub fn read_executable_crate<'a>(
     bytes: &'a [u8], sdk: &Sdk,
 ) -> Option<(ScalarCrate<'a>, Option<ProjectionDefinitions<'a>>)> {
-    let mut index = read_index(bytes, sdk, true)?;
+
+    read_cargo_crate(bytes, sdk, None, true)
+}
+
+/// Decode a direct or transitive Cargo input once. Projection metadata
+/// requires the executable consumer's additional trait bindings.
+pub fn read_cargo_crate<'a>(
+    bytes: &'a [u8], sdk: &Sdk, standard: Option<&Sdk>, executable: bool,
+) -> Option<(ScalarCrate<'a>, Option<ProjectionDefinitions<'a>>)> {
+    let (mut index, sdk) = read_index(bytes, sdk, standard, true)?;
     if index.traits.1 == 0 && index.trait_impls.1 == 0 {
         return Some((read_scalar_index(index, sdk)?, None));
     }
-    (!sdk.standard && index.identity.dependencies.is_empty()).then_some(())?;
+    (executable && !sdk.standard && index.identity.dependencies.is_empty()).then_some(())?;
     let projection = read_projection_definitions(&mut index, sdk)?;
     Some((index.identity, Some(projection)))
 }
