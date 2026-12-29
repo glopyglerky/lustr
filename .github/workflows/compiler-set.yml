@@ -121,6 +121,14 @@ jobs:
             --verus-root "$RUNNER_TEMP/verus-x86-linux" --output "$RUNNER_TEMP/proofs.json"
           rustc +1.100.1 --edition 2024 --test crates/lustr-native-core/src/unit_publication.rs -o "$RUNNER_TEMP/publication-tests"
           "$RUNNER_TEMP/publication-tests"
+      - name: Replay recorded reservation bytes and reject unsupported forms
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/verification/abi/test_reservation.py
+          python3 tools/verification/abi/reservation.py \
+            --replay docs/compiler-set/evidence/native-verification-20261229/reservation-f720ed84.json \
+            --z3 "$RUNNER_TEMP/verus-x86-linux/z3"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-proofs

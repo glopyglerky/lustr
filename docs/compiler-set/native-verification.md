@@ -132,7 +132,11 @@ input or that the quotient meets a product requirement.
   handle. The compiler checks staging paths, syncs complete files and
   consumes the batch once. Sidecars precede the primary output. A failure
   reports whether any files changed. A failed directory sync reports unknown
-  durability. A multi-file replacement can be partial. The protocol assumes
+  durability. [Linux publication tests](evidence/native-verification-20261229/publication-2a0414d3.json)
+  cover a directory lock held across comparison, replacement, proof
+  recording and granting authority. Cooperating writers compare existing
+  outputs in bounded chunks and sync the directory even when reusing them.
+  A multi-file replacement can be partial. The protocol assumes
   ownership of the output directories and ordinary filesystem semantics.
 
 The optional JSON lines record the root source hash, actual dependency inputs,
@@ -141,6 +145,55 @@ Cargo may dispatch no compiler on a no-op. The log then receives no new proof.
 These records are audit output. The compiler never reads them to authorize
 an import. Keep logs separate from inputs and outputs. They are unsigned.
 Root source hashes do not describe an entire repository or all macro inputs.
+
+## Checked capacity reservations
+
+At `f720ed84`, the native checker accepts this scalar function with
+`--lustr-verify=pure` on Linux x86-64.
+
+```rust
+pub fn allocate(limit: u64, used: u64, reserved: u64) -> u64 {
+    if used > limit { return used; }
+    if reserved <= limit - used { used + reserved } else { used }
+}
+```
+
+The first guard excludes subtraction underflow. For addition, the checker
+assumes overflow and follows the control-flow edges that remain possible
+under that assumption. The exact charge would exceed the remaining
+capacity, so that path must never reach the sum. Both operands must be
+unchanged unsigned arguments. The C and LLVM emitters can then omit the
+overflow helper. The [installed test](evidence/native-verification-20261229/capacity-f720ed84.json)
+checks metadata, the archive and an independent SDK consumer, including
+`u64::MAX`. Eight invalid edits fail in both modes without replacing the
+last published output or extending the proof log.
+
+The [Verus run](evidence/native-verification-20261229/verus-f720ed84.json)
+verified 32 obligations and rejected 26 mutations. Its new arithmetic
+lemma requires that the measured headroom equal the actual difference.
+It does not prove that arbitrary IR has been translated correctly.
+
+The [linked function check](evidence/native-verification-20261229/reservation-f720ed84.json)
+compares all 26 function bytes in the optimized provider object with the
+mapped client text. On the stated System V AMD64 assumptions, the decoded
+return register equals the exact sum when it fits the limit and the
+original usage otherwise. Z3 checked the negation for all three `u64`
+arguments against a 65-bit specification. The original was unsatisfiable
+and four mutated programs each had a counterexample. The decoder rejects
+unknown operations, memory accesses and uninitialized branch conditions.
+The guarantee covers this function. It excludes the calling application,
+storage concurrency, external capacity changes and the rest of the backend.
+
+Run the [checker](../../tools/verification/abi/reservation.py) with the
+Z3 executable distributed with the pinned Verus toolchain. The first
+command builds fresh artifacts. The second rechecks only the recorded
+bytes, and does not authorize an import.
+
+```sh
+python3 tools/verification/abi/reservation.py --kit "$kit" --z3 "$verus_root/z3"
+python3 tools/verification/abi/reservation.py --z3 "$verus_root/z3" \
+  --replay docs/compiler-set/evidence/native-verification-20261229/reservation-f720ed84.json
+```
 
 ## Verified arithmetic across crates
 

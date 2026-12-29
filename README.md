@@ -198,9 +198,11 @@ The [optimized native package at `20afff3f`](docs/compiler-set/evidence/native-v
 ran the installed Linux x86-64 suite. Of 115 tests, **92 passed, 22 failed
 and one returned early** because the optional macro host was absent.
 The performance table measures this same package. The later
-[development run at `75d26e68`](docs/compiler-set/evidence/native-verification-20261229/installed-75d26e68.json)
-had **99 exercised passes, 21 failures and one early return** across 121
-tests. Non-host target reporting now passes. Some historical failures
+[development run at `2a0414d3`](docs/compiler-set/evidence/native-verification-20261229/installed-2a0414d3.json)
+had **102 exercised passes, 21 failures and one early return** across 124
+tests. Three tests were added since the [previous run](docs/compiler-set/evidence/native-verification-20261229/installed-75d26e68.json).
+The same 21 tests failed in both runs. Non-host target reporting
+now passes. Some historical failures
 require Rust driver traces or mixed symbol counts. The
 [development tests at `a3eee013`](docs/compiler-set/evidence/native-verification-20261229/aliases-a3eee013.json)
 check both readers against local aliases for functions, constants and
@@ -209,17 +211,21 @@ both readers also followed an edited constant through an intermediate
 library and executed a wide wrapper calling a signed 16-bit function.
 [The later export tests](docs/compiler-set/evidence/native-verification-20261229/exports-fc7ef3b3.json)
 also check renamed generic records, function owners and removal of stale
-dependency routes. The unchanged Omnidia policy library passed 24 unit
-tests. Its normal library check and build still refuse publication.
+dependency routes. [Initializer tests](docs/compiler-set/evidence/native-verification-20261229/initializers-504a2067.json)
+exercise dependencies on constants across `std` and `no_std` crates.
+The [unchanged Omnidia policy library](docs/compiler-set/evidence/native-verification-20261229/publication-2a0414d3.json)
+passed 24 unit tests. Its normal library check and build still refuse
+publication. All [82 native entry checks](docs/compiler-set/evidence/native-verification-20261229/entry-da8e8243.json)
+passed at `da8e8243`, including driver denial during discovery.
 The performance numbers do not cover these edits.
 
 | Capability | Implemented and exercised scope |
 | --- | --- |
 | Public scalar Cargo path | Native metadata, libraries and programs with integer, boolean and character signatures, branches and selected wrapping arithmetic. Linux x86-64 executables can call Rust libraries with 8-bit and 16-bit integers even with debug information disabled. |
-| Public records | Named records can contain tuples and other records, including nested generic arguments and forward references. Multiple inherent impls can expose by-value methods on non-generic records with one scalar field. |
+| Public records | Named records support tuples, forward references, nested generic arguments and [fixed-length arrays](docs/compiler-set/evidence/native-verification-20261229/arrays-ba57db88.json). Multiple inherent impls can expose by-value methods on non-generic records with one scalar field. |
 | Cross-crate constants | Both readers evaluate scalar returns, typed literals, comparisons, boolean combinations, guarded `u64` subtraction and `u64::div_ceil(2)`. Other constant bodies remain open. |
 | Native async | Explicit polling, `poll_fn`, sequential awaits, conditional awaits with matching child types, retained locals, cancellation and [sibling destruction after an immediate await](docs/compiler-set/evidence/native-verification-20261229/async-7985f57f.json). General suspension points, custom futures and executors remain open. |
-| Compile-time verification | Optional scalar purity, guarded unsigned debits, increasing and decreasing loops with checked steps, and dependency proofs. Separate checks cover two frame transitions, six boolean and character functions and the [linked capacity predicate](docs/compiler-set/native-verification.md#checked-constants-across-library-boundaries) for all three `u64` arguments. [Scope and limitations](docs/compiler-set/native-verification.md). |
+| Compile-time verification | Optional scalar purity, guarded unsigned debits and [capacity reservations](docs/compiler-set/native-verification.md#checked-capacity-reservations), increasing and decreasing loops with checked steps, and dependency proofs. Separate checks cover two frame transitions, six boolean and character functions and the [linked capacity predicate](docs/compiler-set/native-verification.md#checked-constants-across-library-boundaries) for all three `u64` arguments. [Scope and limitations](docs/compiler-set/native-verification.md). |
 | Linux x86-64 native unwind | Native executable and library tests cover frame walking, panic propagation, destructor cleanup and catching in represented configurations. |
 | Imported associated types | Cargo provider and consumer tests exercise lifetime-generic associated types through native checking and linking. |
 | Default Cargo profiles | Represented programs have native check, build, run and test paths. Native Rust debug information covers the types and locations exercised by the debugger tests. |

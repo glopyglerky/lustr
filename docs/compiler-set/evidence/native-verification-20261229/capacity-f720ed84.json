@@ -1,0 +1,128 @@
+{
+  "commit": "f720ed847e0513a257755861fbb5f004988d1347",
+  "host": "x86_64-unknown-linux-gnu",
+  "kit": "development exclusive-native, source-native-runtime",
+  "sha256": {
+    "lustr": "88edde09a79a1ef27d4ab2408eed6dc8778649990dced9bb00d1932bbd345360",
+    "lust": "99bd1336c5a6899f05dfea827e15e505553fd40dc96988cfee91904c6eb86525",
+    "lust-core": "3f51d4b3d06eb1174b1bbfe950f3fd71b4174b4266804b8970107c6f8cc0fa12"
+  },
+  "release_qualified": false,
+  "performance_qualified": false,
+  "full_rust_coverage": false,
+  "scope": "Guarded reservation check and debug library publication, SDK metadata and archive consumption, retained edit rejection and repair. Also includes the unchanged policy publication failure.",
+  "installed": [
+    "cargo_native_array_fields_keep_element_and_length_across_edits",
+    "cargo_native_pure_debits_require_the_same_balance_and_charge_on_every_path",
+    "cargo_native_pure_library_checks_guards_before_emitting_division",
+    "driver_free_import_policy_follows_each_worker_request",
+    "cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs",
+    "native_pure_reservation_proves_both_sides_of_the_capacity_check"
+  ],
+  "proofs": [
+    {
+      "artifact_sha256": [
+        "a02d5df6a06afa552cc534f9116a729de85897f0330780e71fbafd34b7331cd3"
+      ],
+      "backend_verified": false,
+      "blocks": 7,
+      "checked": 1,
+      "crate": "budget",
+      "dependencies": [],
+      "functions": 1,
+      "mode": "check",
+      "root_source_sha256": "62cb93dc5829b6a63787ccb61600592ac786fed9230a15336bfb56e03accdb65",
+      "scalar_inputs": {
+        "evaluator_verified": false,
+        "imported": 0,
+        "local": 0
+      },
+      "schema": "lustr-purity-v1",
+      "scope": "scalar-ir-total-pure"
+    },
+    {
+      "artifact_sha256": [
+        "adca34514017754c1808b39a08764f0ad9a0c3d2ad9988fe5e32a6e9dac77153"
+      ],
+      "backend_verified": false,
+      "blocks": 7,
+      "checked": 0,
+      "crate": "budget",
+      "dependencies": [],
+      "functions": 1,
+      "mode": "build",
+      "root_source_sha256": "62cb93dc5829b6a63787ccb61600592ac786fed9230a15336bfb56e03accdb65",
+      "scalar_inputs": {
+        "evaluator_verified": false,
+        "imported": 0,
+        "local": 0
+      },
+      "schema": "lustr-purity-v1",
+      "scope": "scalar-ir-total-pure"
+    },
+    {
+      "artifact_sha256": [
+        "791103889151d219ead3a968d735f33050fffb0edfd293e302e02f075c24b928"
+      ],
+      "backend_verified": false,
+      "blocks": 7,
+      "checked": 1,
+      "crate": "budget",
+      "dependencies": [],
+      "functions": 1,
+      "mode": "check",
+      "root_source_sha256": "aa4d243b0163d86916b44c4973a5ab1dd2a3b8b9ac91616107e7a8de5c3463c4",
+      "scalar_inputs": {
+        "evaluator_verified": false,
+        "imported": 0,
+        "local": 0
+      },
+      "schema": "lustr-purity-v1",
+      "scope": "scalar-ir-total-pure"
+    },
+    {
+      "artifact_sha256": [
+        "40b014be05183422c6e7175923001f67d173c919c7f8629076f5df5366facb8b"
+      ],
+      "backend_verified": false,
+      "blocks": 7,
+      "checked": 0,
+      "crate": "budget",
+      "dependencies": [],
+      "functions": 1,
+      "mode": "build",
+      "root_source_sha256": "aa4d243b0163d86916b44c4973a5ab1dd2a3b8b9ac91616107e7a8de5c3463c4",
+      "scalar_inputs": {
+        "evaluator_verified": false,
+        "imported": 0,
+        "local": 0
+      },
+      "schema": "lustr-purity-v1",
+      "scope": "scalar-ir-total-pure"
+    }
+  ],
+  "negative_edits": {
+    "underflow": "error: verification failed for pure contract: allocate: unsigned subtraction needs a sufficient balance on every path",
+    "reversed": "error: verification failed for pure contract: allocate: checked addition requires sufficient unsigned capacity on every path",
+    "other": "error: verification failed for pure contract: allocate: checked addition requires sufficient unsigned capacity on every path",
+    "too-late": "error: verification failed for pure contract: allocate: checked addition requires sufficient unsigned capacity on every path",
+    "one-sided": "error: verification failed for pure contract: allocate: checked addition requires sufficient unsigned capacity on every path",
+    "bypass": "error: verification failed for pure contract: allocate: checked addition requires sufficient unsigned capacity on every path",
+    "stale": "error: verification failed for pure contract: allocate: checked addition requires sufficient unsigned capacity on every path",
+    "signed": "error: verification failed for pure contract: allocate: unproved operation or possible arithmetic panic"
+  },
+  "policy": {
+    "revision": "498a1fea9aaaf87602d4383ff5181ec4380c820d",
+    "tree": "3b98bd7d7d9e8f2f266b972ecbbbb642c804c35b",
+    "files": 26,
+    "lib_tests_passed": 24,
+    "check": {
+      "exit": 101,
+      "diagnostic": "native library completion: UnintegratedInventory { reason: \"provider requires generic, nested or generated metadata\", files: 26, scanned: 1197, collected: 1330, inventory: Inventory { provider: Functions { plain: 95, templates: 48, stubs: 0, instances: 0, closures: 14, unclassified: 0 }, shipped: Functions { plain: 784, templates: 289, stubs: 73, instances: 27, closures: 0, unclassified: 0 }, provider_scanned: 143, shipped_scanned: 1054, trait_defaults: 19, provider_structs: 53, provider_enums: 26, provider_impls: 53, provider_traits: 0, provider_const_fns: 22, provider_declarations: 231 } }"
+    },
+    "build": {
+      "exit": 101,
+      "diagnostic": "native library completion: UnintegratedInventory { reason: \"provider requires generic, nested or generated metadata\", files: 26, scanned: 1197, collected: 1400, inventory: Inventory { provider: Functions { plain: 95, templates: 48, stubs: 0, instances: 4, closures: 14, unclassified: 0 }, shipped: Functions { plain: 784, templates: 289, stubs: 73, instances: 81, closures: 12, unclassified: 0 }, provider_scanned: 143, shipped_scanned: 1054, trait_defaults: 19, provider_structs: 53, provider_enums: 26, provider_impls: 53, provider_traits: 0, provider_const_fns: 22, provider_declarations: 231 } }"
+    }
+  }
+}

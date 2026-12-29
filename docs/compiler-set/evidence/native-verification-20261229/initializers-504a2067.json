@@ -1,0 +1,36 @@
+{
+  "commit": "504a2067853662adb03b42c8eadcde41704b426a",
+  "host": "x86_64-unknown-linux-gnu",
+  "kit": "development exclusive-native, source-native-runtime",
+  "sha256": {
+    "lustr": "d17e4523fbd9ffc4b543e5ebb781188889c94e23b8f2d426df35f569d259a249",
+    "lust": "c89641eded99ff0e6089e1f2f8d8a562441fe0d8dc785d5ebd937e3079636713",
+    "lust-core": "6f2d863191488084b648f1b9918a12d9bfc8c0caed777795ac44d493d4dd7a0f"
+  },
+  "release_qualified": false,
+  "performance_qualified": false,
+  "full_rust_coverage": false,
+  "scope": "Native and independent readers of scalar constant initializers across mixed std and core dependencies, including edits, import removal and invalid operand types.",
+  "native_unit_passes": 481,
+  "installed": [
+    "cargo_native_const_ceil_half_preserves_full_width_without_panic_runtime",
+    "cargo_library_retains_multiple_renamed_dependencies",
+    "cargo_native_const_partition_uses_guarded_debits_and_rounded_halves",
+    "cargo_native_const_literals_preserve_scalar_width_and_signed_minima",
+    "cargo_native_const_predicates_preserve_operands_types_and_edits",
+    "cargo_native_const_projections_evaluate_in_both_readers_after_edits",
+    "cargo_native_constant_reads_invalidate_unedited_callers",
+    "cargo_native_export_graph_preserves_generic_types_and_function_owners",
+    "cargo_native_initializers_bind_standard_and_core_providers",
+    "cargo_native_library_inventory_excludes_only_unused_shipped_methods",
+    "cargo_native_library_inventory_separates_templates_from_generated_instances",
+    "cargo_native_multihop_exports_retain_identity_through_library_consumers",
+    "cargo_native_proof_record_cannot_overwrite_inputs_or_outputs",
+    "cargo_native_public_constants_are_typed_and_invalidate_both_readers",
+    "cargo_native_pure_constants_bind_checked_inputs_without_certifying_ctfe",
+    "default_cargo_links_debug_from_a_native_standard_provider",
+    "cargo_native_reexport_follows_original_constant_across_three_crates",
+    "native_target_discovery_preserves_cfg_and_never_admits_foreign_codegen",
+    "native_cargo_library_accepts_an_explicit_rust_archive"
+  ]
+}

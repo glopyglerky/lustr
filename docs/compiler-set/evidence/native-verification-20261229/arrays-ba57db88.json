@@ -1,0 +1,33 @@
+{
+  "commit": "ba57db882d37a4a293975948a8507905947202ec",
+  "host": "x86_64-unknown-linux-gnu",
+  "kit": "development exclusive-native, source-native-runtime",
+  "sha256": {
+    "lustr": "ff4f429ab642a852db2e8c17c44f1ebec5ef28e062cac8963e538b6f04ed29f5",
+    "lust": "6383bba4f5b36f429c30316be7a749dbb08f5a849b711c3d7baea38c7cdc0aaf",
+    "lust-core": "693f571f98adbde65df6e99fc311016975ee8cac1dbd28973c536ac08d160c2b"
+  },
+  "release_qualified": false,
+  "performance_qualified": false,
+  "full_rust_coverage": false,
+  "scope": "By-value fixed-length arrays in named records, including a forward reference and a generic element. Length parameters and full const generic evaluation remain open.",
+  "installed": [
+    "cargo_native_multiple_inherent_impls_keep_method_identity_after_reordering",
+    "cargo_native_array_fields_keep_element_and_length_across_edits",
+    "cargo_native_public_aliases_keep_generic_record_identity"
+  ],
+  "encoder_tests": 12,
+  "encoder_doctests": 3,
+  "qualification_cargo_check": true,
+  "matching_native_and_sdk_stdout": {
+    "initial": "42",
+    "length-repair": "43",
+    "element-repair": "4294967297"
+  },
+  "rejected_edits": [
+    "length check",
+    "length build",
+    "element type check",
+    "element type build"
+  ]
+}

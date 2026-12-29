@@ -25,6 +25,23 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 29, `ba57db88` through `f720ed84`. P1/P2 use one field type
+definition for native declarations and Rust metadata. [Both readers](evidence/native-verification-20261229/arrays-ba57db88.json)
+check arrays of generic records and invalidate either a changed length
+or a changed element type. P4/P5 check [unsigned reservations](native-verification.md#checked-capacity-reservations)
+and one linked implementation. [The full policy library](evidence/native-verification-20261229/capacity-f720ed84.json)
+still fails publication. These debug compiler builds have no matched
+performance qualification.
+
+December 29, `504a2067` through `da8e8243`. P1/P2 retain the actual
+provider of each [checked initializer read](evidence/native-verification-20261229/initializers-504a2067.json).
+The native and SDK readers see updated constants after edits to either
+provider. P4/P5 [serialize cooperating Linux writers](evidence/native-verification-20261229/publication-2a0414d3.json)
+through output comparison, publication, evidence and grants. Readers
+outside this protocol can still see partial batches. P0/P9
+[entry controls](evidence/native-verification-20261229/entry-da8e8243.json)
+now include discovery and host selection with the Rust driver denied.
+
 December 29, `7985f57f` through `dc632208`. P1/P2 share one validated
 Cargo graph for library and executable imports. The [installed checks](evidence/native-verification-20261229/exports-fc7ef3b3.json)
 cover typed exports and removal of obsolete routes on a retained edit.
@@ -475,6 +492,13 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 29, `2a0414d3`. The [installed run](evidence/native-verification-20261229/installed-2a0414d3.json)
+exercised 102 passing tests. The 21 failures and one early macro return
+are unchanged from `75d26e68`. The [policy inventory](evidence/native-verification-20261229/publication-2a0414d3.json)
+requires publication of 48 templates and 14 closures alongside ordinary
+functions in the original modules. Do not drop generated definitions
+or replace the library with its passing unit-test executable.
 
 December 29, `fc7ef3b3`. The direct and transitive export tests now bind
 record, function and constant aliases to the original definition index.
