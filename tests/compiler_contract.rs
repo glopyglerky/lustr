@@ -9390,3 +9390,66 @@ pub fn signed(n: i32) -> i32 { carry::<i32>(n) }
         assert_eq!(std::fs::read(&log).unwrap(), prior);
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_module_transfers_are_bound_to_their_files_and_reexports() {
+    let f = Fixture::new("module-transfers");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("model/src/lib.rs", "#![no_std]\npub mod storage;\nmod compute;\npub use compute::carry as schedule;\n");
+    f.source("model/src/storage.rs", "/// Preserve a resource.\npub fn carry<T>(value: T) -> T { value }\n");
+    let provider = "model/src/compute.rs";
+    let direct = "pub fn carry<T>(value: T) -> T { value }\n";
+    f.source(provider, direct);
+    let app = r#"fn main() {
+    println!("{} {}", model::storage::carry(42u64), model::schedule(-8i32));
+}
+"#;
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/calls");
+    f.compare_library_readers("both", "model", "model", &main, &exe, b"42 -8\n");
+    let log = f.root.join("proofs.jsonl");
+    for op in ["check", "build"] {
+        f.succeeds(&format!("proof-{op}"), f.native_cargo()
+            .args([op, "--manifest-path", "model/Cargo.toml", "--lib", "--offline"])
+            .env("CARGO_TARGET_DIR", f.root.join("verified"))
+            .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+            .env("LUSTR_PROOF_PATH", &log));
+        let rows = std::fs::read_to_string(&log).unwrap();
+        let last: serde_json::Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+        assert_eq!(last["mode"], op);
+        assert_eq!(last["module_sources"].as_array().unwrap().len(), 2);
+        assert_eq!(last["functions"], 2);
+        assert_eq!(last["backend_verified"], false);
+        let mut names = last["linear_transfers"].as_array().unwrap().iter().map(|t| {
+            assert_eq!(t["moves"], serde_json::json!([0]));
+            t["name"].as_str().unwrap()
+        }).collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, ["compute::carry", "storage::carry"]);
+    }
+    for (label, path) in [("hidden", "compute::carry"), ("absent", "carry")] {
+        f.source("src/main.rs", &app.replace("schedule", path));
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{err}");
+            assert!(err.contains("main.rs") && !err.contains("panicked"), "{err}");
+        }
+    }
+    // Keep the defining path and signature while changing the move order.
+    let pair = r#"pub struct Pair<T> { pub first: T, pub second: T }
+pub fn carry<T>(x: T, y: T) -> Pair<T> { Pair { first: x, second: y } }
+"#;
+    f.source("model/src/lib.rs", "#![no_std]\npub mod storage;\npub mod compute;\npub use compute::carry as schedule;\n");
+    f.source("src/main.rs", &app.replace("schedule(-8i32)", "schedule(-8i32, 9).first"));
+    for (label, body, expected) in [
+        ("ordered", pair.to_owned(), b"42 -8\n".as_slice()),
+        ("swapped", pair.replace("first: x, second: y", "first: y, second: x"), b"42 9\n".as_slice()),
+    ] {
+        f.source(provider, &body);
+        f.compare_library_readers(label, "model", "model", &main, &exe, expected);
+    }
+}

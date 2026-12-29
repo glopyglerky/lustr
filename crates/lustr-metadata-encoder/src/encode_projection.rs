@@ -539,14 +539,20 @@ pub(super) fn encode_records(
     }
     for &(template, def) in templates {
         let item = &template.definition;
-        let hash = function_path_hash(root, &item.name);
+        let (parent, scope) = if let Some(slot) = item.span.file.checked_sub(1) {
+            members[slot as usize].push(def);
+            (first_module + slot, type_path_hash(root, &modules[slot as usize].definition.name))
+        } else {
+            children.push(def);
+            (0, root)
+        };
+        let hash = function_path_hash(scope, &item.name);
         if def != id || path_map.insert(&hash, &def).is_some() {
             return Err("invalid generic function definition allocation".into());
         }
         id += 1 + template.parameters.len() as u32;
-        children.push(def);
         let i = def as usize;
-        let mut entry = named(def, 0, 12, hash, item);
+        let mut entry = named(def, parent, 12, hash, item);
         entry.key = 6;
         entry.write_key(cx, 0, &template.docs);
         public(cx, def);

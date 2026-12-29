@@ -276,6 +276,7 @@ impl Import {
                 Transfer::Record(def::DefId { krate: index, hash: def::DefPathHash(owner.path_hash) }, t.moves.clone())
             };
             Ok(driver::imports::TransferDefinition {
+                module: t.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
                 name: t.name.into(), hash: def::DefPathHash(t.path_hash),
                 parameters: t.parameters.iter().map(|name| (*name).into()).collect(),
                 inputs: t.inputs.iter().map(native_field).collect(), output: native_field(&t.output), transfer,
@@ -565,6 +566,7 @@ impl Import {
         let mut modules = std::collections::BTreeMap::new();
         for (name, hash, public) in self.facts.functions.iter().filter_map(|f| f.module.as_ref())
             .chain(self.facts.constants.iter().filter_map(|c| c.module.as_ref()))
+            .chain(self.facts.templates.iter().filter_map(|t| t.module.as_ref()))
             .chain(self.facts.records.iter().filter_map(|r| r.module.as_ref())) {
             let name = interner.intern(name);
             if let Some(&(previous, visibility, _)) = modules.get(hash) {
@@ -620,7 +622,8 @@ impl Import {
             bind(root, name, *hash, ResKind::Alias, Namespace::Type, 0)?;
         }
         for t in &self.facts.templates {
-            bind(root, &t.name, t.hash, ResKind::Fn, Namespace::Value, 1)?;
+            let module = t.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);
+            bind(module, &t.name, t.hash, ResKind::Fn, Namespace::Value, 1)?;
         }
         for function in &self.facts.functions {
             let module = function.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);

@@ -791,7 +791,20 @@ impl Checked {
             if !super::imports::linear_transfer(slots, arity) {
                 return Err("unbalanced generic transfer".into());
             }
-            transfers.push((super::library::completion::source_name(p, f.name).to_owned(), arity, slots.to_vec()));
+            // Resolve the defining namespace before exporting the witness.
+            // Two providers in the same crate may have identical leaf names.
+            let leaf = super::library::completion::transfer_leaf(p, f.name);
+            let tables = p.resolved.as_ref().ok_or("missing transfer resolution")?;
+            let module = tables.def_info.get(&p.def_id(id)).ok_or("missing transfer definition")?.module;
+            let root = crate::ty::defs::ROOT_MODULE;
+            let name = if module == root {
+                leaf.to_owned()
+            } else {
+                let owner = &tables.modules[module.0 as usize];
+                if owner.parent != Some(root) { return Err("unrepresented transfer namespace".into()); }
+                format!("{}::{leaf}", p.interner.get(owner.name))
+            };
+            transfers.push((name, arity, slots.to_vec()));
         }
         let count = declarations.providers.len();
         if (count == 0 && transfers.is_empty()) || !p.statics.is_empty() || !p.body_consts.is_empty() {

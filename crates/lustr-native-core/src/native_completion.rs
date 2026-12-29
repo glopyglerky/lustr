@@ -250,8 +250,13 @@ fn complete_template(
     let item = &p.ast.items[i as usize];
     let ast::ItemKind::Fn(f) = &item.kind else { return Err(mismatch()); };
     let checked = p.gx.fn_templates[id.0 as usize].as_ref().ok_or_else(mismatch)?;
-    let name = source_name(p, f.name);
-    if item.span.file.0 != 0 || item.vis != ast::Vis::Public || f.vis != item.vis || !snake_case(name)
+    // The resolver's display symbol includes the defining path. The
+    // DefKey stores the leaf and its parent separately. Reconcile them
+    // with the module binding below, independently of any reexport.
+    let name = transfer_leaf(p, f.name);
+    if f.name_span.file != item.span.file || f.name_span.ctxt != diag::CtxtId::ROOT
+        || map.text(item.span.file).and_then(|s| s.get(f.name_span.lo as usize..f.name_span.hi as usize)) != Some(name)
+        || item.vis != ast::Vis::Public || f.vis != item.vis || !snake_case(name)
         || f.qual != Default::default() || f.is_test || f.variadic || f.self_param.is_some() || f.body.is_none()
         || !f.where_clause.preds.is_empty() || !(1..=16).contains(&f.generics.params.len())
         || !p.imported_crates.is_empty() {
@@ -708,6 +713,13 @@ pub(crate) fn complete_types(
         if seen.len() + 1 != map.file_count() { return Err(UNSUPPORTED); }
         for record in &records {
             if modules.members.get(&record.id).map(|m| m.0) != record.definition.span.file.0.checked_sub(1) {
+                return Err(UNSUPPORTED);
+            }
+        }
+        for (&id, template) in inventory.transfers.iter().zip(&templates) {
+            let member = modules.members.get(&p.def_id(id));
+            if member.map(|m| m.0) != template.definition.span.file.0.checked_sub(1)
+                || member.is_some_and(|m| m.1 != template.definition.name) {
                 return Err(UNSUPPORTED);
             }
         }
@@ -1734,6 +1746,10 @@ fn doc_comment(program: &check::collect::Program, map: &diag::SourceMap, file: d
 pub(crate) fn source_name(p: &check::collect::Program, flat: crate::intern::Sym) -> &str {
     let name = p.resolved.as_ref().and_then(|r| r.display_names.get(&flat)).copied().unwrap_or(flat);
     p.interner.get(name)
+}
+
+pub(crate) fn transfer_leaf(p: &check::collect::Program, flat: crate::intern::Sym) -> &str {
+    source_name(p, flat).rsplit("::").next().unwrap()
 }
 
 fn snake_case(name: &str) -> bool {

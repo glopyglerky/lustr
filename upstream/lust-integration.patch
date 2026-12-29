@@ -17402,10 +17402,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..7a0b81907838c893db5c38b1445cc1c6
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4b5ee4b78fa45e6171f94b6d81bf91104872cd2f
+index 0000000000000000000000000000000000000000..135c9825b4bc28f13cb865ef59cea32c9c82881a
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,290 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -17502,6 +17502,7 @@ index 0000000000000000000000000000000000000000..4b5ee4b78fa45e6171f94b6d81bf9110
 +/// generation equality even when its entire signature is unchanged.
 +#[derive(PartialEq, Eq)]
 +pub struct TransferDefinition {
++    pub module: Option<(String, def::DefPathHash, bool)>,
 +    pub name: String,
 +    pub hash: def::DefPathHash,
 +    pub parameters: Vec<String>,
@@ -18531,10 +18532,10 @@ index a42971cf10bbbdd13511f51c07aef68556044221..4f5308ee14c52e257ad258d3850b0d4d
      /// type; another hidden type (a caller loses `Send`, a closure captures
 diff --git a/src/driver/purity.rs b/src/driver/purity.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..501e0e826d3953c82e36d1ba5319db57abd3cb23
+index 0000000000000000000000000000000000000000..993a3a01d1bb8a9c527e56aa2a117b4d85bed9e6
 --- /dev/null
 +++ b/src/driver/purity.rs
-@@ -0,0 +1,910 @@
+@@ -0,0 +1,923 @@
 +//! An opt-in proof over the checked, borrow-checked IR. The only effects
 +//! admitted by this contract are local scalar operations and calls whose
 +//! callees have the same contract. Every normal path must terminate.
@@ -19328,7 +19329,20 @@ index 0000000000000000000000000000000000000000..501e0e826d3953c82e36d1ba5319db57
 +            if !super::imports::linear_transfer(slots, arity) {
 +                return Err("unbalanced generic transfer".into());
 +            }
-+            transfers.push((super::library::completion::source_name(p, f.name).to_owned(), arity, slots.to_vec()));
++            // Resolve the defining namespace before exporting the witness.
++            // Two providers in the same crate may have identical leaf names.
++            let leaf = super::library::completion::transfer_leaf(p, f.name);
++            let tables = p.resolved.as_ref().ok_or("missing transfer resolution")?;
++            let module = tables.def_info.get(&p.def_id(id)).ok_or("missing transfer definition")?.module;
++            let root = crate::ty::defs::ROOT_MODULE;
++            let name = if module == root {
++                leaf.to_owned()
++            } else {
++                let owner = &tables.modules[module.0 as usize];
++                if owner.parent != Some(root) { return Err("unrepresented transfer namespace".into()); }
++                format!("{}::{leaf}", p.interner.get(owner.name))
++            };
++            transfers.push((name, arity, slots.to_vec()));
 +        }
 +        let count = declarations.providers.len();
 +        if (count == 0 && transfers.is_empty()) || !p.statics.is_empty() || !p.body_consts.is_empty() {

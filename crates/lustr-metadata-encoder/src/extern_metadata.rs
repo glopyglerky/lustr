@@ -248,6 +248,7 @@ pub struct RecordDefinition<'a> {
 
 #[derive(Debug)]
 pub struct TransferDefinition<'a> {
+    pub module: Option<(&'a str, u64, bool)>,
     pub name: &'a str,
     pub path_hash: u64,
     pub parameters: Vec<&'a str>,
@@ -874,6 +875,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     // The target may follow its use, including in a sibling module.
     let mut declarations = Vec::new();
     let mut generic = Vec::new();
+    let mut module_values = BTreeMap::new();
     let mut aliases = Vec::new();
     let mut alias_count = 0;
     let mut constructors = BTreeMap::new();
@@ -919,10 +921,14 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                             continue;
                         }
                         [12] => {
-                            let Some(function) = read_callable(&krate, id, None, module)? else { continue; };
-                            local_names.insert(function.name).then_some(())?;
-                            public_targets.insert(id, (PublicKind::Function, function.path_hash));
-                            functions.push(function);
+                            let mut generics = krate.record("generics_of", id)?;
+                            if generics.take(2)? == [0, 0] && generics.leb()? != 0 {
+                                generic.push((id, module));
+                            } else if let Some(function) = read_callable(&krate, id, None, module)? {
+                                local_names.insert(function.name).then_some(())?;
+                                public_targets.insert(id, (PublicKind::Function, function.path_hash));
+                                functions.push(function);
+                            } else { continue; }
                         }
                         [13] => {
                             let Some(c) = read_constant(&krate, id, &mut local_names, module)? else {
@@ -936,6 +942,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                     }
                     if !public { private_children.insert(id); }
                 }
+                module_values.insert(index, local_names);
                 // Count actual leaves when deciding whether an archive can
                 // be code-free. A namespace is neither code nor a data item.
                 leaf_count = leaf_count.checked_add(n - 1)?;
@@ -972,7 +979,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
             [12] => {
                 let mut generics = krate.record("generics_of", index)?;
                 if generics.take(2)? == [0, 0] && generics.leb()? != 0 {
-                    generic.push(index);
+                    generic.push((index, None));
                 } else if let Some(function) = read_scalar_function(&krate, index)? {
                     public_targets.insert(index, (PublicKind::Function, function.path_hash));
                     names.insert(function.name).then_some(())?;
@@ -1007,9 +1014,13 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     if !generic.is_empty() {
         let shapes = records.iter().map(|r| (r.parameters.len(), r.variants.is_none().then(||
             r.fields.iter().map(|f| &f.1).collect()))).collect::<Vec<_>>();
-        for index in generic {
-            let t = read_transfer(&krate, index, &mut indices, sdk, &mut fields)?;
-            (names.insert(t.name) && crate::valid_transfer(t.parameters.len(), &t.inputs.iter().collect::<Vec<_>>(),
+        for (index, module) in generic {
+            let t = read_transfer(&krate, index, &mut indices, sdk, &mut fields, module)?;
+            let scope = match module {
+                Some((parent, ..)) => module_values.get_mut(&parent)?,
+                None => &mut names,
+            };
+            (scope.insert(t.name) && crate::valid_transfer(t.parameters.len(), &t.inputs.iter().collect::<Vec<_>>(),
                 &t.output, &t.moves, &shapes)).then_some(())?;
             public_targets.insert(index, (PublicKind::Function, t.path_hash));
             templates.push(t);
@@ -1612,12 +1623,13 @@ fn read_record<'a>(
 /// Every typed local, move, aggregate owner and argument must reconcile.
 fn read_transfer<'a>(
     krate: &IndexedCrate<'a>, index: usize, indices: &mut BTreeSet<usize>, sdk: &Sdk,
-    fields: &mut FieldReader<'_, 'a>,
+    fields: &mut FieldReader<'_, 'a>, module: Option<(usize, &'a str, u64, bool)>,
 ) -> Option<TransferDefinition<'a>> {
+    let (parent, scope) = module.map_or((0, krate.identity.stable_id), |m| (m.0, m.2));
     let mut key = krate.record("def_keys", index)?;
-    (key.take(3)? == [1, 0, 6]).then_some(())?;
+    (key.byte()? == 1 && key.leb()? == parent && key.byte()? == 6).then_some(())?;
     let name = key.symbol()?;
-    let path_hash = crate::identity::function_path_hash(krate.identity.stable_id, name);
+    let path_hash = crate::identity::function_path_hash(scope, name);
     (valid_identifier(name) && key.leb()? == 0
         && krate.value("def_path_hashes", index)? == path_hash.to_le_bytes()
         && krate.record("visibility", index)?.byte()? == 0 && krate.value::<1>("constness", index)? == [1]
@@ -1627,7 +1639,8 @@ fn read_transfer<'a>(
     read_doc_comments(krate, index)?;
     let parameters = type_parameters(krate, index, path_hash, indices, sdk, false)?;
     let (inputs, output, moves) = read_move_body(krate, index, &parameters, fields, false)?;
-    Some(TransferDefinition { name, path_hash, parameters, inputs, output, moves })
+    Some(TransferDefinition { module: module.map(|(_, name, hash, public)| (name, hash, public)),
+        name, path_hash, parameters, inputs, output, moves })
 }
 
 fn read_move_body<'a>(

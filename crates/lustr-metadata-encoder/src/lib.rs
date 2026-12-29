@@ -838,6 +838,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     }
     let mut definitions = BTreeMap::new();
     let mut names = BTreeSet::new();
+    let mut module_names = BTreeSet::new();
     let mut template_ids = BTreeSet::new();
     if !input.templates.is_empty() {
         let shapes = input.records.iter().map(|r| (r.parameters.len(), r.variants.is_none().then(||
@@ -847,27 +848,30 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             let mut params = BTreeSet::new();
             let mut args = BTreeSet::new();
             let mut end = d.name_span.hi;
-            check_docs(&t.docs, 0, d.name_span.lo, 0)?;
-            if !named(d) || d.span.file != 0 || sdk.core_size_traits.is_none() || sdk.core_ordinal().is_none()
-                || !names.insert((None, &d.name)) || !template_ids.insert(t.id)
+            let file = d.span.file;
+            let text = source(file).ok_or_else(|| failure("missing template source"))?;
+            let fresh = if file == 0 { names.insert((None, &d.name)) } else { module_names.insert((file, None, &d.name)) };
+            check_docs(&t.docs, 0, d.name_span.lo, file)?;
+            if !named_in(d, file) || sdk.core_size_traits.is_none() || sdk.core_ordinal().is_none()
+                || !fresh || !template_ids.insert(t.id)
                 || !valid_transfer(t.parameters.len(), &t.inputs.iter().map(|arg| &arg.2).collect::<Vec<_>>(),
                     &t.output, &t.moves, &shapes) {
                 return Err(failure("invalid checked template identity, signature or move sequence"));
             }
             for param in &t.parameters {
-                if !named(param) || param.span.lo < end || !params.insert(&param.name) {
+                if !named_in(param, file) || param.span.lo < end || !params.insert(&param.name) {
                     return Err(failure("invalid template parameter"));
                 }
                 end = param.span.hi;
             }
             for (name, span, _) in &t.inputs {
-                if span.file != 0 || span.lo < end || !args.insert(name) ||
-                    input.source.get(span.lo as usize..span.hi as usize) != Some(name) {
+                if span.file != file || span.lo < end || !args.insert(name) ||
+                    text.get(span.lo as usize..span.hi as usize) != Some(name) {
                     return Err(failure("invalid template argument"));
                 }
                 end = span.hi;
             }
-            if t.result_span.file != 0 || t.result_span.lo < end || t.result_span.lo >= t.result_span.hi
+            if t.result_span.file != file || t.result_span.lo < end || t.result_span.lo >= t.result_span.hi
                 || t.result_span.hi >= d.span.hi {
                 return Err(failure("invalid template result interval"));
             }
@@ -891,7 +895,6 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         previous = item.span.hi;
     }
     let mut previous = BTreeMap::new();
-    let mut module_names = BTreeSet::new();
     for c in input.constants {
         let item = &c.definition;
         let file = item.span.file;
