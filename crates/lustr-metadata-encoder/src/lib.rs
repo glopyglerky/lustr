@@ -899,7 +899,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                 return Err(failure("inherent method has no nominal owner"));
             };
             if !function.public || record.fields.len() != 1
-                || function.parameters.first().is_none_or(|p| p.name != "self" || p.ty.borrowed() || FieldType::Scalar(p.ty.scalar()) != record.fields[0].ty)
+                || function.parameters.first().is_none_or(|p| p.name != "self" || FieldType::Scalar(p.ty.scalar()) != record.fields[0].ty)
                 || span.lo > function.span.lo || span.hi < function.span.hi || text(*span).is_none()
                 || implementation.is_some_and(|prev| prev != (owner, span) && prev.1.hi > span.lo)
             {

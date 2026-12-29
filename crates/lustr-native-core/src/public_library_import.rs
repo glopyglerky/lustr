@@ -695,7 +695,11 @@ impl driver::imports::Definitions for Import {
             let mut region_params = Vec::with_capacity(function.parameters.len());
             let mut names = Vec::new();
             for (i, &input) in function.parameters.iter().enumerate() {
-                let scalar = program.tys.intern(input.scalar().kind());
+                let base = match (owner, i, input.borrowed()) {
+                    (Some(owner), 0, true) => ty::TyKind::Adt(owner, ty::EMPTY_ARGS),
+                    _ => input.scalar().kind(),
+                };
+                let scalar = program.tys.intern(base);
                 if let InputType::Borrow { mutable, .. } = input {
                     let m = ty::Mut::from_bool(mutable);
                     let r = ty::Region::Param(names.len() as u32);
@@ -804,11 +808,14 @@ impl driver::imports::Definitions for Import {
             }
             let (params, ret, linkage) = program.native_fn(id).ok_or("checked extern signature is absent")?;
             if params.len() != function.parameters.len()
-                || params.iter().zip(&function.parameters).any(|(&id, &kind)| match kind {
+                || params.iter().zip(&function.parameters).enumerate().any(|(i, (&id, &kind))| match kind {
                     InputType::Value(s) => program.tys.kind(id) != s.kind(),
                     InputType::Borrow { mutable, referent } => !matches!(program.tys.kind(id),
                         ty::TyKind::Ref(ty::Region::Erased, m, inner)
-                            if m.is_mut() == mutable && program.tys.kind(inner) == referent.kind()),
+                            if m.is_mut() == mutable && program.tys.kind(inner) == match (owner, i) {
+                                (Some(hash), 0) => ty::TyKind::Adt(def::DefId { krate: self.facts.index, hash }, ty::EMPTY_ARGS),
+                                _ => referent.kind(),
+                            }),
                 })
                 || program.tys.kind(ret) != function.result.kind()
                 || linkage.id.krate != self.facts.stable

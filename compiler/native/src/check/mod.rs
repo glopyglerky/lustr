@@ -1369,6 +1369,9 @@ pub enum Res {
     },
     /// An independently checked native signature and object, by complete def.
     NativeFn(DefId),
+    /// A cross-crate borrow uses the same adjustment and two-phase
+    /// lowering as a local method. By-value scalar receivers use NativeFn.
+    NativeMethod { def: DefId, derefs: u8, autoref: Autoref },
 }
 
 /// Which scalar comparison a `Res::PrimCmp` call computes. The
@@ -16777,16 +16780,24 @@ impl<'p> Ctx<'p> {
         let p = self.p;
         let k = &*p.known;
         if !p.imported_methods.is_empty()
-            && let TyKind::Adt(owner, _) = self.tys.kind(self.resolve(rt))
+            && let (derefs, base) = self.autoderef(rt)
+            && let TyKind::Adt(owner, _) = self.tys.kind(base)
             && let Some(&def) = p.imported_methods.get(&(owner, name))
-            && let Some(([_receiver, params @ ..], ret, _)) = p.native_fn(def)
+            && let Some(([receiver, params @ ..], ret, _)) = p.native_fn(def)
+            && (derefs == 0 || matches!(self.tys.kind(*receiver), TyKind::Ref(..)))
         {
             let _ = p.sig_of(&mut self.out.reads, owner);
             let _ = p.sig_of(&mut self.out.reads, def);
             if !turbofish.is_empty() {
                 self.err("L0105", name_span, "this method has no generic arguments", "Remove the generic arguments.");
             }
-            self.set_res(e, Res::NativeFn(def));
+            let resolution = match self.tys.kind(*receiver) {
+                TyKind::Ref(_, m, _) => Res::NativeMethod {
+                    def, derefs, autoref: if m.is_mut() { Autoref::RefMut } else { Autoref::Ref },
+                },
+                _ => Res::NativeFn(def),
+            };
+            self.set_res(e, resolution);
             self.check_args(params, args, name_span);
             self.check_native_const_call(Res::NativeFn(def), name_span);
             return ret;

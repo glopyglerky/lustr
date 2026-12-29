@@ -5038,7 +5038,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
                 check::derive_delta::unlogged(|| observer.checked(phase, f, &checked, &errs));
             }
             if !errs.is_empty() {
-                if imported_library && checked.expr_res.iter().any(|resolution| matches!(resolution, check::Res::NativeFn(_))) {
+                if imported_library && checked.expr_res.iter().any(|resolution| matches!(resolution, check::Res::NativeFn(_) | check::Res::NativeMethod { .. })) {
                     extern_used_on_error.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
                 return (None, errs);

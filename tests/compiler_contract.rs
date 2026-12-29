@@ -8814,3 +8814,58 @@ pub fn active(flag: &bool) -> bool { *flag }
     f.source("src/main.rs", client);
     f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 40 true\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_borrowing_methods_keep_nominal_adjustments_and_loans() {
+    let f = Fixture::new("borrowed-methods");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = "policy/src/lib.rs";
+    let source = r#"#![no_std]
+pub struct Token { pub value: u64 }
+impl Token {
+    pub fn read(&self) -> u64 { self.value }
+    pub fn combine(&mut self, key: u64) -> u64 { self.value ^ key }
+    pub fn test(&self, other: &u64) -> bool { self.value == *other }
+    pub fn take(self) -> u64 { self.value }
+}
+"#;
+    let client = r#"fn main() {
+    let mut t = model::Token { value: 42 };
+    let r = &t;
+    let a = r.read();
+    let b = t.combine(t.read());
+    let yes = t.test(&a);
+    let get = || t.read();
+    let c = get();
+    let d = t.take();
+    println!("{} {} {} {} {}", a, b, yes, c, d);
+}
+"#;
+    f.source(provider, source);
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("first", "policy", "model", &main, &exe, b"42 0 true 42 42\n");
+    f.source(provider, &source.replace("read(&self) -> u64 { self.value }", "read(&self) -> u64 { self.value ^ 3 }"));
+    f.compare_library_readers("edit", "policy", "model", &main, &exe, b"41 3 false 41 42\n");
+    for (case, changed, invalid) in [
+        ("immutable", source.to_owned(), client.replace("let mut t", "let t")),
+        ("move", source.replace("test(&self", "test(self"), client.to_owned()),
+        ("conflict", source.to_owned(), client.replace("t.test(&a)", "r.test(&a)")),
+        ("after-move", source.to_owned(), client.replace("let d = t.take();", "let _old = t.take(); let d = t.read();")),
+    ] {
+        f.source(provider, &changed);
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{case}-{op}"), f.native_cargo().args([op, "--offline"]));
+            assert_eq!(out.status.code(), Some(101), "{case} {op}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("main.rs") && !err.contains("Unintegrated"), "{err}");
+        }
+    }
+    f.source(provider, source);
+    f.source("src/main.rs", client);
+    f.compare_library_readers("repair", "policy", "model", &main, &exe, b"42 0 true 42 42\n");
+}

@@ -5037,12 +5037,14 @@ impl<'p> Lower<'p> {
         /// What a method call calls once its receiver is in place.
         enum Callee {
             Fn(LocalDefId),
+            Native(DefId),
             Builtin(Builtin),
             /// Through the vtable: the declaring trait, its object
             /// candidate index, and the slot.
             Dyn(DefId, u8, u32),
         }
         let (callee, derefs, autoref) = match self.ck.res(e) {
+            Res::NativeMethod { def, derefs, autoref } => (Callee::Native(def), derefs, autoref),
             Res::Method { f, derefs, autoref } => (Callee::Fn(f), derefs, autoref),
             Res::BuiltinMethod { b, derefs, autoref } => (Callee::Builtin(b), derefs, autoref),
             Res::DynMethod { owner, cand, slot, derefs, autoref } => (Callee::Dyn(owner, cand, slot), derefs, autoref),
@@ -5263,6 +5265,7 @@ impl<'p> Lower<'p> {
             ops.push(Operand::Copy(Place::local(l)));
         }
         let target = match callee {
+            Callee::Native(def) => CallTarget::NativeFn(def),
             Callee::Fn(f) => CallTarget::Fn(self.resolve_generic_fn(e, f)),
             Callee::Builtin(b) => CallTarget::Builtin(b),
             Callee::Dyn(owner, cand, slot) => {

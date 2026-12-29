@@ -487,22 +487,22 @@ pub(crate) fn encode(
         cx.fact("fn_sig", index, |cx| {
             bound_vars(cx);
             cx.opaque.emit_usize(function.parameters.len() + 1);
-            if let Some(implementation) = implementation {
-                implementation.self_type(cx, stable_id, first_module);
-            }
             let mut region = 0;
-            for param in function.parameters.iter().skip(usize::from(implementation.is_some())) {
-                match param.ty {
-                    crate::InputType::Value(ty) => cx.opaque.emit_raw_bytes(ty.metadata_tags()),
-                    crate::InputType::Borrow { referent, mutable } => {
-                        // Ref, ReBound(INNERMOST, BoundVar, BrAnon), referent, Mutability.
-                        cx.opaque.emit_raw_bytes(&[12, 1, 0, 0]);
-                        cx.opaque.emit_usize(region);
-                        region += 1;
-                        cx.opaque.emit_u8(0);
-                        cx.opaque.emit_raw_bytes(referent.metadata_tags());
-                        cx.opaque.emit_bool(mutable);
-                    }
+            for (slot, param) in function.parameters.iter().enumerate() {
+                if param.ty.borrowed() {
+                    // Ref, ReBound(INNERMOST, BoundVar, BrAnon).
+                    cx.opaque.emit_raw_bytes(&[12, 1, 0, 0]);
+                    cx.opaque.emit_usize(region);
+                    region += 1;
+                    cx.opaque.emit_u8(0);
+                }
+                if let Some(owner) = implementation.filter(|_| slot == 0) {
+                    owner.self_type(cx, stable_id, first_module);
+                } else {
+                    cx.opaque.emit_raw_bytes(param.ty.scalar().metadata_tags());
+                }
+                if let crate::InputType::Borrow { mutable, .. } = param.ty {
+                    cx.opaque.emit_bool(mutable);
                 }
             }
             cx.opaque.emit_raw_bytes(function.result.metadata_tags());

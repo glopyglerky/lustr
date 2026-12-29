@@ -332,9 +332,11 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
         check::Res::None => Resolution::None,
         check::Res::Local(local) => checked.param_locals.iter().position(|param|param==local).map_or(Resolution::Local(*local),Resolution::Parameter),
         check::Res::Fn(function) if (function.0 as usize)<p.fns.len() => Resolution::Function(p.disk_id(*function)),
-        check::Res::NativeFn(definition) => p.native_fn(*definition)
+        check::Res::NativeFn(definition) | check::Res::NativeMethod { def: definition, .. } => p.native_fn(*definition)
             .map_or(Resolution::Other, |(_, _, linkage)| Resolution::ImportedFunction(linkage.id)),
         check::Res::Field { derefs: 0, index: 0 } => Resolution::FirstField,
+        check::Res::Field { derefs: 1, index: 0 } if p.fn_def(id).self_param.as_ref()
+            .is_some_and(|s| matches!(s.kind, ast::SelfKind::Ref | ast::SelfKind::RefMut)) => Resolution::FirstField,
         check::Res::Bin { ld:0,rd:0 } => {
             let scalar = |expr| match checked.tys.kind(checked.ty(expr)) {
                 // Operand resolution also feeds metadata-only checks. The

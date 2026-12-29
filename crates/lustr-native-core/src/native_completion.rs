@@ -1214,7 +1214,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         let mut receiver = None;
         let mut span = item.span;
         if let (ast::ItemKind::Impl(imp), Some(k)) = (&item.kind, method) {
-            let unsupported = Error::Unintegrated("inherent method requires a public single-field scalar record and by-value self");
+            let unsupported = Error::Unintegrated("inherent method requires a single-field scalar record and a value or elided reference receiver");
             let (Some(owner), Some(this), Some(Types::Items { records, .. })) =
                 (info.owner, &function.self_param, types) else { return Err(unsupported); };
             let record = records.iter().find(|r| r.id == p.def_of_adt(owner) && r.definition.span.file == item.span.file).ok_or(Error::Unintegrated("method receiver was not completed"))?;
@@ -1223,16 +1223,29 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                 || imp.in_body || imp.trait_ref.is_some() || !imp.generics.params.is_empty()
                 || !imp.where_clause.preds.is_empty() || !imp.consts.is_empty() || !imp.types.is_empty()
                 || function.vis != ast::Vis::Public || !function.attrs.is_empty()
-                || this.kind != ast::SelfKind::Value || this.mutable || !this.attrs.is_empty()
-                || !matches!(info.params.first().map(|t| p.tys.kind(*t)),
-                    Some(ty::TyKind::Adt(def, ty::EMPTY_ARGS)) if def == p.def_of_adt(owner))
+                || this.mutable || this.lifetime.is_some() || this.ty.is_some() || !this.attrs.is_empty()
                 || !p.methods.get(&(owner, function.name)).is_some_and(|list| list.as_slice() == [id])
                 || imp.fns.get(k as usize).is_none_or(|f| f.name != function.name)
             {
                 return Err(unsupported);
             }
             receiver = Some((record.definition.name.clone(), item.span));
-            parameters.push(Parameter { name: "self".into(), span: this.span, ty: InputType::Value(*scalar) });
+            // The receiver's checked type owns both the nominal identity
+            // and the adjustment. A scalar ABI alone cannot describe a loan.
+            let Some(&checked) = info.params.first() else { return Err(unsupported); };
+            let (base, ty) = match (this.kind, p.tys.kind(checked)) {
+                (ast::SelfKind::Value, _) => (checked, InputType::Value(*scalar)),
+                (kind @ (ast::SelfKind::Ref | ast::SelfKind::RefMut), ty::TyKind::Ref(_, m, inner))
+                    if m.is_mut() == (kind == ast::SelfKind::RefMut) =>
+                    (inner, InputType::Borrow { referent: *scalar, mutable: m.is_mut() }),
+                _ => return Err(unsupported),
+            };
+            if p.tys.kind(base) != ty::TyKind::Adt(p.def_of_adt(owner), ty::EMPTY_ARGS)
+                || this.span.hi.saturating_sub(this.span.lo) < 4 {
+                return Err(Error::Failed("inherent receiver identity changed"));
+            }
+            let ident = diag::Span { lo: this.span.hi - 4, ..this.span };
+            parameters.push(Parameter { name: "self".into(), span: ident, ty });
             span = diag::Span { hi: syntax.block(body.body()).span.hi, ..function.name_span };
         } else if !matches!(item.kind, ast::ItemKind::Fn(_)) || method.is_some()
             || function.vis != item.vis || item.attrs.len() != function.attrs.len()
@@ -1305,7 +1318,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                 .identifier_span(parameter.name, parameter.span)
                 .ok_or(Error::Failed("parameter name is not bound to its original token"))?;
             let ty = match p.tys.kind(checked_type) {
-                ty::TyKind::Ref(_, m, inner) if !generated && !info.is_const && receiver.is_none()
+                ty::TyKind::Ref(_, m, inner) if !generated && !info.is_const
                     && matches!(syntax.ty(parameter.ty), ast::TyExpr::Ref { lifetime: None, mutable, .. } if *mutable == m.is_mut()) =>
                     InputType::Borrow { referent: scalar_type(p.tys.kind(inner))?, mutable: m.is_mut() },
                 kind => InputType::Value(scalar_type(kind)?),

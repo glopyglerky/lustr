@@ -8236,7 +8236,7 @@ index 2a727f2d7864b0a0817ec93f43a15ab4d397c142..9eda771bbae8786cb262c532730e652d
          S::AtomicI8 => "core::sync::atomic::Atomic<i8>".into(),
          S::AtomicU8 => "core::sync::atomic::Atomic<u8>".into(),
 diff --git a/src/check/closure.rs b/src/check/closure.rs
-index b345e1ed639e2ee95c51087067b2cda839893c6b..9b4d63be6c9ce7cbf773ee639528996d6d220880 100644
+index b345e1ed639e2ee95c51087067b2cda839893c6b..4dcd15c7eeaf279ed5f851e1bdd4e9207f432934 100644
 --- a/src/check/closure.rs
 +++ b/src/check/closure.rs
 @@ -893,7 +893,11 @@ impl<'p> Ctx<'p> {
@@ -8251,16 +8251,17 @@ index b345e1ed639e2ee95c51087067b2cda839893c6b..9b4d63be6c9ce7cbf773ee639528996d
          // Edition 2024 never-type fallback: a body that only diverges
          // (`|| { ..; panic!(); }`) leaves the return type open, and rustc
          // makes it `!`. Without this the closure's signature zonks to
-@@ -1748,6 +1752,8 @@ impl<'p> Ctx<'p> {
+@@ -1748,6 +1752,9 @@ impl<'p> Ctx<'p> {
                      | Res::Any { derefs, autoref, .. } => {
                          self.cap_receiver(*recv, derefs, autoref, w);
                      }
-+                    // Imported scalar methods consume the nominal receiver.
++                    Res::NativeMethod { derefs, autoref, .. } => self.cap_receiver(*recv, derefs, autoref, w),
++                    // Imported by-value methods consume the nominal receiver.
 +                    Res::NativeFn(_) => self.cap_receiver(*recv, 0, Autoref::None, w),
                      // `cmp`, `partial_cmp`, `lt`, and kin take `&self`.
                      Res::PrimCmp { derefs, .. } => self.cap_receiver(*recv, derefs, Autoref::Ref, w),
                      // `Ordering`'s `then_with`, `then`, `reverse`, and `is_*`
-@@ -2320,6 +2326,7 @@ impl<'p> Ctx<'p> {
+@@ -2320,6 +2327,7 @@ impl<'p> Ctx<'p> {
              self.set_res(e, r);
              self.note_fn_shim_call(e, ct, peeled);
              self.check_args(&params, args, span);
@@ -10311,19 +10312,22 @@ index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..704232efe84a66e8dc2a5a6df93bdd26
      // method call by name (`1i32.add(2)`, `s.deref()`) needs the trait
      // imported, by name or by a glob of `std::ops`. Operator syntax does
 diff --git a/src/check/mod.rs b/src/check/mod.rs
-index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c36f177af 100644
+index 87ea220eacbf1765bd853a0afe6c1deb3a405988..74fed251b2b406db8dd4f7ffde91a173933d946f 100644
 --- a/src/check/mod.rs
 +++ b/src/check/mod.rs
-@@ -1367,6 +1367,8 @@ pub enum Res {
+@@ -1367,6 +1367,11 @@ pub enum Res {
          derefs: u8,
          autoref: Autoref,
      },
 +    /// An independently checked native signature and object, by complete def.
 +    NativeFn(DefId),
++    /// A cross-crate borrow uses the same adjustment and two-phase
++    /// lowering as a local method. By-value scalar receivers use NativeFn.
++    NativeMethod { def: DefId, derefs: u8, autoref: Autoref },
  }
  
  /// Which scalar comparison a `Res::PrimCmp` call computes. The
-@@ -1905,6 +1907,9 @@ struct LoopCtx {
+@@ -1905,6 +1910,9 @@ struct LoopCtx {
  }
  
  struct Ctx<'p> {
@@ -10333,7 +10337,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
      p: &'p Program,
      f: &'p FnInfo,
      /// The crate's recursion limit (128 unless `#![recursion_limit]`):
-@@ -2097,12 +2102,12 @@ struct Ctx<'p> {
+@@ -2097,12 +2105,12 @@ struct Ctx<'p> {
      /// The expression of the expression statement being checked (`e;`):
      /// `Vec::splice` is taken only there, where its `Splice` drops at once.
      stmt_expr: Option<ExprId>,
@@ -10351,7 +10355,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
      deferred_sort_ord: Vec<(Ty, Span)>,
      /// Fn item / fn pointer casts whose target holds a `_`:
      /// rustc checks the signatures after inference, so the
-@@ -2308,6 +2313,8 @@ struct Ctx<'p> {
+@@ -2308,6 +2316,8 @@ struct Ctx<'p> {
      /// anonymous const of a written type): the number of locals declared
      /// before it, which it may not name (rustc E0435). 0 outside.
      const_floor: u32,
@@ -10360,7 +10364,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
  }
  
  /// One name bound by a pattern alternative, with the checker
-@@ -2535,6 +2542,7 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode,
+@@ -2535,6 +2545,7 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode,
      let n_exprs = (def.exprs.1 - def.exprs.0) as usize;
      let n_pats = (def.pats.1 - def.pats.0) as usize;
      let mut cx = Ctx {
@@ -10368,7 +10372,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
          p,
          f,
          recursion_limit: where_overflow::recursion_limit(p),
-@@ -2705,6 +2713,7 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode,
+@@ -2705,6 +2716,7 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode,
          or_log: None,
          pat_marks: Vec::new(),
          const_floor: 0,
@@ -10376,7 +10380,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
      };
      if let Some(sibs) = p.fn_siblings.get(&fid) {
          let layer: Vec<((Sym, CtxtId), u32)> = sibs
-@@ -2734,6 +2743,9 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode,
+@@ -2734,6 +2746,9 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode,
      // A template body keeps its `Param` types: the store answers
      // the structural trait queries on them from the env (`Tys::env`).
      cx.tys.env = p.gx.fn_scopes.get(fid.0 as usize).map_or(&[], |fs| fs.env.as_slice());
@@ -10386,7 +10390,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
      let mut pi = 0;
      if let Some(sp) = &def.self_param {
          let l = cx.add_local(p.known.self_value, f.params[0], sp.mutable, sp.span);
-@@ -3020,7 +3032,7 @@ pub fn allow_attr(attr: &ast::Attr, interner: &Interner, name: &str) -> bool {
+@@ -3020,7 +3035,7 @@ pub fn allow_attr(attr: &ast::Attr, interner: &Interner, name: &str) -> bool {
      let ast::AttrInput::List(_, trees) = &attr.input else { return false };
      fn has(trees: &[crate::lexer::TokenTree], interner: &Interner, name: &str) -> bool {
          trees.iter().any(|t| match t {
@@ -10395,7 +10399,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
              crate::lexer::TokenTree::Delim(_, inner, _) => has(inner, interner, name),
          })
      }
-@@ -3223,6 +3235,21 @@ impl<'p> Ctx<'p> {
+@@ -3223,6 +3238,21 @@ impl<'p> Ctx<'p> {
          deny_lints::leveled(self.p, &self.f.def(&self.p.ast).attrs, names)
      }
  
@@ -10417,7 +10421,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
      fn tn(&self, t: Ty) -> String {
          let t = self.resolve(t);
          match self.tys.kind(t) {
-@@ -3300,8 +3327,10 @@ impl<'p> Ctx<'p> {
+@@ -3300,8 +3330,10 @@ impl<'p> Ctx<'p> {
      /// of its scope (`const_floor`).
      fn in_const<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
          let outer = std::mem::replace(&mut self.const_floor, self.out.locals.len() as u32);
@@ -10428,7 +10432,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
          r
      }
  
-@@ -3967,6 +3996,10 @@ impl<'p> Ctx<'p> {
+@@ -3967,6 +3999,10 @@ impl<'p> Ctx<'p> {
      /// mono), and its `FnDef` carries those args. Qualified paths
      /// (`<S as Tr>::mk`) to generic fns are not supported yet.
      fn fn_value_ty(&mut self, e: ExprId, f: LocalDefId, span: Span) -> Ty {
@@ -10439,7 +10443,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
          self.reject_track_caller_value(f, span);
          self.reject_type_outlives_value(f, span);
          if let Some(Some(tmpl)) = self.p.gx.fn_templates.get(f.0 as usize).cloned() {
-@@ -3985,6 +4018,27 @@ impl<'p> Ctx<'p> {
+@@ -3985,6 +4021,27 @@ impl<'p> Ctx<'p> {
          self.tys.intern(TyKind::FnDef(self.p.def_id(f), EMPTY_ARGS))
      }
  
@@ -10467,7 +10471,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
      /// An inherent fn as a value through a qualified path (`<W<u16>>::get`):
      /// a generic impl's fn instantiates as on a plain path, with the
      /// written Self type fixing the impl's params.
-@@ -4327,6 +4381,7 @@ impl<'p> Ctx<'p> {
+@@ -4327,6 +4384,7 @@ impl<'p> Ctx<'p> {
              }
              _ => return None,
          };
@@ -10475,7 +10479,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
          let recv = match autoref {
              Autoref::None => self_ty,
              Autoref::Ref => self.tys.mk_ref(false, self_ty),
-@@ -4528,7 +4583,11 @@ impl<'p> Ctx<'p> {
+@@ -4528,7 +4586,11 @@ impl<'p> Ctx<'p> {
                      let params = fields.into_iter().map(|t| self.subst_settled(t, &adt_args)).collect();
                      Some((params, self.tys.mk_adt(def, &adt_args)))
                  } else {
@@ -10488,7 +10492,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
                      let fargs: Vec<GenericArg> = self.tys.args(args).to_vec();
                      match p.sig_of(&mut self.out.reads, def) {
                          SigOf::Fn(info) if fargs.is_empty() => Some((info.params.clone(), p.ret_view(f))).map(|(ps, r)| (ps, self.callee_ret(r))),
-@@ -4680,7 +4739,7 @@ impl<'p> Ctx<'p> {
+@@ -4680,7 +4742,7 @@ impl<'p> Ctx<'p> {
      /// The free fn a value binding names, if it names one.
      fn binding_fn(&mut self, name: Sym) -> Option<LocalDefId> {
          match self.binding(Namespace::Value, name) {
@@ -10497,7 +10501,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
              _ => None,
          }
      }
-@@ -5651,7 +5710,19 @@ impl<'p> Ctx<'p> {
+@@ -5651,7 +5713,19 @@ impl<'p> Ctx<'p> {
                                  let bound_old = self.trail.get(trail..).unwrap_or(&[]).iter().any(|&v| {
                                      if v >= generics::INFER_MARKER_BASE { v < consts } else { (v as usize) < vars }
                                  });
@@ -10518,7 +10522,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
                                      progress = true;
                                  } else {
                                      self.obl.truncate(queued);
-@@ -6647,7 +6718,9 @@ impl<'p> Ctx<'p> {
+@@ -6647,7 +6721,9 @@ impl<'p> Ctx<'p> {
          } else {
              format!("Change the value to type `{e}`, or change the expected type.")
          };
@@ -10529,7 +10533,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
      }
      /// Checks `found` against `expected` at a coercion site. Records the coercion on `e`.
      fn coerce_at(&mut self, found: Ty, expected: Ty, span: Span, e: Option<ExprId>) -> bool {
-@@ -8751,21 +8824,11 @@ impl<'p> Ctx<'p> {
+@@ -8751,21 +8827,11 @@ impl<'p> Ctx<'p> {
          }
      }
  
@@ -10556,7 +10560,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
          // More written generic arguments than the item has
          // parameters is an arity error (rustc E0107); `explicit`
          // is aligned to `generics.params` at every call site. The
-@@ -8806,6 +8869,25 @@ impl<'p> Ctx<'p> {
+@@ -8806,6 +8872,25 @@ impl<'p> Ctx<'p> {
          if self.check_const_args(generics, &args, span) {
              self.check_written_const_tys(e, generics, explicit, span);
          }
@@ -10582,7 +10586,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
          let params: Vec<Ty> = info.params.iter().map(|&t| subst(&mut self.tys, t, &args)).collect();
          let ret = subst(&mut self.tys, info.ret, &args);
          let ret = self.callee_ret(ret);
-@@ -9244,6 +9326,15 @@ impl<'p> Ctx<'p> {
+@@ -9244,6 +9329,15 @@ impl<'p> Ctx<'p> {
                  self.lifetime_turbofish(segs);
                  self.path_expr(e, segs, span)
              }
@@ -10598,7 +10602,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
              Expr::Block(b) => {
                  if let Some(tail) = p.ast.block(*b).tail
                      && self.hinted.contains(&e)
-@@ -10012,6 +10103,18 @@ impl<'p> Ctx<'p> {
+@@ -10012,6 +10106,18 @@ impl<'p> Ctx<'p> {
                  let t = self.resolve(t);
                  match self.kind(t) {
                      TyKind::Ref(_, _, x) => x,
@@ -10617,7 +10621,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
                      TyKind::Error => ERROR,
                      // `String` and `Vec<T>` deref to `str` and
                      // `[T]` (their std `Deref` impls), as a method
-@@ -10568,7 +10671,7 @@ impl<'p> Ctx<'p> {
+@@ -10568,7 +10674,7 @@ impl<'p> Ctx<'p> {
              }
              Expr::QPath { self_ty, trait_path, segs } => self.qpath_value(e, *self_ty, trait_path, segs, span),
              // AST v2 expression forms the parser still rejects.
@@ -10626,7 +10630,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
          }
      }
  
-@@ -12117,12 +12220,15 @@ impl<'p> Ctx<'p> {
+@@ -12117,12 +12223,15 @@ impl<'p> Ctx<'p> {
              let bound = self.binding(Namespace::Value, name);
              if let BindingRes::Def(def) = bound
                  && p.binding_kind(def) == Some(DefsKind::Fn)
@@ -10643,7 +10647,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
                  match p.binding_kind(def) {
                      Some(DefsKind::Const) => {
                          if let Some(idx) = p.const_by_def(def) {
-@@ -12262,7 +12368,7 @@ impl<'p> Ctx<'p> {
+@@ -12262,7 +12371,7 @@ impl<'p> Ctx<'p> {
              }
              if self.name(segs[1].name) == "UNICODE_VERSION" {
                  use crate::ty::consteval::ConstValue;
@@ -10652,7 +10656,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
                  let u8t = int(IntTy::U8);
                  let ts = self.tys.intern_tys(&[u8t, u8t, u8t]);
                  let ty = self.tys.intern(TyKind::Tuple(ts));
-@@ -12904,6 +13010,13 @@ impl<'p> Ctx<'p> {
+@@ -12904,6 +13013,13 @@ impl<'p> Ctx<'p> {
              return Some(Res::Builtin(b));
          }
          if ty_name == k.Box {
@@ -10666,7 +10670,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
              if item == k.new {
                  return Some(Res::Builtin(Builtin::BoxNew));
              }
-@@ -14195,7 +14308,8 @@ impl<'p> Ctx<'p> {
+@@ -14195,7 +14311,8 @@ impl<'p> Ctx<'p> {
                      .builtin_item_res(def, cargs)
                      .or_else(|| self.prim_item_res(def, cargs))
                      .map(|(r, _, _)| r)
@@ -10676,7 +10680,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
              },
              _ => None,
          }
-@@ -14464,6 +14578,43 @@ impl<'p> Ctx<'p> {
+@@ -14464,6 +14581,43 @@ impl<'p> Ctx<'p> {
          if is_value {
              return self.value_call(e, callee, args, span);
          }
@@ -10720,7 +10724,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
          // `std::mem::drop(value)`: move the value and drop it now.
          // A user fn or body item named `drop` shadows the prelude
          // name, so the one-segment form checks those first.
-@@ -14920,6 +15071,10 @@ impl<'p> Ctx<'p> {
+@@ -14920,6 +15074,10 @@ impl<'p> Ctx<'p> {
                  BOOL
              }
              Res::Fn(f) => {
@@ -10731,21 +10735,29 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
                  // Path calls such as `Type::method(x)` pass `self` explicitly, so all params apply.
                  if let Some(Some(tmpl)) = p.gx.fn_templates.get(f.0 as usize).cloned() {
                      let explicit = self.explicit_path_args(callee, f);
-@@ -16621,6 +16776,21 @@ impl<'p> Ctx<'p> {
+@@ -16621,6 +16779,29 @@ impl<'p> Ctx<'p> {
      ) -> Ty {
          let p = self.p;
          let k = &*p.known;
 +        if !p.imported_methods.is_empty()
-+            && let TyKind::Adt(owner, _) = self.tys.kind(self.resolve(rt))
++            && let (derefs, base) = self.autoderef(rt)
++            && let TyKind::Adt(owner, _) = self.tys.kind(base)
 +            && let Some(&def) = p.imported_methods.get(&(owner, name))
-+            && let Some(([_receiver, params @ ..], ret, _)) = p.native_fn(def)
++            && let Some(([receiver, params @ ..], ret, _)) = p.native_fn(def)
++            && (derefs == 0 || matches!(self.tys.kind(*receiver), TyKind::Ref(..)))
 +        {
 +            let _ = p.sig_of(&mut self.out.reads, owner);
 +            let _ = p.sig_of(&mut self.out.reads, def);
 +            if !turbofish.is_empty() {
 +                self.err("L0105", name_span, "this method has no generic arguments", "Remove the generic arguments.");
 +            }
-+            self.set_res(e, Res::NativeFn(def));
++            let resolution = match self.tys.kind(*receiver) {
++                TyKind::Ref(_, m, _) => Res::NativeMethod {
++                    def, derefs, autoref: if m.is_mut() { Autoref::RefMut } else { Autoref::Ref },
++                },
++                _ => Res::NativeFn(def),
++            };
++            self.set_res(e, resolution);
 +            self.check_args(params, args, name_span);
 +            self.check_native_const_call(Res::NativeFn(def), name_span);
 +            return ret;
@@ -10753,7 +10765,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
          // `Box` is a builtin deref step for method calls, as in
          // Rust. Its own `clone` is found before the step (it is
          // the one Box method this wave resolves at step zero),
-@@ -17542,7 +17712,7 @@ impl<'p> Ctx<'p> {
+@@ -17542,7 +17723,7 @@ impl<'p> Ctx<'p> {
              (_, TyKind::Error) => return ERROR,
              _ => None,
          };
@@ -10762,7 +10774,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
              Some((b, autoref, params, ret)) => {
                  if autoref != Autoref::None {
                      self.check_packed_borrow(recv, name_span);
-@@ -17635,6 +17805,20 @@ impl<'p> Ctx<'p> {
+@@ -17635,6 +17816,20 @@ impl<'p> Ctx<'p> {
      /// predicates, encoding; TRIAGE T8/T12). The receiver form
      /// follows std: ASCII predicates and case maps take `&self`,
      /// the Unicode predicates take `self`.
@@ -10783,7 +10795,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
      fn char_method(&mut self, name: Sym) -> Option<(Builtin, Autoref, Vec<Ty>, Ty)> {
          use Builtin as B;
          let k = &*self.p.known;
-@@ -19163,11 +19347,21 @@ impl<'p> Ctx<'p> {
+@@ -19163,11 +19358,21 @@ impl<'p> Ctx<'p> {
      }
  
      /// `assert_eq!`/`assert_ne!` operand types `a` and `b`: one type with
@@ -10806,7 +10818,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
          } else if self.unify(a, b) {
              let a = self.deep(a);
              if !has_eq(self.p, &self.tys, a) || !has_debug(self.p, &self.tys, a) {
-@@ -19566,13 +19760,18 @@ impl<'p> Ctx<'p> {
+@@ -19566,13 +19771,18 @@ impl<'p> Ctx<'p> {
          }
          let mut seen = vec![false; variant.fields.len()];
          for &(fname, fspan, fe) in fields {
@@ -10827,7 +10839,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
                      let want = if gen_args.is_empty() { variant.fields[i].ty } else { self.subst_norm(variant.fields[i].ty, &gen_args, fspan) };
                      self.expect_expr(fe, want);
                      self.reject_unsized_value(fe);
-@@ -24947,8 +25146,8 @@ impl<'p> Ctx<'p> {
+@@ -24947,8 +25157,8 @@ impl<'p> Ctx<'p> {
                  self.err(
                      "L0640",
                      span,
@@ -10838,7 +10850,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c9a8404a35488fa9553128b1e4c3239c
                  );
              }
          }
-@@ -25536,7 +25735,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
+@@ -25536,7 +25746,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,
@@ -13849,7 +13861,7 @@ index da28835400f894866adb85f436e2cbdf109797d7..c2a8d6a10a776fba1df984670ff8b994
          assert_eq!((back.stdout.as_str(), back.stderr.as_str(), back.code), (r.stdout.as_str(), r.stderr.as_str(), 1));
          assert!(decode_response(b"short").is_none());
 diff --git a/src/driver/compile.rs b/src/driver/compile.rs
-index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..013172956fff0dd13af54e6b9078c78b96a0420f 100644
+index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..50d16b8808be34ccf89574e2df836ed20fb16c9e 100644
 --- a/src/driver/compile.rs
 +++ b/src/driver/compile.rs
 @@ -30,7 +30,7 @@ use crate::check::collect::{self, LocalDefId};
@@ -15247,7 +15259,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..013172956fff0dd13af54e6b9078c78b
 +                check::derive_delta::unlogged(|| observer.checked(phase, f, &checked, &errs));
 +            }
              if !errs.is_empty() {
-+                if imported_library && checked.expr_res.iter().any(|resolution| matches!(resolution, check::Res::NativeFn(_))) {
++                if imported_library && checked.expr_res.iter().any(|resolution| matches!(resolution, check::Res::NativeFn(_) | check::Res::NativeMethod { .. })) {
 +                    extern_used_on_error.store(true, std::sync::atomic::Ordering::Relaxed);
 +                }
                  return (None, errs);
@@ -22114,7 +22126,7 @@ index fcafe901776537f1806d71104b397fb537a3cf27..db18ede410105a8af63bfc8af5f38a6c
      /// letter, out-of-order marks, and Hangul jamo are not.
      #[test]
 diff --git a/src/lower.rs b/src/lower.rs
-index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..684c8e6b9431c04e0cc5ef6a1fbb71df672f0266 100644
+index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..fa3b9cda8cbc9ced4bbc0cec774bfb2cb86d081a 100644
 --- a/src/lower.rs
 +++ b/src/lower.rs
 @@ -236,6 +236,14 @@ pub fn lower<'p>(p: &'p Program, fid: LocalDefId, mut ck: Checked<'p>) -> Body<'
@@ -22325,7 +22337,30 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..684c8e6b9431c04e0cc5ef6a1fbb71df
          // A method call reports caller locations (track_caller builtins
          // such as unwrap and pow) at the method name, as rustc does, not
          // at the receiver. A qualified-path call (`Type::name(..)`) is a
-@@ -7627,8 +7693,24 @@ impl<'p> Lower<'p> {
+@@ -4971,12 +5037,14 @@ impl<'p> Lower<'p> {
+         /// What a method call calls once its receiver is in place.
+         enum Callee {
+             Fn(LocalDefId),
++            Native(DefId),
+             Builtin(Builtin),
+             /// Through the vtable: the declaring trait, its object
+             /// candidate index, and the slot.
+             Dyn(DefId, u8, u32),
+         }
+         let (callee, derefs, autoref) = match self.ck.res(e) {
++            Res::NativeMethod { def, derefs, autoref } => (Callee::Native(def), derefs, autoref),
+             Res::Method { f, derefs, autoref } => (Callee::Fn(f), derefs, autoref),
+             Res::BuiltinMethod { b, derefs, autoref } => (Callee::Builtin(b), derefs, autoref),
+             Res::DynMethod { owner, cand, slot, derefs, autoref } => (Callee::Dyn(owner, cand, slot), derefs, autoref),
+@@ -5197,6 +5265,7 @@ impl<'p> Lower<'p> {
+             ops.push(Operand::Copy(Place::local(l)));
+         }
+         let target = match callee {
++            Callee::Native(def) => CallTarget::NativeFn(def),
+             Callee::Fn(f) => CallTarget::Fn(self.resolve_generic_fn(e, f)),
+             Callee::Builtin(b) => CallTarget::Builtin(b),
+             Callee::Dyn(owner, cand, slot) => {
+@@ -7627,8 +7696,24 @@ impl<'p> Lower<'p> {
                              _ => unreachable!("borrow_of gives a place operand"),
                          };
                          let (pa, pb) = (place_of(&a), place_of(&b));

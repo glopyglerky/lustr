@@ -1550,24 +1550,32 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Re
     let count = signature.leb()?;
     (0 < count && count <= 65).then_some(())?;
     let mut parameters = Vec::with_capacity(count - 1);
-    if let Some((_, _, scalar, read_receiver)) = receiver {
+    if receiver.is_some() {
         let (at, args) = krate.array("fn_arg_idents", index)?;
         let mut names = Read::new(krate.data, at);
         (count >= 2 && args == count - 1 && names.byte()? == 1 && names.symbol()? == "self").then_some(())?;
-        read_receiver(&mut signature)?;
-        parameters.push(crate::InputType::Value(scalar));
+        // Decode the reference binder before the nominal receiver.
+        // Both borrowed and by-value calls require the exact same owner.
     }
     let mut region = 0;
     while parameters.len() < count - 1 {
-        let input = if signature.bytes.get(signature.at) == Some(&12) {
+        let borrowed = signature.bytes.get(signature.at) == Some(&12);
+        if borrowed {
             (region < binders && signature.take(4)? == [12, 1, 0, 0]
                 && signature.leb()? == region && signature.byte()? == 0).then_some(())?;
             region += 1;
-            let referent = signature.scalar_type()?;
+        }
+        let referent = if let Some((_, _, scalar, read_receiver)) = receiver.filter(|_| parameters.is_empty()) {
+            read_receiver(&mut signature)?;
+            scalar
+        } else {
+            signature.scalar_type()?
+        };
+        let input = if borrowed {
             let mutable = match signature.byte()? { 0 => false, 1 => true, _ => return None };
             crate::InputType::Borrow { referent, mutable }
         } else {
-            crate::InputType::Value(signature.scalar_type()?)
+            crate::InputType::Value(referent)
         };
         parameters.push(input);
     }
