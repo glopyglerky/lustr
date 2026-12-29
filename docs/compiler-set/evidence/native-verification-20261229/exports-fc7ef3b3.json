@@ -1,0 +1,42 @@
+{
+  "commit": "fc7ef3b3c7b2d6d73005a1013455242d3baea91c",
+  "host": "x86_64-unknown-linux-gnu",
+  "kit": "development exclusive-native, source-native-runtime",
+  "sha256": {
+    "lustr": "0fe21d6488e1bb54679c4d1073c03464eac98e1d1e892bac406657d109f293a3",
+    "lust": "b4ec04d8327ca9fdfc890e948a00f7b61d5f738009be1204537aa0fae7497308",
+    "lust-core": "da4fd1cb2e787ded7604f9489adc3f45e7f946f5a48ab80e1bf60ce653ca0938"
+  },
+  "release_qualified": false,
+  "performance_qualified": false,
+  "full_rust_coverage": false,
+  "scope": "Cross-crate typed reexports, edit invalidation and torn-log rejection. Proof records are not import credentials. No general metadata or backend correctness claim.",
+  "native_unit_passes": 481,
+  "installed": [
+    "cargo_library_retains_multiple_renamed_dependencies",
+    "cargo_native_constant_reads_invalidate_unedited_callers",
+    "cargo_compiles_the_original_async_callers_without_the_rust_driver",
+    "cargo_native_export_graph_preserves_generic_types_and_function_owners",
+    "cargo_native_library_calls_narrow_imports_from_wide_functions",
+    "cargo_native_multihop_exports_retain_identity_through_library_consumers",
+    "cargo_native_proof_record_cannot_overwrite_inputs_or_outputs",
+    "cargo_native_public_aliases_keep_generic_record_identity",
+    "cargo_native_public_aliases_share_definitions_and_track_rebinding",
+    "cargo_native_reexport_follows_original_constant_across_three_crates",
+    "cargo_native_pure_contract_tracks_artifacts_and_rejects_stale_proofs"
+  ],
+  "policy": {
+    "revision": "498a1fea9aaaf87602d4383ff5181ec4380c820d",
+    "tree": "3b98bd7d7d9e8f2f266b972ecbbbb642c804c35b",
+    "files": 26,
+    "lib_tests_passed": 24,
+    "check": {
+      "exit": 101,
+      "diagnostic": "native library completion: UnintegratedInventory { reason: \"provider requires generic, nested or generated metadata\", files: 26, scanned: 1197, collected: 1330, inventory: Inventory { provider: Functions { plain: 95, templates: 48, stubs: 0, instances: 0, closures: 14, unclassified: 0 }, shipped: Functions { plain: 784, templates: 289, stubs: 73, instances: 27, closures: 0, unclassified: 0 }, provider_scanned: 143, shipped_scanned: 1054, trait_defaults: 19, provider_structs: 53, provider_enums: 26, provider_impls: 53, provider_traits: 0, provider_const_fns: 22, provider_declarations: 231 } }"
+    },
+    "build": {
+      "exit": 101,
+      "diagnostic": "native library completion: UnintegratedInventory { reason: \"provider requires generic, nested or generated metadata\", files: 26, scanned: 1197, collected: 1400, inventory: Inventory { provider: Functions { plain: 95, templates: 48, stubs: 0, instances: 4, closures: 14, unclassified: 0 }, shipped: Functions { plain: 784, templates: 289, stubs: 73, instances: 81, closures: 12, unclassified: 0 }, provider_scanned: 143, shipped_scanned: 1054, trait_defaults: 19, provider_structs: 53, provider_enums: 26, provider_impls: 53, provider_traits: 0, provider_const_fns: 22, provider_declarations: 231 } }"
+    }
+  }
+}

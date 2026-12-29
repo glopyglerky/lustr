@@ -1,0 +1,454 @@
+{
+  "commit": "7985f57f334f993a5d9dd8365c45a29228cce75a",
+  "host": "x86_64-unknown-linux-gnu",
+  "kit": "development exclusive-native, source-native-runtime",
+  "sha256": {
+    "lustr": "e1689be6fcd0bb867fd83b4cd1b49272200f789e66ec523f079d541d8b398f85",
+    "lust": "cdc2e2a620e4f611b5bba2b8a9d0adbfa1fddf41ee45877604cc3cc917df34e4",
+    "lust-core": "569d1a8220d9c2c575eab475549aeb5471bb2e9937815b1fc8ced525b18cc53f"
+  },
+  "release_qualified": false,
+  "performance_qualified": false,
+  "full_rust_coverage": false,
+  "scope": "Native async method checks and immediate Ready drop order. No general suspension, cancellation or Rust compatibility claim.",
+  "unit_passes": 481,
+  "async_cases": [
+    {
+      "case": "mask",
+      "sha256": "7bb2ae6803bc0071610989210d17e44ba0fd3ea5e994f463537aebdaf9ebc813",
+      "expected": "42\n",
+      "check": 0,
+      "check_ok": true,
+      "build": 0,
+      "build_ok": true,
+      "stdout": "42\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "alias",
+      "sha256": "9ffdc4beea807d4e775f4a77d583d6fef18ceda2a3e2d517c8f9ed3790dbec96",
+      "expected": "274\n",
+      "check": 0,
+      "check_ok": true,
+      "build": 0,
+      "build_ok": true,
+      "stdout": "274\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "integer",
+      "sha256": "7d2bd89c0bc6b5433f999e1e5b7e84542fcb8c2aceb6b5042c5f46993ac958a6",
+      "expected": "-113 190 -32753 32766 16 39\n",
+      "check": 0,
+      "check_ok": true,
+      "build": 0,
+      "build_ok": true,
+      "stdout": "-113 190 -32753 32766 16 39\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "branch",
+      "sha256": "a277c411e9188f2bddade3490f8cc2cb1cb6307baca6a2d021a993b811e99bf7",
+      "expected": "-1 -3\n",
+      "check": 0,
+      "check_ok": true,
+      "build": 0,
+      "build_ok": true,
+      "stdout": "-1 -3\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "pending",
+      "sha256": "6220cf051a4f2be619d269afc8babcc6aeec1cda57e997a5dfd2f9dc36273861",
+      "expected": "42\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "42\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "order",
+      "sha256": "6a1127bc909147c7021006600970ca8949afcf560295f38c7581dc9b3b309044",
+      "expected": "42\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "42\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "multiple",
+      "sha256": "f1d18696b8839cb9096c5ac8f585aa68bf64bbc363a31cf4b0c5ce6c73d6f9e7",
+      "expected": "42 true\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "42 true\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "retained3",
+      "sha256": "a94ec7e977dd79016f17769de9ee8286340551c4f8d47ebdeb5445e16e47de1b",
+      "expected": "42\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "42\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "reassigned3",
+      "sha256": "dcdc6a2bfa1a32cf086a696420c610ccc1d236ce8181ec87d848e2f2ea550c21",
+      "expected": "42\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "42\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "own3",
+      "sha256": "f33b6c510a15d16019fd24c45eb46bd6615fad5176da5e5456253705fdfd1d25",
+      "expected": "created\ndrop 1\nwaiting\ndrop 2\n42\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "created\ndrop 1\nwaiting\ndrop 2\n42\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "borrow",
+      "sha256": "f69f0a641ab70258ae0d7bb19a88eb101ceb656b069b42fb9d84e80a1e1d87e8",
+      "expected": "2 42\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "2 42\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "impl_whole",
+      "sha256": "e50ff3d84bf4a0078f59dc972a40354feb7a61b6eb7637a97dbb97384ae466b3",
+      "expected": "12\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "12\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "mask_edited",
+      "sha256": "05360a8a95964bcae9be7503bd5b6cd0364e5e06dcadaceb4d14283c02cf3515",
+      "expected": "43\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "43\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "integer_edited",
+      "sha256": "9bb76d96906017996f5e129118a82a961ea12b01fc08fc38006dc5d4e5d35c52",
+      "expected": "-114 190 -32753 32766 16 39\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "-114 190 -32753 32766 16 39\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "alias_edited",
+      "sha256": "48800982637a0926042c1a2f7f1f61173f977788a24023084b92c9608f061df5",
+      "expected": "274\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "274\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "branch_edited",
+      "sha256": "fbc28b98754b4f2e5f68321744adb6cef4a36992d5f6dff254c1fcf8807fe68e",
+      "expected": "-2 -3\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "-2 -3\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "alias_xor",
+      "sha256": "a46504e97002a12afa4eb65200d2b6ce2d166714dcd9356d5e8b9e5b07be2f85",
+      "expected": "275\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "275\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "alias_narrow",
+      "sha256": "826839d19162f5d9cf632a5c60913491740b42c46ef2a6746ef5a9d37422a8c0",
+      "expected": "275\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "275\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "shadowed",
+      "sha256": "c79823ed3594083f5f98f592331e00a0e54721d0c4af0584c332b71eee87aee8",
+      "expected": "-113 575 -32753 32766 16 39\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "-113 575 -32753 32766 16 39\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "independent",
+      "sha256": "d24434060c8e7cf11469b8355a8279cd1a005442b999bece7393650ec492b011",
+      "expected": "-1 -3\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "-1 -3\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "mask_crlf",
+      "sha256": "5e6978fa55507085fd0ec2a1e5ca26cf462d8483e3e0a31c612fe768a1ae415f",
+      "expected": "42\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "42\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "mask_arg",
+      "sha256": "1883a88b33e55f2fda0ed3be4871c0b302d9c96f559afd18fe87fbfe8ce06078",
+      "expected": "40\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "40\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "bad3",
+      "sha256": "569c435f01e33adc547397c36b33372088de9101980fe958bba83600e5f2c035",
+      "expected": "L0110",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "move3",
+      "sha256": "f32a9643654f648a71c2e0a570c672a2faa7f56d9895485df35bd3a401a45461",
+      "expected": "L0301",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "mismatch3",
+      "sha256": "868ecaf63f06239ed374f626d1eee31cd0345dbebc2cdc80e2ea4ba83cc7db74",
+      "expected": "L0110",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "nonfuture",
+      "sha256": "fcee9045653bc9eb4a7da72c871d961274d6e186cba0596095b049d9ed26c840",
+      "expected": "L0612",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "alias_bad",
+      "sha256": "7f033e5cfcba355a72d4760c8dabea461af9e1533d13960bcac51a9f446c25cf",
+      "expected": "out of range",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "wrong_bound",
+      "sha256": "a68d75994dfc40638646b4159559942afc03e714a8a8abd3678d7a68db535fee",
+      "expected": "L0612",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "private",
+      "sha256": "30881624fc78e2fd5dc54ddced78616234a647457df63a3d934ecdf68732bbdf",
+      "expected": "L0510",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "escaped",
+      "sha256": "83934abb4b16fda3bffb1d3938aba48e92899c2d7db3b5f0bb78529de75203ff",
+      "expected": "L0306",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "traits",
+      "sha256": "b58fbad23b519a3cd951b22d7084c2c8d19e4dfdcceb77fffc4c1a729d1dc11a",
+      "expected": "L0405",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "method_bound",
+      "sha256": "af78697dc4b04b1d77f2fa76f1de805d5fb757cda334f14ded059527c6fd6d9d",
+      "expected": "L0612",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "alias_invalid",
+      "sha256": "c4849c060377651737624a590a2af3d654ee6eb1523ad1381f77e70d2601dcaf",
+      "expected": "out of range",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "branch_invalid",
+      "sha256": "4ff06cdefaa4f35482ea9729203fb73e96d2bba89fd462424e6238056e46a31f",
+      "expected": "L0110",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "mask_invalid",
+      "sha256": "c2ff89e2f75d3727049f0a62abfab9bdd864c5e0b161f0302464d89838e4c4cc",
+      "expected": "L0113",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "mask_return",
+      "sha256": "23aa836bf5220f4b8fc7554e463206273a9bf5bcad3fc59177e468ebd22814ab",
+      "expected": "L0110",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "rejected-async",
+      "sha256": "03c7fe7b7a60c2e4bf0a42fb1f4b5667855d8ac1025ea991ae771ad118664c59",
+      "expected": "L0405",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "async_fn",
+      "sha256": "880c73535283ed7de0bf3e46c801371f58d7cd9f016a09c5e87b71484000adb3",
+      "expected": "L0405",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "async_block",
+      "sha256": "0f401fee53f3960466607ce867abddd036da3a75716850d966fe9ca4b8ca73f8",
+      "expected": "L0405",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "await_in_non_async_closure",
+      "sha256": "6442314d3de10dff1c5d0f6b13b16ed2cffa60b64e40b16e21479b3166b3b3a0",
+      "expected": "L0405",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "rpit_generic_closure_same_captures",
+      "sha256": "42e4b89e3b05b7e661f24451d8fca5cbd8ca79e669b5c53a3112f4ed9d33cc7f",
+      "expected": "L0602",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "opaque_callee_recursive_closure",
+      "sha256": "36a1dffa5f47eca7b4c144280a6655f99790f26ecba2252947e4ed03d541f9de",
+      "expected": "L0306",
+      "check": 1,
+      "check_ok": true,
+      "ok": true
+    },
+    {
+      "case": "opaque_nested_generic_closure",
+      "sha256": "ac28e6a3cf0cf914a62460e19b844b9de87a5c16f734d05f6e191bc7dc141e39",
+      "expected": "[0, 1, 2, 10]\nplain 7\nplain 7\neach 7\neach 7\n['a', 'a']\n[2.5, 2.5]\n[\"3\", \"3\"]\n28\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "[0, 1, 2, 10]\nplain 7\nplain 7\neach 7\neach 7\n['a', 'a']\n[2.5, 2.5]\n[\"3\", \"3\"]\n28\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    },
+    {
+      "case": "opaque_generic_closure_in_option",
+      "sha256": "f4df66a31546aedfa4fe940dc2e83867eaa0d8358f4dd0c0e9b935f8b0da459c",
+      "expected": "true\n7\n",
+      "build": 0,
+      "build_ok": true,
+      "stdout": "true\n7\n",
+      "run": 0,
+      "run_ok": true,
+      "ok": true
+    }
+  ],
+  "drop_order": {
+    "input_sha256": "3f420e3ba66761ea926cb2de9daad575b368139de525177d31ea90c5bf129664",
+    "native_stdout": "created\ndrop 1\ndrop 2\ndrop 4\nready 3\ndrop 3\n",
+    "sdk_stdout": "created\ndrop 1\ndrop 2\ndrop 4\nready 3\ndrop 3\n"
+  }
+}

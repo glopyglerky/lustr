@@ -1,0 +1,415 @@
+{
+  "schema": "lustr-exclusive-entry-controls-v2",
+  "status": "completed",
+  "entry_sha256": "47c0f643a2376218ca78eecf8a0a7cdd6719ab4f19ee5c777e9c5ea0dec839a3",
+  "runner_sha256": "559bc4a7afcdd0063c0e8bc12ccac4c511a176a6b353d14d368999d90b5c44f1",
+  "controls": [
+    {
+      "case": "native-status-0",
+      "status": 0,
+      "children": [
+        "native"
+      ]
+    },
+    {
+      "case": "native-status-1",
+      "status": 1,
+      "children": [
+        "native"
+      ]
+    },
+    {
+      "case": "native-status-2",
+      "status": 2,
+      "children": [
+        "native"
+      ]
+    },
+    {
+      "case": "native-status-7",
+      "status": 7,
+      "children": [
+        "native"
+      ]
+    },
+    {
+      "case": "native-status-101",
+      "status": 101,
+      "children": [
+        "native"
+      ]
+    },
+    {
+      "case": "native-signal",
+      "status": -15,
+      "children": [
+        "native"
+      ]
+    },
+    {
+      "case": "release-delegation",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "oracle-delegation",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "profile-delegation",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "metadata-complement",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "engine-rustc",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "engine-cranelift",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "toolchain-selection",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "bluefe-selection",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "cargo-build",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "native-test-retained",
+      "status": 0,
+      "children": [
+        "native-core"
+      ]
+    },
+    {
+      "case": "native-release-cc-retained",
+      "status": 0,
+      "children": [
+        "native-core"
+      ]
+    },
+    {
+      "case": "configured-wrapper-refused",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "external-probe-mode-build-empty",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "external-probe-mode-test-empty",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "external-probe-mode-build-set",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "external-probe-mode-test-set",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "complete-cold-child-environment-preserved",
+      "status": 0,
+      "children": [
+        "native"
+      ]
+    },
+    {
+      "case": "native-spawn-failure-is-terminal",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "native-library-identity-failure-is-terminal",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "native-library-load-failure-is-terminal",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "native-transport-failure-is-terminal",
+      "status": 3,
+      "children": []
+    },
+    {
+      "case": "query-refuses---emit=obj",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "query-refuses--o",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "query-refuses-<temp>/main.rs",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "query-refuses---target",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "query-wasm-native-facts",
+      "status": 0,
+      "children": []
+    },
+    {
+      "case": "query-empty-wasm",
+      "status": 2,
+      "children": [
+        "native-core"
+      ]
+    },
+    {
+      "case": "query-empty-host",
+      "status": 2,
+      "children": [
+        "native-core"
+      ]
+    },
+    {
+      "case": "query-wrong-wasm-facts",
+      "status": 2,
+      "children": [
+        "native-core"
+      ]
+    },
+    {
+      "case": "query-refuses-source-dependent-name",
+      "status": 2,
+      "children": []
+    },
+    {
+      "case": "query-refuses-nonempty-source",
+      "status": 2
+    },
+    {
+      "case": "manifest-selection-owned-by-native",
+      "status": 0,
+      "children": [
+        "native"
+      ]
+    },
+    {
+      "case": "explicit-package-missing-workspace",
+      "status": 2,
+      "children": [
+        "metadata"
+      ]
+    },
+    {
+      "case": "explicit-package-missing-packages",
+      "status": 2,
+      "children": [
+        "metadata"
+      ]
+    },
+    {
+      "case": "explicit-package-selects-with-custom-build",
+      "status": 0,
+      "children": [
+        "metadata",
+        "pkgid",
+        "native"
+      ]
+    },
+    {
+      "case": "explicit-package-selects-with-proc-macro",
+      "status": 0,
+      "children": [
+        "metadata",
+        "pkgid",
+        "native"
+      ]
+    },
+    {
+      "case": "query-wasm-custom-cfg",
+      "status": 0,
+      "children": []
+    },
+    {
+      "case": "real-native-build-and-run",
+      "status": 0,
+      "stdout": "42\n"
+    },
+    {
+      "case": "real-native-run-once",
+      "status": 0
+    },
+    {
+      "case": "real-native-test",
+      "status": 0
+    },
+    {
+      "case": "real-native-test-rejects-oracle-flag",
+      "status": 2
+    },
+    {
+      "case": "real-helper-refuses-lust--release",
+      "status": 2
+    },
+    {
+      "case": "real-helper-refuses-lust--rustc",
+      "status": 2
+    },
+    {
+      "case": "real-helper-probe-lust-empty",
+      "status": 2
+    },
+    {
+      "case": "real-helper-probe-lust-set",
+      "status": 2
+    },
+    {
+      "case": "real-helper-refuses-lust-core--release",
+      "status": 2
+    },
+    {
+      "case": "real-helper-refuses-lust-core--rustc",
+      "status": 2
+    },
+    {
+      "case": "real-helper-probe-lust-core-empty",
+      "status": 2
+    },
+    {
+      "case": "real-helper-probe-lust-core-set",
+      "status": 2
+    },
+    {
+      "case": "real-direct-semantic-environment-set",
+      "status": 0
+    },
+    {
+      "case": "real-direct-semantic-environment-unset",
+      "status": 0
+    },
+    {
+      "case": "real-native-cargo-feature-graph",
+      "status": 0,
+      "features": [
+        "default",
+        "leaf",
+        "nested"
+      ]
+    },
+    {
+      "case": "real-native-selection-wrong-source-target",
+      "status": 2,
+      "script_executed": false
+    },
+    {
+      "case": "real-native-selection-unknown-bin",
+      "status": 2,
+      "script_executed": false
+    },
+    {
+      "case": "real-native-selection-foreign-source",
+      "status": 2,
+      "script_executed": false
+    },
+    {
+      "case": "real-native-selection-ambiguous-source",
+      "status": 2
+    },
+    {
+      "case": "real-native-selection-explicit-alias",
+      "status": 0
+    },
+    {
+      "case": "real-native-inferred-library-check",
+      "status": 0
+    },
+    {
+      "case": "real-native-inferred-library-build",
+      "status": 2
+    },
+    {
+      "case": "real-native-cargo-environment-unset",
+      "status": 0
+    },
+    {
+      "case": "real-native-cargo-environment-custom",
+      "status": 0
+    },
+    {
+      "case": "real-native-library-build",
+      "status": 0
+    },
+    {
+      "case": "real-native-library-reject",
+      "status": 1
+    },
+    {
+      "case": "real-retained-initial",
+      "status": 0
+    },
+    {
+      "case": "real-retained-body-edit",
+      "status": 0
+    },
+    {
+      "case": "real-retained-reject",
+      "status": 1
+    },
+    {
+      "case": "real-retained-revert",
+      "status": 0
+    },
+    {
+      "case": "real-retained-cargo-environment-unset",
+      "status": 0
+    },
+    {
+      "case": "real-retained-cargo-environment-custom",
+      "status": 0
+    },
+    {
+      "case": "real-retained-semantic-environment",
+      "status": 0,
+      "retained_responses": 7
+    }
+  ],
+  "daemon_required": true,
+  "scope": "synthetic entry failures and named real native witnesses; no whole-Rust or speed qualification",
+  "full_rust_coverage": false,
+  "native_helper_sha256": {
+    "lust": "b4ec04d8327ca9fdfc890e948a00f7b61d5f738009be1204537aa0fae7497308",
+    "lust-core": "da4fd1cb2e787ded7604f9489adc3f45e7f946f5a48ab80e1bf60ce653ca0938"
+  },
+  "commit": "dc632208814b1e47eed6856a61ec6b2df43d8fd6",
+  "host": "x86_64-unknown-linux-gnu",
+  "native_library_sha256": "cba08f22500ee6882f8a2ad3faff1e3d7f27b41773437dc630ee4097803568d1",
+  "release_qualified": false,
+  "performance_qualified": false,
+  "normalization": "Replaced temporary directory in one test label."
+}

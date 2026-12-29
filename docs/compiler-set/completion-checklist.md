@@ -25,6 +25,16 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 29, `7985f57f` through `dc632208`. P1/P2 share one validated
+Cargo graph for library and executable imports. The [installed checks](evidence/native-verification-20261229/exports-fc7ef3b3.json)
+cover typed exports and removal of obsolete routes on a retained edit.
+P4/P5 reject a torn final log line before replacing outputs. Log records
+still have no authority to admit a dependency. P0/P9 [entry controls](evidence/native-verification-20261229/entry-dc632208.json)
+exercise the packaged library and daemon, static wasm discovery and
+rejection of incomplete dynamic target facts. This qualifies discovery
+only. The [async cases](evidence/native-verification-20261229/async-7985f57f.json)
+include immediate tail awaits with sibling destruction.
+
 December 29, `75d26e68`. P1/P2/P6 resolve foreign constants by crate and
 definition, retain the original lookup route and invalidate generated reads
 on dependency changes. The [two readers](evidence/native-verification-20261229/transitive-75d26e68.json)
@@ -465,6 +475,14 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 29, `fc7ef3b3`. The direct and transitive export tests now bind
+record, function and constant aliases to the original definition index.
+The [installed suite at 75d26e68](evidence/native-verification-20261229/installed-75d26e68.json)
+still records 21 failures and a separate early return. Keep the 26-file
+Omnidia check and build open. Both still fail after retained body
+validation, before the encoder can publish a complete module hierarchy.
+Preserve the original source map and definition paths through publication.
 
 December 29, `75d26e68`. Omnidia `498a1fea` passes 24 library tests, with
 check and build still blocked on the same 26-file publication boundary.
