@@ -8256,3 +8256,117 @@ fn cargo_native_constant_modules_keep_qualified_names_and_checked_initializers()
     f.source("src/main.rs", "fn main() { let item = model::Count { n: model::storage::LIMIT }; println!(\"{}\", item.n + model::RATE + model::LIMIT); }\n");
     f.compare_library_readers("with-record", "policy", "model", &main, &exe, b"42\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_records_preserve_defining_module_and_field_targets() {
+    let f = Fixture::new("record-modules");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let lib = "policy/src/lib.rs";
+    let root = "#![no_std]\npub mod storage;\nmod network;\npub use network::Quota as Rate;\npub struct Quota<T> { pub value: T }\n";
+    let storage = "policy/src/storage.rs";
+    let fields = "pub struct Pair<T> { pub disk: Quota<T>, pub link: crate::network::Quota<T> }\npub struct Quota<T> { pub value: T }\n";
+    f.source(lib, root);
+    f.source(storage, fields);
+    f.source("policy/src/network.rs", "pub struct Quota<T> { pub value: T }\n");
+    let app = r#"use model::storage::Pair;
+fn sum(pair: Pair<u32>, local: model::Quota<u32>) -> u32 {
+    pair.disk.value + pair.link.value + local.value
+}
+fn main() {
+    let disk = model::storage::Quota { value: 20u32 };
+    let link = model::Rate { value: 21u32 };
+    let local = model::Quota { value: 1u32 };
+    println!("{}", sum(Pair { disk: disk, link: link }, local));
+}
+"#;
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42\n");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    let metadata = std::fs::read_to_string(f.root.join("initial-check.stdout")).unwrap().lines().find_map(|line| {
+        let artifact: serde_json::Value = serde_json::from_str(line).ok()?;
+        if artifact["reason"] != "compiler-artifact" || artifact["target"]["name"] != "policy" { return None; }
+        artifact["filenames"].as_array()?.iter().filter_map(|p| p.as_str()).find(|p| p.ends_with(".rmeta")).map(PathBuf::from)
+    }).expect("checked policy metadata");
+    for (label, invalid, code) in [
+        ("swapped", app.replace("disk: disk, link: link", "disk: link, link: disk"), "E0308"),
+        ("hidden", app.replace("model::Rate", "model::network::Quota"), "E0603"),
+        ("shadow", app.replace("model::storage::Quota", "model::Quota"), "E0308"),
+    ] {
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{label}-{op}: {err}");
+            assert!(!err.contains("panicked") && err.contains("src/main.rs"), "{err}");
+        }
+        let out = f.invoke(&format!("{label}-sdk"), Command::new(&oracle).current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+            .args(["--edition=2024", "--emit=metadata", "--extern"]).arg(format!("model={}", metadata.display())).arg(&main));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(code) && !err.contains("panicked"), "{label}: {err}");
+    }
+    f.source("src/main.rs", app);
+    f.source(storage, &fields.replace("disk: Quota<T>", "disk: crate::Quota<T>"));
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("rebound-{op}"), f.native_cargo().args([op, "--offline"]));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{err}");
+        assert!(!err.contains("panicked") && err.contains("src/main.rs"), "{err}");
+    }
+    f.source("src/main.rs", &app.replace("model::storage::Quota", "model::Quota").replace("20u32", "21u32"));
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"43\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_record_visibility_follows_the_defining_module() {
+    let f = Fixture::new("record-visibility");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let root = "#![no_std]\nmod auth;\npub use auth::Grant;\n/// Checked request.\npub struct Request<T> {\n    /// Selected authority.\n    pub grant: Grant<T>,\n}\n";
+    f.source("policy/src/lib.rs", root);
+    let auth = "policy/src/auth.rs";
+    let initial = "/** Ownership information. */\npub struct Grant<T> {\n    /// Bytes owned.\n    pub value: T,\n    /// Allocation slot.\n    pub slot: u64,\n}\n";
+    f.source(auth, initial);
+    let app = r#"fn main() {
+    let request = model::Request { grant: model::Grant { value: 40u64, slot: 2u64 } };
+    println!("{}", request.grant.value + request.grant.slot);
+}
+"#;
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("open", "policy", "model", &main, &exe, b"42\n");
+    f.source(auth, &initial.replace("pub slot", "slot"));
+    let public_access = "fn amount(request: model::Request<u64>) -> u64 { request.grant.value }\nfn main() { println!(\"{}\", 7u64); }\n";
+    f.source("src/main.rs", public_access);
+    f.compare_library_readers("restricted", "policy", "model", &main, &exe, b"7\n");
+    let metadata = std::fs::read_to_string(f.root.join("restricted-check.stdout")).unwrap().lines().find_map(|line| {
+        let artifact: serde_json::Value = serde_json::from_str(line).ok()?;
+        if artifact["reason"] != "compiler-artifact" || artifact["target"]["name"] != "policy" { return None; }
+        artifact["filenames"].as_array()?.iter().filter_map(|p| p.as_str()).find(|p| p.ends_with(".rmeta")).map(PathBuf::from)
+    }).expect("checked policy metadata");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    for (label, invalid, code) in [
+        ("read", public_access.replace(".value", ".slot"), "E0616"),
+        ("construct", app.replace("request.grant.value + request.grant.slot", "request.grant.value"), "E0451"),
+    ] {
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{label}-{op}: {err}");
+            assert!(err.contains("private") && err.contains("slot") && !err.contains("panicked"), "{err}");
+        }
+        let out = f.invoke(&format!("{label}-sdk"), Command::new(&oracle).current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+            .args(["--edition=2024", "--emit=metadata", "--extern"]).arg(format!("model={}", metadata.display())).arg(&main));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(code) && !err.contains("panicked"), "{label}: {err}");
+    }
+    f.source(auth, initial);
+    f.source("src/main.rs", app);
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42\n");
+}

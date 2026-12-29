@@ -240,9 +240,18 @@ pub(crate) enum ExportTarget {
 }
 
 pub(crate) struct Record {
+    pub id: def::DefId,
     pub definition: NamedDefinition,
     pub parameters: Vec<NamedDefinition>,
-    pub fields: Vec<(NamedDefinition, FieldType)>,
+    pub docs: Vec<DocComment>,
+    pub fields: Vec<RecordField>,
+}
+
+pub(crate) struct RecordField {
+    pub definition: NamedDefinition,
+    pub docs: Vec<DocComment>,
+    pub public: bool,
+    pub ty: FieldType,
 }
 
 pub(crate) struct Family {
@@ -343,7 +352,7 @@ pub(crate) fn complete_types(
             declarations.push((item, record));
         }
     }
-    let records = declarations.into_iter().map(|(item, record)| complete_record(p, item, record, &slots))
+    let records = declarations.into_iter().map(|(item, record)| complete_record(p, map, item, record, &slots))
         .collect::<Result<Vec<_>, _>>()?;
     let mut constants = Vec::new();
     let mut constant_slots = BTreeMap::new();
@@ -392,7 +401,7 @@ pub(crate) fn complete_types(
     // A file module owns a distinct namespace in both the native resolver
     // and Rust metadata, even if every public child is also reexported.
     if map.file_count() > 1 {
-        if !p.shipped_ranges.is_empty() || records.iter().any(|r| r.definition.span.file.0 != 0) {
+        if !p.shipped_ranges.is_empty() {
             return Err(UNSUPPORTED);
         }
         modules.sources = map.clone();
@@ -419,6 +428,12 @@ pub(crate) fn complete_types(
                             let f = p.local_def(id.hash).filter(|&f| p.def_id(f) == id).ok_or(UNSUPPORTED)?;
                             p.fn_def(f).name_span
                         }
+                        ResKind::Adt => {
+                            let r = &records[*slots.get(&id).ok_or(UNSUPPORTED)? as usize];
+                            if r.definition.name != p.interner.get(original)
+                                || !matches!(info.vis, VisKind::Pub) { return Err(UNSUPPORTED); }
+                            r.definition.name_span
+                        }
                         ResKind::Const => {
                             let c = &constants[*constant_slots.get(&id).ok_or(UNSUPPORTED)?];
                             if c.definition.name != p.interner.get(original)
@@ -442,6 +457,11 @@ pub(crate) fn complete_types(
         }
         modules.declarations.sort_unstable_by_key(|(file, ..)| *file);
         if seen.len() + 1 != map.file_count() { return Err(UNSUPPORTED); }
+        for record in &records {
+            if modules.members.get(&record.id).map(|m| m.0) != record.definition.span.file.0.checked_sub(1) {
+                return Err(UNSUPPORTED);
+            }
+        }
         for (id, &slot) in &constant_slots {
             let file = constants[slot].definition.span.file.0;
             if modules.members.get(id).map(|m| m.0) != file.checked_sub(1) { return Err(UNSUPPORTED); }
@@ -471,7 +491,7 @@ pub(crate) fn complete_types(
             if id.krate == p.krate {
                 if info.module != root {
                     if !modules.members.contains_key(&id) { return Err(UNSUPPORTED); }
-                } else if info.flat == name { continue; }
+                } else if info.flat == name || tables.display_names.get(&info.flat) == Some(&name) { continue; }
             }
             let Some(span) = origins.remove(&name) else { return Err(UNSUPPORTED); };
             let text = p.interner.get(name);
@@ -513,15 +533,19 @@ pub(crate) fn complete_types(
 /// Join the original field tokens and visibility to the exact resolved ADT.
 /// The type always comes from the collected field, never its spelling.
 fn complete_record(
-    p: &check::collect::Program, item: &ast::Item, record: &ast::StructDef,
+    p: &check::collect::Program, map: &diag::SourceMap, item: &ast::Item, record: &ast::StructDef,
     slots: &BTreeMap<def::DefId, u32>,
 ) -> Result<Record, Error> {
     use crate::resolve::imports::VisKind;
     let unsupported = Error::Unintegrated("unrepresented record declaration or field");
     let mismatch = || Error::Failed("native struct identity or fields differ from the checked declaration");
     let ast::VariantFields::Struct(written) = &record.fields else { return Err(unsupported); };
-    let name = p.interner.get(record.name);
-    if item.vis != ast::Vis::Public || !item.attrs.is_empty() || record.generics.params.len() > 16
+    let token = record.name_span;
+    let Some(name) = map.text(token.file).and_then(|s| s.get(token.lo as usize..token.hi as usize))
+        else { return Err(unsupported); };
+    if token.file != item.span.file || token.ctxt != diag::CtxtId::ROOT { return Err(unsupported); }
+    let docs = item.attrs.iter().map(|attr| doc_comment(p, map, token.file, attr)).collect::<Result<_, _>>()?;
+    if item.vis != ast::Vis::Public || record.generics.params.len() > 16
         || !record.where_clause.preds.is_empty() || !record.derives.is_empty()
         || !name.starts_with(|c: char| c.is_ascii_uppercase()) || !name.bytes().all(|c| c.is_ascii_alphanumeric())
     {
@@ -545,7 +569,9 @@ fn complete_record(
     let tables = p.resolved.as_ref().ok_or_else(mismatch)?;
     let info = tables.def_info.get(&def).ok_or_else(mismatch)?;
     let (module, visibility) = tables.field_vis.get(&def).ok_or_else(mismatch)?;
-    if info.module != ty::defs::ROOT_MODULE { return Err(unsupported); }
+    if (info.module == ty::defs::ROOT_MODULE) != (token.file.0 == 0)
+        || token.file.0 == 0 && name != p.interner.get(tables.display_names.get(&info.flat).copied().unwrap_or(info.flat))
+    { return Err(unsupported); }
     if !matches!(info.vis, VisKind::Pub) || info.flat != record.name || *module != info.module
         || visibility.len() != written.len()
     {
@@ -570,10 +596,13 @@ fn complete_record(
     let mut fields = Vec::with_capacity(written.len());
     for (field, checked) in written.iter().zip(&variant.fields) {
         let field_name = p.interner.get(field.name);
-        if field.vis != ast::Vis::Public || !field.attrs.is_empty() || !snake_case(field_name) {
+        if !matches!(field.vis, ast::Vis::Public | ast::Vis::Private) || !snake_case(field_name) {
             return Err(unsupported);
         }
-        if !matches!(visibility.get(&field.name), Some(VisKind::Pub)) || checked.name != field.name
+        let public = field.vis == ast::Vis::Public;
+        let docs = field.attrs.iter().map(|attr| doc_comment(p, map, token.file, attr)).collect::<Result<_, _>>()?;
+        if !matches!((public, visibility.get(&field.name)), (true, Some(VisKind::Pub)) | (false, Some(VisKind::Priv)))
+            || checked.name != field.name
             || checked.span != p.ast.ty_span(field.ty) || field.span.file != checked.span.file
             || field.span.ctxt != diag::CtxtId::ROOT || checked.span.ctxt != diag::CtxtId::ROOT
         {
@@ -581,11 +610,14 @@ fn complete_record(
         }
         let field_type = record_field(p, checked.ty, slots, parameters.len(), &mut used, 0)?;
         let span = diag::Span { hi: checked.span.hi, ..field.span };
-        fields.push((NamedDefinition { name: field_name.into(), name_span: field.span, span }, field_type));
+        fields.push(RecordField {
+            definition: NamedDefinition { name: field_name.into(), name_span: field.span, span },
+            docs, public, ty: field_type,
+        });
     }
     let definition = NamedDefinition { name: name.into(), name_span: record.name_span, span: item.span };
     if used.len() != parameters.len() { return Err(unsupported); }
-    Ok(Record { definition, parameters, fields })
+    Ok(Record { id: def, definition, docs, parameters, fields })
 }
 
 fn record_field(
@@ -942,9 +974,8 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
             let unsupported = Error::Unintegrated("inherent method requires a public single-field scalar record and by-value self");
             let (Some(owner), Some(this), Some(Types::Items { records, .. })) =
                 (info.owner, &function.self_param, types) else { return Err(unsupported); };
-            let name = p.interner.get(p.adt(owner).name);
-            let record = records.iter().find(|r| r.definition.name == name).ok_or(Error::Unintegrated("method receiver was not completed"))?;
-            let [(_, FieldType::Scalar(scalar))] = record.fields.as_slice() else { return Err(unsupported); };
+            let record = records.iter().find(|r| r.id == p.def_of_adt(owner) && r.definition.span.file.0 == 0).ok_or(Error::Unintegrated("method receiver was not completed"))?;
+            let [RecordField { ty: FieldType::Scalar(scalar), .. }] = record.fields.as_slice() else { return Err(unsupported); };
             if !item.attrs.is_empty() || !imp.inner_attrs.is_empty() || imp.is_unsafe || imp.is_negative
                 || imp.in_body || imp.trait_ref.is_some() || !imp.generics.params.is_empty()
                 || !imp.where_clause.preds.is_empty() || !imp.consts.is_empty() || !imp.types.is_empty()
@@ -957,7 +988,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
             {
                 return Err(unsupported);
             }
-            receiver = Some((name.into(), item.span));
+            receiver = Some((record.definition.name.clone(), item.span));
             parameters.push(Parameter { name: "self".into(), span: this.span, ty: *scalar });
             span = diag::Span { hi: syntax.block(body.body()).span.hi, ..function.name_span };
         } else if !matches!(item.kind, ast::ItemKind::Fn(_)) || method.is_some()
@@ -1089,7 +1120,16 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
     }
     functions.sort_by_key(|function| (function.span.file.0, function.span.lo));
     if let Some(modules) = modules {
-        let Some(Types::Items { constants, reexports, .. }) = types else { unreachable!() };
+        let Some(Types::Items { constants, records, reexports, .. }) = types else { unreachable!() };
+        let record_exports: BTreeSet<_> = reexports.iter().filter_map(|r| match r.target {
+            ExportTarget::Record(slot) => Some(slot), _ => None,
+        }).collect();
+        for (slot, r) in records.iter().enumerate() {
+            if r.definition.span.file.0.checked_sub(1).is_some_and(|i| !modules.declarations[i as usize].2)
+                && !record_exports.contains(&slot) {
+                return Err(Error::Unintegrated("unexported module record requires reachability and lint metadata"));
+            }
+        }
         let constant_exports: BTreeSet<_> = reexports.iter().filter_map(|r| match r.target {
             ExportTarget::Constant(slot) => Some(slot), _ => None,
         }).collect();

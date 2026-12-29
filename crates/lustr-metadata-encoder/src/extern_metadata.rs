@@ -117,6 +117,18 @@ impl<'a> Read<'a> {
         Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
 
+    // The inline field and its query-table entry must describe the same
+    // visibility. Reject restrictions to any scope other than the owner.
+    fn field_access(&mut self, krate: &IndexedCrate<'_>, field: usize, parent: usize) -> Option<bool> {
+        let mut query = krate.record("visibility", field)?;
+        let public = match (self.byte()?, query.byte()?) {
+            (0, 0) => true,
+            (1, 1) if self.local_def()? == parent && query.leb()? == parent => false,
+            _ => return None,
+        };
+        (self.take(3)? == [0, 1, 0]).then_some(public)
+    }
+
     fn local_def(&mut self) -> Option<usize> {
         (self.leb()? == 0).then_some(())?;
         self.leb()
@@ -224,10 +236,11 @@ pub struct ScalarFunction<'a> {
 
 #[derive(Debug)]
 pub struct RecordDefinition<'a> {
+    pub module: Option<(&'a str, u64, bool)>,
     pub name: &'a str,
     pub path_hash: u64,
     pub parameters: Vec<&'a str>,
-    pub fields: Vec<(&'a str, crate::FieldType)>,
+    pub fields: Vec<(&'a str, crate::FieldType, bool)>,
     pub methods: Vec<ScalarFunction<'a>>,
 }
 
@@ -783,23 +796,18 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     let mut records = Vec::new();
     let mut type_names = BTreeSet::new();
     let mut ordinals = BTreeSet::new();
-    let mut inventory = Vec::with_capacity(child_count);
-    let mut slots = BTreeMap::new();
-    for _ in 0..child_count {
-        let index = children.leb()?;
-        (index != 0 && indices.insert(index)).then_some(())?;
-        let kind = krate.value::<1>("def_kind", index)?;
-        if kind == [2] { slots.insert(index, slots.len() as u32); }
-        inventory.push((index, kind));
-    }
+    // Gather the original owner of every record before interpreting fields.
+    // The target may follow its use, including in a sibling module.
+    let mut declarations = Vec::new();
     let mut constants = Vec::new();
     let mut private_constants = 0;
     let mut public_targets = BTreeMap::new();
     let mut private_children = BTreeSet::new();
     let mut leaf_count = child_count;
-    let mut fields = FieldReader { krate: &krate, slots, remaining: crate::MAX_FIELD_NODES };
-    for (index, kind) in inventory {
-        match kind {
+    for _ in 0..child_count {
+        let index = children.leb()?;
+        (index != 0 && indices.len() < 65_535 && indices.insert(index)).then_some(())?;
+        match krate.value::<1>("def_kind", index)? {
             [1] => {
                 // Never flatten a file module into root bindings. The
                 // module DefKey is the parent of every listed value.
@@ -827,6 +835,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                     (id != 0 && indices.insert(id)).then_some(())?;
                     let module = Some((index, name, hash, public));
                     match krate.value::<1>("def_kind", id)? {
+                        [2] => declarations.push((id, module)),
                         [12] => {
                             let Some(function) = read_callable(&krate, id, None, module)? else { continue; };
                             local_names.insert(function.name).then_some(())?;
@@ -864,14 +873,23 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                     functions.push(function);
                 }
             }
-            [2] => {
-                let record = read_record(&krate, index, &mut indices, &mut ordinals, sdk, &mut fields)?;
-                type_names.insert(record.name).then_some(())?;
-                public_targets.insert(index, (PublicKind::Record, record.path_hash));
-                records.push(record);
-            }
+            [2] => declarations.push((index, None)),
             _ => return None,
         }
+    }
+    let slots = declarations.iter().enumerate().map(|(slot, &(index, module))|
+        (index, (slot as u32, module.map_or(0, |m| m.0)))).collect();
+    let mut fields = FieldReader { krate: &krate, slots, remaining: crate::MAX_FIELD_NODES };
+    let mut member_types = BTreeSet::new();
+    for (index, module) in declarations {
+        let record = read_record(&krate, index, &mut indices, &mut ordinals, sdk, &mut fields, module)?;
+        if let Some((parent, ..)) = module {
+            member_types.insert((parent, record.name)).then_some(())?;
+        } else {
+            type_names.insert(record.name).then_some(())?;
+        }
+        public_targets.insert(index, (PublicKind::Record, record.path_hash));
+        records.push(record);
     }
     // Private code alone cannot be inferred to have an empty link inventory.
     let data_items = records.len() + constants.len() + private_constants;
@@ -926,7 +944,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     (data_items == 0 || !functions.is_empty() || data_items == leaf_count).then_some(())?;
     if ordinals.iter().copied().ne(0..ordinals.len() as u32) { return None; }
     crate::valid_fields(&records.iter().map(|record| (
-        record.parameters.len(), record.fields.iter().map(|(_, ty)| ty).collect(),
+        record.parameters.len(), record.fields.iter().map(|(_, ty, _)| ty).collect(),
     )).collect::<Vec<_>>()).then_some(())?;
     krate.identity.code_free = data_items == leaf_count && records.iter().all(|r| r.methods.is_empty());
     krate.identity.records = records;
@@ -985,7 +1003,7 @@ fn record_parameters<'a>(
 // Count expanded nodes so abbreviations cannot cause unbounded expansion.
 struct FieldReader<'k, 'a> {
     krate: &'k IndexedCrate<'a>,
-    slots: BTreeMap<usize, u32>,
+    slots: BTreeMap<usize, (u32, usize)>,
     remaining: usize,
 }
 
@@ -1007,19 +1025,19 @@ impl<'a> FieldReader<'_, 'a> {
                 5 => {
                     ty.byte()?;
                     let target = ty.local_def()?;
-                    let &slot = self.slots.get(&target)?;
+                    let &(slot, parent) = self.slots.get(&target)?;
                     let krate = self.krate;
                     let (pos, count) = krate.array("associated_item_or_field_def_ids", target)?;
                     (count <= 65_535 && ty.leb()? == 1 && ty.local_def()? == target && ty.byte()? == 0
-                        && ty.symbol()? == krate.type_name(target, 0)?
+                        && ty.symbol()? == krate.type_name(target, parent)?
                         && ty.take(2)? == [1, 0] && ty.leb()? == count).then_some(())?;
                     let mut ids = Read::new(krate.data, pos);
                     for _ in 0..count {
                         let field = ids.leb()?;
                         let mut key = krate.record("def_keys", field)?;
                         (key.byte()? == 1 && key.leb()? == target && key.byte()? == 6
-                            && ty.local_def()? == field && ty.symbol()? == key.symbol()?
-                            && ty.take(4)? == [0, 0, 1, 0]).then_some(())?;
+                            && ty.local_def()? == field && ty.symbol()? == key.symbol()?).then_some(())?;
+                        ty.field_access(krate, field, parent)?;
                     }
                     (ty.take(4)? == [0, 0, 4, 0]
                         && ty.take(13)? == krate.record("repr_options", target)?.take(13)?).then_some(())?;
@@ -1057,15 +1075,15 @@ impl<'a> FieldReader<'_, 'a> {
 /// similar size or a different owner must never satisfy a field lookup.
 fn read_record<'a>(
     krate: &IndexedCrate<'a>, index: usize, indices: &mut BTreeSet<usize>, ordinals: &mut BTreeSet<u32>, sdk: &Sdk,
-    reader: &mut FieldReader<'_, 'a>,
+    reader: &mut FieldReader<'_, 'a>, module: Option<(usize, &'a str, u64, bool)>,
 ) -> Option<RecordDefinition<'a>> {
-    let name = krate.type_name(index, 0)?;
     let root = krate.identity.stable_id;
-    let path_hash = crate::identity::type_path_hash(root, name);
+    let (parent, owner) = module.map_or((0, root), |m| (m.0, m.2));
+    let name = krate.type_name(index, parent)?;
+    let path_hash = crate::identity::type_path_hash(owner, name);
     let repr = krate.record("repr_options", index)?.take(13)?;
     (krate.value("def_path_hashes", index)? == path_hash.to_le_bytes()
         && krate.record("visibility", index)?.byte()? == 0
-        && krate.array("attributes", index)?.1 == 0
         && krate.position("adt_destructor", index)? == 0
         && krate.position("adt_async_destructor", index)? == 0
         && krate.record("variant_data", index)?.take(5)? == [0, 1, 0, 0, 0]
@@ -1073,6 +1091,7 @@ fn read_record<'a>(
         && repr[5..] == root.wrapping_mul(3).wrapping_add(path_hash).to_le_bytes()).then_some(())?;
     let (position, count) = krate.array("associated_item_or_field_def_ids", index)?;
     (indices.len().checked_add(count)? <= 65_535).then_some(())?;
+    read_doc_comments(krate, index)?;
     let parameters = record_parameters(krate, index, path_hash, indices, sdk)?;
     (indices.len().checked_add(count)? <= 65_535).then_some(())?;
     let mut ids = Read::new(krate.data, position);
@@ -1092,18 +1111,17 @@ fn read_record<'a>(
             let mut clauses = krate.record("explicit_clauses_of", field)?;
             (valid_identifier(field_name) && names.insert(field_name) && key.leb()? == 0
                 && krate.value("def_path_hashes", field)? == field_hash.to_le_bytes()
-                && krate.record("visibility", field)?.byte()? == 0
-                && krate.array("attributes", field)?.1 == 0
                 && krate.value::<1>("safety", field)? == [1]
                 && krate.record("mut_restriction", field)?.byte()? == 0
                 && krate.position("default_fields", field)? == 0
                 && generics.byte()? == 1 && generics.local_def()? == index && generics.leb()? == parameters.len() && generics.take(5)? == [0; 5]
                 && clauses.byte()? == 1 && clauses.local_def()? == index && clauses.leb()? == 0
-                && ty.local_def()? == field && ty.symbol()? == field_name
-                && ty.take(4)? == [0, 0, 1, 0]).then_some(())?;
+                && ty.local_def()? == field && ty.symbol()? == field_name).then_some(())?;
+            read_doc_comments(krate, field)?;
+            let public = ty.field_access(krate, field, parent)?;
             let mut value = krate.record("type_of", field)?;
             let kind = reader.read(&mut value, &parameters, 0)?;
-            fields.push((field_name, kind));
+            fields.push((field_name, kind, public));
         }
         (ty.take(4)? == [0, 0, 4, 0] && ty.take(13)? == repr && ty.leb()? == parameters.len()).then_some(())?;
         for (slot, &name) in parameters.iter().enumerate() {
@@ -1112,10 +1130,13 @@ fn read_record<'a>(
         }
         Some(())
     })?;
-    let mut record = RecordDefinition { name, path_hash, parameters, fields, methods: Vec::new() };
+    let mut record = RecordDefinition {
+        module: module.map(|(_, name, hash, public)| (name, hash, public)),
+        name, path_hash, parameters, fields, methods: Vec::new(),
+    };
     let (at, impl_count) = krate.array("inherent_impls", index)?;
     if impl_count != 0 {
-        (count == 1 && record.parameters.is_empty() && indices.len().checked_add(impl_count)? <= 65_535).then_some(())?;
+        (module.is_none() && count == 1 && record.parameters.is_empty() && indices.len().checked_add(impl_count)? <= 65_535).then_some(())?;
         let crate::FieldType::Scalar(scalar) = record.fields[0].1 else { return None; };
         let field = Read::new(krate.data, position).leb()?;
         // The original type record is repeated or abbreviated in both the
@@ -1125,7 +1146,8 @@ fn read_record<'a>(
             (ty.byte()? == 5 && ty.local_def()? == index && ty.leb()? == 1
                 && ty.local_def()? == index && ty.byte()? == 0 && ty.symbol()? == name
                 && ty.take(3)? == [1, 0, 1] && ty.local_def()? == field
-                && ty.symbol()? == record.fields[0].0 && ty.take(8)? == [0, 0, 1, 0, 0, 0, 4, 0]
+                && ty.symbol()? == record.fields[0].0 && ty.field_access(krate, field, parent)? == record.fields[0].2
+                && ty.take(4)? == [0, 0, 4, 0]
                 && ty.take(13)? == repr && ty.leb()? == 0).then_some(())
         });
         let mut method_names = BTreeSet::new();

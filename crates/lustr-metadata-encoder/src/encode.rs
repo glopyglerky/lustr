@@ -169,7 +169,7 @@ pub(crate) fn encode(
     let mut next_id = first_record;
     let mut owners = BTreeMap::new();
     for record in input.records {
-        owners.insert(&record.definition.name, (next_id, record));
+        owners.insert((record.definition.span.file, &record.definition.name), (next_id, record));
         next_id += 1 + (record.fields.len() + record.parameters.len()) as u32;
     }
     let mut inherent = BTreeMap::new();
@@ -188,7 +188,7 @@ pub(crate) fn encode(
         let parent = if let Some(name) = module {
             crate::identity::type_path_hash(stable_id, name)
         } else if let Some((name, span)) = &function.receiver {
-            let &(owner, record) = owners.get(name).ok_or("missing inherent impl record")?;
+            let &(owner, record) = owners.get(&(0, name)).ok_or("missing inherent impl record")?;
             let ordinal = inherent.len() as u32;
             let implementation = inherent.entry(span.lo).or_insert_with(|| {
                 let id = next_id + ordinal;
@@ -273,7 +273,8 @@ pub(crate) fn encode(
         (Array::EMPTY, Array::EMPTY)
     };
     if !input.records.is_empty() {
-        projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children, first_record, input.records, sdk)?;
+        projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children,
+            first_record, input.records, sdk, first_module, input.modules, &mut members)?;
     }
     // Constants use the original value namespace and a zero-argument
     // CTFE body. They have no runtime symbol, codegen unit or archive member.
@@ -344,7 +345,7 @@ pub(crate) fn encode(
                 }
                 crate::ExportTarget::Record(slot) => {
                     let record = input.records.get(slot).ok_or("reexported record is absent")?;
-                    (1, 0, owners[&record.definition.name].0)
+                    (1, 0, owners[&(record.definition.span.file, &record.definition.name)].0)
                 }
                 _ => return Err("reexported constant is absent".into()),
             };

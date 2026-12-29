@@ -16597,10 +16597,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..503a7918de8b103a39f46d4bb81b76ac
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..0eee3ca8f883ba22819119dde5ad653b2db40a23
+index 0000000000000000000000000000000000000000..9c30f021bb259656d78a11072d5c312642ac56d6
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,225 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -16666,10 +16666,13 @@ index 0000000000000000000000000000000000000000..0eee3ca8f883ba22819119dde5ad653b
 +/// scalar identities all participate in the retained declaration generation.
 +#[derive(PartialEq, Eq)]
 +pub struct RecordDefinition {
++    pub module: Option<(String, def::DefPathHash, bool)>,
 +    pub name: String,
 +    pub hash: def::DefPathHash,
 +    pub parameters: Vec<String>,
-+    pub fields: Vec<(String, FieldType)>,
++    /// Declaration order, type and public visibility. A private field is
++    /// accessible only from the defining module and its descendants.
++    pub fields: Vec<(String, FieldType, bool)>,
 +    pub methods: Vec<ScalarFunction>,
 +}
 +
@@ -26313,7 +26316,7 @@ index fc01334135114510c734e64d61334ecbfc3ce108..247c3b8dcf032bdc1f57382d0112f4a6
  pub mod stdpaths;
  pub mod worklist;
 diff --git a/src/resolve/worklist.rs b/src/resolve/worklist.rs
-index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff852909c1 100644
+index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..4c62ae1ee9ec510961f16c1701864f19029389d9 100644
 --- a/src/resolve/worklist.rs
 +++ b/src/resolve/worklist.rs
 @@ -32,7 +32,7 @@ use crate::driver::graph::Namespace;
@@ -27133,7 +27136,25 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
                      if has_attr(&item.attrs, "no_implicit_prelude", interner) || has_attr(&m.inner_attrs, "no_implicit_prelude", interner) {
                          tables.modules[child.0 as usize].no_prelude = true;
                          no_prelude_unsupported(&item.attrs, interner, diags);
-@@ -5284,11 +5509,20 @@ fn register_items(
+@@ -5159,7 +5384,16 @@ fn register_items(
+                 if has_ctor {
+                     check_dup(seen, Namespace::Value, s.name, s.name_span, &mut reported, diags);
+                 }
+-                let flat = flat_name(tables, flat_prefix, module, s.name, interner);
++                // A resolved path to a root record must survive a second
++                // lookup in a module with a same-named record. Keep the
++                // source binding plain and use the resolver's reserved
++                // crate$ namespace for its internal type identity.
++                let flat = if cfg!(feature = "exclusive-native") && !has_ctor
++                    && module == ROOT_MODULE && flat_prefix.is_empty() && tables.modules.len() > 1 {
++                    interner.intern(&format!("crate${}", interner.get(s.name)))
++                } else {
++                    flat_name(tables, flat_prefix, module, s.name, interner)
++                };
+                 record_display(tables, input, flat_prefix, module, flat, s.name, interner);
+                 let disamb = *adt_counts.entry(flat).and_modify(|c| *c += 1).or_insert(0);
+                 let def = DefId {
+@@ -5284,11 +5518,20 @@ fn register_items(
                  {
                      tables.alloc_roots.push(module);
                  }
@@ -27154,7 +27175,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
                  if e.name == interner.intern("self") && e.rename.is_none() {
                      diags.push(Diag::new(
                          "L0001",
-@@ -6318,6 +6552,21 @@ impl Rewrite<'_> {
+@@ -6318,6 +6561,21 @@ impl Rewrite<'_> {
      /// path's own span for diagnostics; `ns` and `scopes` are the
      /// namespace and frames the checker will read the rewritten path in.
      fn apply(&mut self, segs: &mut Vec<PathSeg>, res: PathRes, span: Span, module: ModuleId, ns: Namespace, scopes: &[Frame]) {
@@ -27176,7 +27197,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
          match res {
              PathRes::Done(Target::Def(def)) => {
                  if let Some(info) = self.tables.def_info.get(&def) {
-@@ -6594,6 +6843,29 @@ impl Rewrite<'_> {
+@@ -6594,6 +6852,29 @@ impl Rewrite<'_> {
          true
      }
  
@@ -27206,7 +27227,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
      /// Rewrites one written path (segments borrowed out of the arena by
      /// the caller, then put back through `set`).
      fn rewrite_path(&mut self, segs: &mut Vec<PathSeg>, ns: Namespace, span: Span, module: ModuleId, scopes: &[Frame], ast: &mut Ast) {
-@@ -6623,6 +6895,7 @@ impl Rewrite<'_> {
+@@ -6623,6 +6904,7 @@ impl Rewrite<'_> {
                  return;
              }
              let res = self.tables.resolve_path(module, &names[1..], ns, PathMode::Lexical, true, self.interner);
@@ -27214,7 +27235,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
              match res {
                  PathRes::Partial(Target::Extern(i), _) | PathRes::Done(Target::Extern(i)) if self.tables.externs[i as usize].is_std_lib => {
                      segs.remove(0);
-@@ -6668,6 +6941,7 @@ impl Rewrite<'_> {
+@@ -6668,6 +6950,7 @@ impl Rewrite<'_> {
              return;
          }
          let (res, local) = self.resolve(&names, ns, module, scopes);
@@ -27222,7 +27243,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
          if self.std_glob_ambiguous(&names, ns, module, scopes) {
              self.diags.push(crate::resolve::imports::ambiguous_diag(self.interner.get(names[0]), span));
              return;
-@@ -7108,6 +7382,21 @@ impl Rewrite<'_> {
+@@ -7108,6 +7391,21 @@ impl Rewrite<'_> {
      /// before any statement, so both cover the whole block.
      fn stmt_item(&mut self, ast: &mut Ast, idx: u32, module: ModuleId, scopes: &mut Vec<Frame>) {
          let Some(item) = ast.stmt_items.get(idx as usize) else { return };
@@ -27244,7 +27265,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
          // A nested item binds its name in this block at explicit rank, so
          // an explicit `use` of the same name in the block (either order)
          // is a duplicate. Item-to-item duplicates also fire here; collect
-@@ -8802,7 +9091,7 @@ mod tests {
+@@ -8802,7 +9100,7 @@ mod tests {
          let interner = Interner::default();
          let src = "fn a() { \"x\"; 1.5; }\nmacro_rules! m { () => { (\"y\", 2.5, 'c') } }\nfn b() { \"z\"; }";
          let lexed = lexer::lex(src, FileId(0), 0, &interner).unwrap();
@@ -27253,7 +27274,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
          let (lo, hi) = macro_tok_range(&lexed.tokens, at);
          let (toks, strings) = own_def_strings(&lexed.tokens[lo..hi], &lexed.strings);
          assert!(strings.len() < lexed.strings.len(), "{strings:?} vs {:?}", lexed.strings);
-@@ -8943,6 +9232,7 @@ mod tests {
+@@ -8943,6 +9241,7 @@ mod tests {
          let root = dir.join("main.rs");
          std::fs::write(&root, text).unwrap();
          let input = CrateInput {
@@ -27261,7 +27282,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
              root_path: root,
              root_text: text.to_string(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9083,6 +9373,7 @@ mod tests {
+@@ -9083,6 +9382,7 @@ mod tests {
          let known = Known::new(&interner);
          let root = dir.join("main.rs");
          let input = CrateInput {
@@ -27269,7 +27290,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
              root_path: root.clone(),
              root_text: std::fs::read_to_string(&root).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9116,6 +9407,7 @@ mod tests {
+@@ -9116,6 +9416,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = |dir: &std::path::Path| CrateInput {
@@ -27277,7 +27298,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9200,6 +9492,7 @@ mod tests {
+@@ -9200,6 +9501,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -27285,7 +27306,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9249,6 +9542,7 @@ mod tests {
+@@ -9249,6 +9551,7 @@ mod tests {
              let root = format!("mod m;\n#[path = \"x.rs\"]\nmod {name};\nfn main() {{ println!(\"{{}}\", {name}::v() + {name}::h!()); }}\n");
              std::fs::write(dir.join("main.rs"), &root).unwrap();
              let input = CrateInput {
@@ -27293,7 +27314,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
                  root_path: dir.join("main.rs"),
                  root_text: root,
                  env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9288,6 +9582,7 @@ mod tests {
+@@ -9288,6 +9591,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -27301,7 +27322,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9328,6 +9623,7 @@ mod tests {
+@@ -9328,6 +9632,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -27309,7 +27330,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..2753589ec011880a1e4735a4a16ff8ff
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9382,6 +9678,8 @@ mod tests {
+@@ -9382,6 +9687,8 @@ mod tests {
              build_check_cfgs: Vec::new(),
              features: Vec::new(),
              deps: Vec::new(),

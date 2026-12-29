@@ -29,10 +29,10 @@ struct Definition<'a> {
 
 impl Definition<'_> {
     fn write(&self, cx: &mut Context) {
-        self.write_key(cx, 0);
+        self.write_key(cx, 0, &[]);
     }
 
-    fn write_key(&self, cx: &mut Context, ordinal: u32) {
+    fn write_key(&self, cx: &mut Context, ordinal: u32, docs: &[crate::DocComment]) {
         let index = self.index as usize;
         cx.table("def_path_hashes").set(index, &self.hash.to_le_bytes());
         cx.table("def_kind").set(index, &[self.kind]);
@@ -49,7 +49,7 @@ impl Definition<'_> {
         if let Some(span) = self.ident_span {
             cx.fact("def_ident_span", index, |cx| cx.span(span));
         }
-        cx.array_fact::<()>("attributes", index, &[], |_, _| unreachable!());
+        cx.doc_comments(index, docs);
     }
 }
 
@@ -137,7 +137,7 @@ fn unit_type(cx: &mut Context, name: &str, seed: u64) {
 
 /// Rust stores the variant and its fields both inside TyKind::Adt and in
 /// per-definition queries. Use the same ordered field IDs for both views.
-fn record_header(cx: &mut Context, id: u32, record: &Record, seed: u64) {
+fn record_header(cx: &mut Context, id: u32, record: &Record, seed: u64, parent: u32) {
     cx.opaque.emit_u8(5); // TyKind::Adt
     cx.def(id);
     cx.opaque.emit_usize(1);
@@ -149,8 +149,11 @@ fn record_header(cx: &mut Context, id: u32, record: &Record, seed: u64) {
     for (slot, field) in record.fields.iter().enumerate() {
         cx.def(id + 1 + (slot + record.parameters.len()) as u32);
         cx.symbol(&field.definition.name);
-        // Visibility::Public, unrestricted mutation, Safe, no default.
-        cx.opaque.emit_raw_bytes(&[0, 0, 1, 0]);
+        // The inline FieldDef uses a full DefId for restricted visibility.
+        // The per-definition visibility table uses a local DefIndex.
+        cx.opaque.emit_u8(u8::from(!field.public));
+        if !field.public { cx.def(parent); }
+        cx.opaque.emit_raw_bytes(&[0, 1, 0]); // unrestricted mutation, Safe, no default
     }
     cx.opaque.emit_raw_bytes(&[0, 0]); // Untainted, exhaustive.
     cx.opaque.emit_raw_bytes(&[4, 0]); // AdtFlags::IS_STRUCT
@@ -158,8 +161,8 @@ fn record_header(cx: &mut Context, id: u32, record: &Record, seed: u64) {
     cx.opaque.emit_usize(record.parameters.len());
 }
 
-fn record_type(cx: &mut Context, id: u32, record: &Record, seed: u64) {
-    record_header(cx, id, record, seed);
+fn record_type(cx: &mut Context, id: u32, record: &Record, seed: u64, parent: u32) {
+    record_header(cx, id, record, seed, parent);
     for (slot, param) in record.parameters.iter().enumerate() {
         cx.opaque.emit_u8(1); // GenericArg::Type
         parameter_type(cx, slot as u32, &param.name);
@@ -178,7 +181,7 @@ pub(super) struct Inherent<'a> {
 impl Inherent<'_> {
     pub fn self_type(&self, cx: &mut Context, root: u64) {
         let hash = type_path_hash(root, &self.record.definition.name);
-        record_type(cx, self.owner, self.record, root.wrapping_mul(3).wrapping_add(hash));
+        record_type(cx, self.owner, self.record, root.wrapping_mul(3).wrapping_add(hash), 0);
     }
 
     pub fn write(&self, cx: &mut Context, root: u64, paths: &mut HashTableOwned) -> Result<(), String> {
@@ -187,7 +190,7 @@ impl Inherent<'_> {
             return Err("metadata impl definition path hash collision".into());
         }
         Definition { index: self.id, parent: 0, key: 1, kind: 25, hash,
-            name: None, span: self.span, ident_span: None }.write_key(cx, self.ordinal);
+            name: None, span: self.span, ident_span: None }.write_key(cx, self.ordinal, &[]);
         let index = self.id as usize;
         cx.table("constness").set(index, &[1]); // NotConst
         cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
@@ -263,7 +266,7 @@ fn record_parameters(
 }
 
 fn field_type(
-    cx: &mut Context, field: &crate::FieldType, parameters: &[NamedDefinition], records: &[(u32, u64, &Record)],
+    cx: &mut Context, field: &crate::FieldType, parameters: &[NamedDefinition], records: &[(u32, u64, &Record, u32)],
 ) {
     match field {
         crate::FieldType::Scalar(kind) => cx.opaque.emit_raw_bytes(kind.metadata_tags()),
@@ -284,8 +287,8 @@ fn field_type(
             for item in items { field_type(cx, item, parameters, records); }
         }
         crate::FieldType::Record(owner, args) => {
-            let (id, seed, record) = records[*owner as usize];
-            record_header(cx, id, record, seed);
+            let (id, seed, record, parent) = records[*owner as usize];
+            record_header(cx, id, record, seed, parent);
             for arg in args {
                 cx.opaque.emit_u8(1); // GenericArg::Type
                 field_type(cx, arg, parameters, records);
@@ -297,22 +300,34 @@ fn field_type(
 pub(super) fn encode_records(
     cx: &mut Context, root: u64, path_map: &mut HashTableOwned, children: &mut Vec<u32>,
     mut id: u32, records: &[Record], sdk: &Sdk,
+    first_module: u32, modules: &[crate::Module<'_>], members: &mut [Vec<u32>],
 ) -> Result<(), String> {
+    let path = |record: &Record| {
+        let owner = record.definition.span.file.checked_sub(1).map_or(root, |i|
+            type_path_hash(root, &modules[i as usize].definition.name));
+        type_path_hash(owner, &record.definition.name)
+    };
     let mut next = id;
     let inventory = records.iter().map(|record| {
         let slot = next;
         next += 1 + (record.parameters.len() + record.fields.len()) as u32;
-        let seed = root.wrapping_mul(3).wrapping_add(type_path_hash(root, &record.definition.name));
-        (slot, seed, record)
+        let seed = root.wrapping_mul(3).wrapping_add(path(record));
+        (slot, seed, record, record.definition.span.file.checked_sub(1).map_or(0, |i| first_module + i))
     }).collect::<Vec<_>>();
     for record in records {
         let index = id as usize;
-        let hash = type_path_hash(root, &record.definition.name);
+        let hash = path(record);
         if path_map.insert(&hash, &id).is_some() {
             return Err("metadata struct definition path hash collision".into());
         }
-        named(id, 0, 2, hash, &record.definition).write(cx);
-        children.push(id);
+        let parent = if let Some(i) = record.definition.span.file.checked_sub(1) {
+            members[i as usize].push(id);
+            first_module + i
+        } else {
+            children.push(id);
+            0
+        };
+        named(id, parent, 2, hash, &record.definition).write_key(cx, 0, &record.docs);
         public(cx, id);
         cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
         record_parameters(cx, sdk, path_map, id, hash, record)?;
@@ -331,8 +346,12 @@ pub(super) fn encode_records(
             if path_map.insert(&field_hash, &field_id).is_some() {
                 return Err("metadata field definition path hash collision".into());
             }
-            Definition { key: 6, ..named(field_id, id, 22, field_hash, &field.definition) }.write(cx);
-            public(cx, field_id);
+            Definition { key: 6, ..named(field_id, id, 22, field_hash, &field.definition) }
+                .write_key(cx, 0, &field.docs);
+            cx.fact("visibility", field_index, |cx| {
+                cx.opaque.emit_u8(u8::from(!field.public));
+                if !field.public { cx.local_def(parent); }
+            });
             cx.table("safety").set(field_index, &[1]); // Safe
             cx.fact("mut_restriction", field_index, |cx| cx.opaque.emit_u8(0));
             cx.fact("generics_of", field_index, |cx| {
@@ -349,7 +368,7 @@ pub(super) fn encode_records(
             cx.fact("type_of", field_index, |cx| field_type(cx, &field.ty, &record.parameters, &inventory));
         }
         cx.array_fact("associated_item_or_field_def_ids", index, &fields, |cx, &field| cx.local_def(field));
-        cx.fact("type_of", index, |cx| record_type(cx, id, record, seed));
+        cx.fact("type_of", index, |cx| record_type(cx, id, record, seed, parent));
         id += 1 + (fields.len() + record.parameters.len()) as u32;
     }
     Ok(())

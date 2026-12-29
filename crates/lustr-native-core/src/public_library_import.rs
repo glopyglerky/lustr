@@ -207,6 +207,7 @@ impl Import {
         }).collect();
         let code_free = projection.as_ref().map_or(leaf.code_free, |item| item.code_free);
         let records = leaf.records.iter().map(|record| RecordDefinition {
+            module: record.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
             name: record.name.into(),
             hash: def::DefPathHash(record.path_hash),
             methods: record.methods.iter().map(|method| ScalarFunction {
@@ -218,7 +219,7 @@ impl Import {
                 symbol: leaf.method_symbol(record.name, method),
             }).collect(),
             parameters: record.parameters.iter().map(|name| (*name).into()).collect(),
-            fields: record.fields.iter().map(|(name, ty)| ((*name).into(), native_field(ty))).collect(),
+            fields: record.fields.iter().map(|(name, ty, public)| ((*name).into(), native_field(ty), *public)).collect(),
         }).collect();
         let projection = projection.map(|item| {
             let definition = |(name, hash): (&str, u64)| (name.into(), def::DefPathHash(hash));
@@ -372,7 +373,7 @@ impl Import {
         if program.type_names.insert(info.flat, id).is_some() {
             return Err("extern struct name conflicts with an existing definition");
         }
-        let fields: Vec<_> = record.fields.iter().map(|(name, kind)| collect::Field {
+        let fields: Vec<_> = record.fields.iter().map(|(name, kind, _)| collect::Field {
             name: program.interner.intern(name),
             ty: self.field_ty(&mut program.tys, kind),
             span: Span::default(),
@@ -450,7 +451,8 @@ impl Import {
         }
         let mut modules = std::collections::BTreeMap::new();
         for (name, hash, public) in self.facts.functions.iter().filter_map(|f| f.module.as_ref())
-            .chain(self.facts.constants.iter().filter_map(|c| c.module.as_ref())) {
+            .chain(self.facts.constants.iter().filter_map(|c| c.module.as_ref()))
+            .chain(self.facts.records.iter().filter_map(|r| r.module.as_ref())) {
             let name = interner.intern(name);
             if let Some(&(previous, visibility, _)) = modules.get(hash) {
                 if (previous, visibility) != (name, *public) {
@@ -485,7 +487,13 @@ impl Import {
             {
                 return Err(Self::failure("extern definition identity conflicts with an existing binding"));
             }
-            tables.display_names.insert(flat, interner.intern(&format!("{}::{name}", self.facts.alias)));
+            let display = if module == root {
+                format!("{}::{name}", self.facts.alias)
+            } else {
+                let owner = interner.get(tables.modules[module.0 as usize].name);
+                format!("{}::{owner}::{name}", self.facts.alias)
+            };
+            tables.display_names.insert(flat, interner.intern(&display));
             Ok(())
         };
         for c in &self.facts.constants {
@@ -501,7 +509,8 @@ impl Import {
             bind(root, &projection.family.0, projection.family.1, ResKind::Trait, Namespace::Type, 0)?;
         }
         for record in &self.facts.records {
-            bind(root, &record.name, record.hash, ResKind::Adt, Namespace::Type, 0)?;
+            let module = record.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);
+            bind(module, &record.name, record.hash, ResKind::Adt, Namespace::Type, 0)?;
         }
         for (alias, hash) in &self.facts.reexports {
             let id = def::DefId { krate: self.facts.index, hash: *hash };
@@ -509,8 +518,11 @@ impl Import {
         }
         for record in &self.facts.records {
             let id = def::DefId { krate: self.facts.index, hash: record.hash };
-            let fields = record.fields.iter().map(|(name, _)| (interner.intern(name), VisKind::Pub)).collect();
-            if tables.field_vis.insert(id, (root, fields)).is_some() {
+            let fields = record.fields.iter().map(|(name, _, public)| {
+                (interner.intern(name), if *public { VisKind::Pub } else { VisKind::Priv })
+            }).collect();
+            let module = tables.def_info[&id].module;
+            if tables.field_vis.insert(id, (module, fields)).is_some() {
                 return Err(Self::failure("extern field visibility conflicts with an existing binding"));
             }
         }
@@ -654,15 +666,20 @@ impl driver::imports::Definitions for Import {
             let id = program.adt_by_def(def).ok_or("checked extern record is absent")?;
             let adt = program.adt(id);
             let [variant] = adt.variants.as_slice() else { return Err("extern struct variant count changed".into()); };
-            if program.tys.local_adt_of(def) != Some(id) || program.def_of_adt(id) != def
+            let tables = program.resolved.as_ref().ok_or("checked extern resolver absent")?;
+            let (owner, access) = tables.field_vis.get(&def).ok_or("checked extern field visibility absent")?;
+            if tables.def_info.get(&def).is_none_or(|info| info.module != *owner)
+                || access.len() != record.fields.len()
+                || program.tys.local_adt_of(def) != Some(id) || program.def_of_adt(id) != def
                 || adt.name != self.flat_definition(&program.interner, record.hash) || adt.is_enum || adt.non_exhaustive
                 || adt.repr != ty::layout::Repr::default() || variant.shape != collect::VariantShape::Named
                 || program.gx.adt_info[id.0 as usize] != (def, record.parameters.len())
                 || program.gx.adt_generics[id.0 as usize].params.iter().map(|p| program.interner.get(p.name))
                     .ne(record.parameters.iter().map(String::as_str))
                 || variant.fields.len() != record.fields.len()
-                || variant.fields.iter().zip(&record.fields).any(|(field, (name, ty))| {
-                    program.interner.get(field.name) != name || !self.matches_field(&program.tys, field.ty, ty)
+                || variant.fields.iter().zip(&record.fields).any(|(field, (name, ty, public))| {
+                    !matches!((*public, access.get(&field.name)), (true, Some(VisKind::Pub)) | (false, Some(VisKind::Priv)))
+                        || program.interner.get(field.name) != name || !self.matches_field(&program.tys, field.ty, ty)
                 })
             {
                 return Err("checked extern struct or its fields changed".into());

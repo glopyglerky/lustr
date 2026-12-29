@@ -92,14 +92,17 @@ pub struct Constant {
 /// A public named struct with default Rust representation and direct fields.
 #[derive(Clone, Debug)]
 pub struct Record {
+    pub docs: Vec<DocComment>,
     pub definition: NamedDefinition,
     pub parameters: Vec<NamedDefinition>,
     pub fields: Vec<RecordField>,
 }
 
-/// An unrestricted, safe, public field in declaration order.
+/// A safe field in declaration order. Private fields are restricted to the defining module.
 #[derive(Clone, Debug)]
 pub struct RecordField {
+    pub docs: Vec<DocComment>,
+    pub public: bool,
     pub definition: NamedDefinition,
     pub ty: FieldType,
 }
@@ -574,7 +577,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         let mut paths = BTreeSet::from([input.source_path]);
         if projection.is_some() ||
             input.modules.iter().any(|module| !named(&module.definition)
-                || !record_names.insert(&module.definition.name)
+                || !record_names.insert((0, &module.definition.name))
                 || !module.path.starts_with('/') || module.path.contains('\0') || !paths.insert(module.path)
                 || module.source.len() > 2 * 1024 * 1024 || !module.source.is_ascii()
                 || module.source.as_bytes().iter().enumerate().any(|(i, &c)|
@@ -608,44 +611,6 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     )).collect::<Vec<_>>()) {
         return Err(failure("unresolved, recursive or ill-formed record field types"));
     }
-    let mut end = 0;
-    let mut count = input.modules.len().saturating_add(input.functions.len()).saturating_add(input.constants.len()).saturating_add(input.reexports.len());
-    for record in input.records {
-        count = count.saturating_add(1).saturating_add(record.fields.len());
-        let item = &record.definition;
-        if !named(item) || !record_names.insert(&item.name) || item.span.lo < end {
-            return Err(failure("struct identity, span or order differs from completed source"));
-        }
-        let mut field_names = BTreeSet::new();
-        let mut previous = item.name_span.hi;
-        let mut param_names = BTreeSet::new();
-        count = count.saturating_add(record.parameters.len());
-        if !record.parameters.is_empty() && (sdk.core_ordinal().is_none() || sdk.core_size_traits.is_none() || record.parameters.len() > 16) {
-            return Err(failure("unrepresented generic record context"));
-        }
-        for param in &record.parameters {
-            if !named(param) || !param_names.insert(&param.name) || param.span.lo < previous || param.span.hi > item.span.hi
-            {
-                return Err(failure("unused or invalid record type parameter"));
-            }
-            previous = param.span.hi;
-        }
-        for field in &record.fields {
-            let field = &field.definition;
-            if !named(field) || !field_names.insert(&field.name)
-                || field.span.lo < previous || field.span.hi > item.span.hi
-            {
-                return Err(failure("field identity, span or order differs from its struct"));
-            }
-            previous = field.span.hi;
-        }
-        end = item.span.hi;
-    }
-    if count > 65_535 || count == 0 && projection.is_none() {
-        return Err(failure("a bounded completed declaration inventory is required"));
-    }
-    let mut definitions = BTreeMap::new();
-    let mut names = BTreeSet::new();
     let check_docs = |docs: &[DocComment], mut doc_end: u32, limit: u32, file: u32| {
         let text = |span: Span| {
             (span.file == file).then_some(())?;
@@ -673,13 +638,55 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         Ok(())
     };
+    let mut ends = BTreeMap::new();
+    let mut count = input.modules.len().saturating_add(input.functions.len()).saturating_add(input.constants.len()).saturating_add(input.reexports.len());
+    for record in input.records {
+        count = count.saturating_add(1).saturating_add(record.fields.len());
+        let item = &record.definition;
+        let file = item.span.file;
+        let end = ends.entry(file).or_insert(0);
+        if !named_in(item, file) || !record_names.insert((file, &item.name)) || item.span.lo < *end {
+            return Err(failure("struct identity, span or order differs from completed source"));
+        }
+        check_docs(&record.docs, *end, item.name_span.lo, file)?;
+        let mut field_names = BTreeSet::new();
+        let mut previous = item.name_span.hi;
+        let mut param_names = BTreeSet::new();
+        count = count.saturating_add(record.parameters.len());
+        if !record.parameters.is_empty() && (sdk.core_ordinal().is_none() || sdk.core_size_traits.is_none() || record.parameters.len() > 16) {
+            return Err(failure("unrepresented generic record context"));
+        }
+        for param in &record.parameters {
+            if !named_in(param, file) || !param_names.insert(&param.name) || param.span.lo < previous || param.span.hi > item.span.hi
+            {
+                return Err(failure("unused or invalid record type parameter"));
+            }
+            previous = param.span.hi;
+        }
+        for field in &record.fields {
+            check_docs(&field.docs, previous, field.definition.name_span.lo, file)?;
+            let field = &field.definition;
+            if !named_in(field, file) || !field_names.insert(&field.name)
+                || field.span.lo < previous || field.span.hi > item.span.hi
+            {
+                return Err(failure("field identity, span or order differs from its struct"));
+            }
+            previous = field.span.hi;
+        }
+        *end = item.span.hi;
+    }
+    if count > 65_535 || count == 0 && projection.is_none() {
+        return Err(failure("a bounded completed declaration inventory is required"));
+    }
+    let mut definitions = BTreeMap::new();
+    let mut names = BTreeSet::new();
     let mut previous = 0;
     for export in input.reexports {
         let item = &export.definition;
         let fresh = match export.target {
-            ExportTarget::Record(_) => record_names.insert(&item.name),
+            ExportTarget::Record(_) => record_names.insert((0, &item.name)),
             ExportTarget::ImportedItem(id) => match sdk.dependency_items.get(&id) {
-                Some((PublicKind::Record, _, _)) => record_names.insert(&item.name),
+                Some((PublicKind::Record, _, _)) => record_names.insert((0, &item.name)),
                 Some(_) => names.insert((None, &item.name)),
                 None => return Err(failure("reexport is absent from the dependency context")),
             },
@@ -733,7 +740,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             }
         }
         if let Some((owner, span)) = &function.receiver {
-            let Some(record) = input.records.iter().find(|r| r.definition.name == *owner) else {
+            let Some(record) = input.records.iter().find(|r| r.definition.span.file == 0 && r.definition.name == *owner) else {
                 return Err(failure("inherent method has no nominal owner"));
             };
             if !function.public || record.fields.len() != 1

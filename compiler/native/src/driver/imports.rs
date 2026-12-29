@@ -63,10 +63,13 @@ impl ScalarConstant {
 /// scalar identities all participate in the retained declaration generation.
 #[derive(PartialEq, Eq)]
 pub struct RecordDefinition {
+    pub module: Option<(String, def::DefPathHash, bool)>,
     pub name: String,
     pub hash: def::DefPathHash,
     pub parameters: Vec<String>,
-    pub fields: Vec<(String, FieldType)>,
+    /// Declaration order, type and public visibility. A private field is
+    /// accessible only from the defining module and its descendants.
+    pub fields: Vec<(String, FieldType, bool)>,
     pub methods: Vec<ScalarFunction>,
 }
 

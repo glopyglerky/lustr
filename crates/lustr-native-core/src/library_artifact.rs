@@ -228,7 +228,7 @@ pub(crate) fn mapped_functions(functions: &[Function]) -> Vec<metadata::Function
     functions.iter().map(|f|metadata::Function {module:f.module,definition:native_id(f.definition()),name:f.name().into(),
         receiver:f.receiver.as_ref().map(|(owner, item)| (owner.clone(), span(*item))),
         name_span:span(f.name_span()),span:span(f.span()),public:f.visibility()==crate::driver::library::completion::Visibility::Public,
-        docs:f.docs().iter().map(|doc|metadata::DocComment{span:span(doc.span),text:doc.text.clone(),block:doc.block}).collect(),
+        docs:mapped_docs(f.docs()),
         inline_never:f.inline_never(),
         const_body:f.const_body.as_ref().map(|(program, value, ret)| {
             use crate::{ast::BinOp as B, ty::defs::ScalarBody};
@@ -304,11 +304,15 @@ fn mapped_constants(types: Option<&Types>) -> Vec<metadata::Constant> {
     constants.iter().map(|c| metadata::Constant {
         public: c.public,
         definition: definition(&c.definition),
-        docs: c.docs.iter().map(|doc| metadata::DocComment {
-            span: span(doc.span), text: doc.text.clone(), block: doc.block,
-        }).collect(),
+        docs: mapped_docs(&c.docs),
         ty: metadata::ScalarType::from_rust_name(c.ty.name()).expect("checked constant type"),
         bits: c.bits, type_span: span(c.type_span), value_span: span(c.value_span),
+    }).collect()
+}
+
+fn mapped_docs(docs: &[crate::driver::library::completion::DocComment]) -> Vec<metadata::DocComment> {
+    docs.iter().map(|doc| metadata::DocComment {
+        span: span(doc.span), text: doc.text.clone(), block: doc.block,
     }).collect()
 }
 
@@ -317,9 +321,12 @@ fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
     records.iter().map(|record| metadata::Record {
         definition: definition(&record.definition),
         parameters: record.parameters.iter().map(definition).collect(),
-        fields: record.fields.iter().map(|(field, ty)| metadata::RecordField {
-            definition: definition(field),
-            ty: mapped_field(ty),
+        docs: mapped_docs(&record.docs),
+        fields: record.fields.iter().map(|field| metadata::RecordField {
+            definition: definition(&field.definition),
+            docs: mapped_docs(&field.docs),
+            public: field.public,
+            ty: mapped_field(&field.ty),
         }).collect(),
     }).collect()
 }

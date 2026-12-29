@@ -5384,7 +5384,16 @@ fn register_items(
                 if has_ctor {
                     check_dup(seen, Namespace::Value, s.name, s.name_span, &mut reported, diags);
                 }
-                let flat = flat_name(tables, flat_prefix, module, s.name, interner);
+                // A resolved path to a root record must survive a second
+                // lookup in a module with a same-named record. Keep the
+                // source binding plain and use the resolver's reserved
+                // crate$ namespace for its internal type identity.
+                let flat = if cfg!(feature = "exclusive-native") && !has_ctor
+                    && module == ROOT_MODULE && flat_prefix.is_empty() && tables.modules.len() > 1 {
+                    interner.intern(&format!("crate${}", interner.get(s.name)))
+                } else {
+                    flat_name(tables, flat_prefix, module, s.name, interner)
+                };
                 record_display(tables, input, flat_prefix, module, flat, s.name, interner);
                 let disamb = *adt_counts.entry(flat).and_modify(|c| *c += 1).or_insert(0);
                 let def = DefId {
