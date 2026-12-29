@@ -224,7 +224,7 @@ pub(crate) enum ExportTarget {
     Function(def::DiskDefId),
     Constant(usize),
     Record(usize),
-    ImportedConstant(def::DiskDefId),
+    ImportedItem(def::DiskDefId),
 }
 
 pub(crate) struct Record {
@@ -400,8 +400,14 @@ pub(crate) fn complete_types(
             }
             let target = if id.krate != p.krate {
                 let Some(&krate) = p.imported_crates.get(&id.krate) else { return Err(unsupported); };
-                if p.const_by_def(id).is_none() { return Err(unsupported); }
-                ExportTarget::ImportedConstant(def::DiskDefId { krate, hash: id.hash })
+                use crate::resolve::imports::ResKind;
+                match info.kind {
+                    ResKind::Const if p.const_by_def(id).is_some() => {}
+                    ResKind::Fn if p.native_fn(id).is_some() => {}
+                    ResKind::Adt if p.defs.get(id).is_some() => {}
+                    _ => return Err(unsupported),
+                }
+                ExportTarget::ImportedItem(def::DiskDefId { krate, hash: id.hash })
             } else if let Some(&slot) = slots.get(&id) {
                 ExportTarget::Record(slot as usize)
             } else if let Some(local) = p.local_def(id.hash).filter(|&f| p.def_id(f) == id) {

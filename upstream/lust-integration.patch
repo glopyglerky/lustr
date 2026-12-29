@@ -3133,71 +3133,72 @@ index b7f91805ee8699d8291e653034e2a0993274eb31..ad0fb6f7f6d53a0958d5f4baef87ef29
  
  def sock_path(work):
 diff --git a/src/ast.rs b/src/ast.rs
-index 670e98a505fa95b002d15457fbe55e717334133c..26f7676107e48bd71a7efe35aa2c6323af514997 100644
+index 670e98a505fa95b002d15457fbe55e717334133c..2822c388449750c3e043a331238be06e9f3d5bc3 100644
 --- a/src/ast.rs
 +++ b/src/ast.rs
-@@ -59,6 +59,8 @@ pub struct Ast {
+@@ -59,6 +59,9 @@ pub struct Ast {
      /// the rewrite to mark (`use Trait as _;` binds no name), so the
      /// resolved targets ride here instead (`Ctx::trait_scopes`).
      pub use_traits: Vec<(Span, UseTrait)>,
-+    /// Direct extern used to reach an imported constant before path flattening.
-+    pub constant_routes: Vec<crate::def::CrateId>,
++    /// Direct extern used to reach a foreign definition through a reexport.
++    /// Replacing a body retires its entries without moving other chunk ranges.
++    pub export_routes: Vec<(Span, Option<crate::def::CrateId>)>,
      /// Expressions that were written in parentheses, sorted by id.
      /// The parser drops the parens themselves; the distinction
      /// still matters for a const parameter used as a const
-@@ -1644,6 +1646,7 @@ pub struct ChunkSpan {
+@@ -1644,6 +1647,7 @@ pub struct ChunkSpan {
      items: (u32, u32),
      inner_attrs: (u32, u32),
      use_traits: (u32, u32),
-+    constant_routes: (u32, u32),
++    export_routes: (u32, u32),
      paren_exprs: (u32, u32),
      paren_tys: (u32, u32),
      anon_consts: (u32, u32),
-@@ -1664,6 +1667,7 @@ impl ChunkSpan {
+@@ -1664,6 +1668,7 @@ impl ChunkSpan {
              items: next(self.items, lens.items),
              inner_attrs: next(self.inner_attrs, lens.inner_attrs),
              use_traits: next(self.use_traits, lens.use_traits),
-+            constant_routes: next(self.constant_routes, lens.constant_routes),
++            export_routes: next(self.export_routes, lens.export_routes),
              paren_exprs: next(self.paren_exprs, lens.paren_exprs),
              paren_tys: next(self.paren_tys, lens.paren_tys),
              anon_consts: next(self.anon_consts, lens.anon_consts),
-@@ -1757,6 +1761,7 @@ impl Ast {
+@@ -1757,6 +1762,7 @@ impl Ast {
              shipped: Vec::new(),
              lang_methods: (0, 0),
              use_traits: Vec::new(),
-+            constant_routes: Vec::new(),
++            export_routes: Vec::new(),
              paren_exprs: Vec::new(),
              paren_tys: Vec::new(),
              anon_consts: Vec::new(),
-@@ -1799,6 +1804,7 @@ impl Ast {
+@@ -1799,6 +1805,7 @@ impl Ast {
                  out.strings.append(&mut c.strings);
                  out.blobs.append(&mut c.blobs);
                  out.use_traits.append(&mut c.use_traits);
-+                out.constant_routes.append(&mut c.constant_routes);
++                out.export_routes.append(&mut c.export_routes);
                  out.paren_exprs.append(&mut c.paren_exprs);
                  out.paren_tys.append(&mut c.paren_tys);
                  out.anon_consts.append(&mut c.anon_consts);
-@@ -1837,6 +1843,7 @@ impl Ast {
+@@ -1837,6 +1844,7 @@ impl Ast {
              items: n(self.items.len()),
              inner_attrs: n(self.inner_attrs.len()),
              use_traits: n(self.use_traits.len()),
-+            constant_routes: n(self.constant_routes.len()),
++            export_routes: n(self.export_routes.len()),
              paren_exprs: n(self.paren_exprs.len()),
              paren_tys: n(self.paren_tys.len()),
              anon_consts: n(self.anon_consts.len()),
-@@ -1866,6 +1873,7 @@ impl Ast {
+@@ -1866,6 +1874,7 @@ impl Ast {
              shipped: Vec::new(),
              lang_methods: (0, 0),
              use_traits: part(&self.use_traits, at.use_traits),
-+            constant_routes: part(&self.constant_routes, at.constant_routes),
++            export_routes: part(&self.export_routes, at.export_routes),
              paren_exprs: part(&self.paren_exprs, at.paren_exprs),
              paren_tys: part(&self.paren_tys, at.paren_tys),
              anon_consts: part(&self.anon_consts, at.anon_consts),
-@@ -1924,6 +1932,7 @@ impl Ast {
+@@ -1924,6 +1933,7 @@ impl Ast {
          self.strings.append(&mut o.strings);
          self.blobs.append(&mut o.blobs);
          self.use_traits.append(&mut o.use_traits);
-+        self.constant_routes.append(&mut o.constant_routes);
++        self.export_routes.append(&mut o.export_routes);
          self.paren_exprs.append(&mut o.paren_exprs);
          self.paren_tys.append(&mut o.paren_tys);
          self.anon_consts.append(&mut o.anon_consts);
@@ -13294,7 +13295,7 @@ index da28835400f894866adb85f436e2cbdf109797d7..c2a8d6a10a776fba1df984670ff8b994
          assert_eq!((back.stdout.as_str(), back.stderr.as_str(), back.code), (r.stdout.as_str(), r.stderr.as_str(), 1));
          assert!(decode_response(b"short").is_none());
 diff --git a/src/driver/compile.rs b/src/driver/compile.rs
-index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..eb6a78ec17d1da35eafaa987c59a513c98d04391 100644
+index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..237ae82776fea72f0bad113ae33f6d140d549b39 100644
 --- a/src/driver/compile.rs
 +++ b/src/driver/compile.rs
 @@ -30,7 +30,7 @@ use crate::check::collect::{self, LocalDefId};
@@ -14022,7 +14023,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..eb6a78ec17d1da35eafaa987c59a513c
 +        }) { return None; }
 +        let mut used = program.resolved.as_ref()?.executable_import_uses.clone()?;
 +        used.extend(program.const_imports.iter().copied());
-+        used.extend(program.ast.constant_routes.iter().copied());
++        used.extend(program.ast.export_routes.iter().filter_map(|&(_, owner)| owner));
 +        let caches = &self.session.caches;
 +        for &slot in &self.session.front.fn_slot {
 +            if let Some(Some(reads)) = caches.slot_reads.get(slot as usize) {
@@ -16250,10 +16251,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..8e8b82887f98f91af2e5d696eff62b10
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b19c9d16b55181231ec9f21399985e2a5c0bebd8
+index 0000000000000000000000000000000000000000..8a87e42cee328a5a85ca02534895b1af06811741
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,225 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -16285,7 +16286,7 @@ index 0000000000000000000000000000000000000000..b19c9d16b55181231ec9f21399985e2a
 +    pub constants: Vec<ScalarConstant>,
 +    pub reexports: Vec<(String, def::DefPathHash)>,
 +    /// The original owner is resolved before retaining a declaration generation.
-+    pub imported_constants: Vec<(String, def::DefId)>,
++    pub imported_exports: Vec<(String, def::DefId)>,
 +    pub transitive: bool,
 +    pub records: Vec<RecordDefinition>,
 +    pub projection: Option<ProjectionDefinition>,
@@ -16295,7 +16296,6 @@ index 0000000000000000000000000000000000000000..b19c9d16b55181231ec9f21399985e2a
 +/// the provider's exported names and type signatures did not change.
 +#[derive(PartialEq, Eq)]
 +pub struct ScalarConstant {
-+    pub index: u32,
 +    pub name: String,
 +    pub hash: def::DefPathHash,
 +    pub ty: ScalarType,
@@ -18421,6 +18421,39 @@ index 8eabf97640455036f5f7c895cd034b98f4c5b9d3..7ac1c9d443446d4b2805cdfc4bd4e900
      /// Before a front image save (src/image.rs): joins the session's side
      /// threads, so the image holds no handle of a thread that ends with
      /// this process.
+diff --git a/src/driver/span_shift.rs b/src/driver/span_shift.rs
+index eb342c85a733e06166cf54d676154128825e33d0..e6936cd7ec3c857cd35faeec118e6f4b103b991f 100644
+--- a/src/driver/span_shift.rs
++++ b/src/driver/span_shift.rs
+@@ -246,7 +246,7 @@ pub fn shift_ast(ast: &mut Ast, edit: Edit, ranges: Option<&FileRanges>, ctxts:
+ /// and `extras` changes nothing.
+ pub fn shift_ast_extras(ast: &mut Ast, edit: Edit, ranges: Option<&FileRanges>, extras: &ExtraNodes, ctxts: &mut FxMap<u32, CtxtId>) -> usize {
+     let mut w = Walk { edit, ctxts: std::mem::take(ctxts), visited: 0, probe: None };
+-    let Ast { inner_attrs, items, stmt_items, exprs, expr_spans, pats, pat_spans, tys, ty_spans, blocks, use_traits, .. } = ast;
++    let Ast { inner_attrs, items, stmt_items, exprs, expr_spans, pats, pat_spans, tys, ty_spans, blocks, use_traits, export_routes, .. } = ast;
+     let all = |n: usize| vec![0..n];
+     let pick = |n: usize, f: fn(&FileRanges) -> &Vec<Range<usize>>| ranges.map_or_else(|| all(n), |r| f(r).clone());
+     // The extra nodes of one arena that the picked ranges do not cover.
+@@ -287,6 +287,9 @@ pub fn shift_ast_extras(ast: &mut Ast, edit: Edit, ranges: Option<&FileRanges>,
+     for (s, _) in use_traits.iter_mut() {
+         w.sp(s);
+     }
++    for (s, owner) in export_routes {
++        if owner.is_some() { w.sp(s); }
++    }
+     *ctxts = w.ctxts;
+     w.visited
+ }
+@@ -309,6 +312,9 @@ pub fn blank_nodes_extras(ast: &mut Ast, file: FileId, (lo, hi): (u32, u32), ran
+         let s = if s.ctxt == CtxtId::ROOT { *s } else { crate::diag::call_site_span(*s) };
+         s.file == file && lo <= s.lo && s.hi <= hi
+     };
++    for (site, owner) in &mut ast.export_routes {
++        if owner.is_some() && inside(site) { *owner = None; }
++    }
+     let all = |n: usize| vec![0..n];
+     let pick = |n: usize, f: fn(&FileRanges) -> &Vec<Range<usize>>| ranges.map_or_else(|| all(n), |r| f(r).clone());
+     let extra = |picked: &[Range<usize>], xs: &[usize]| -> Vec<usize> {
 diff --git a/src/driver/test_batch.rs b/src/driver/test_batch.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..dc5fe609b0a19e93c179fbc3630295e54de62f1c
@@ -25693,7 +25726,7 @@ index fc01334135114510c734e64d61334ecbfc3ce108..247c3b8dcf032bdc1f57382d0112f4a6
  pub mod stdpaths;
  pub mod worklist;
 diff --git a/src/resolve/worklist.rs b/src/resolve/worklist.rs
-index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a7d37f3a0 100644
+index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..918a191617afc6d007bbbd8e2decfae97c1b4862 100644
 --- a/src/resolve/worklist.rs
 +++ b/src/resolve/worklist.rs
 @@ -32,7 +32,7 @@ use crate::driver::graph::Namespace;
@@ -26531,24 +26564,29 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a
          match res {
              PathRes::Done(Target::Def(def)) => {
                  if let Some(info) = self.tables.def_info.get(&def) {
-@@ -6594,6 +6839,24 @@ impl Rewrite<'_> {
+@@ -6594,6 +6839,29 @@ impl Rewrite<'_> {
          true
      }
  
 +    // The final DefId belongs to the leaf, whereas Cargo's unused-extern
 +    // lint concerns the direct dependency that provided this binding. Save
 +    // the resolved route on the same AST chunk as the rewritten expression.
-+    fn constant_route(&self, names: &[Sym], res: PathRes, module: ModuleId, ast: &mut Ast) {
++    fn export_route(&self, names: &[Sym], res: PathRes, module: ModuleId, span: Span, ast: &mut Ast) {
 +        if self.tables.executable_import_uses.is_none() { return; }
 +        let ([first, name], PathRes::Done(Target::Def(id))) = (names, res) else { return; };
-+        if self.tables.def_info.get(&id).is_none_or(|info| info.kind != ResKind::Const) { return; }
++        let namespace = match self.tables.def_info.get(&id).map(|info| info.kind) {
++            Some(ResKind::Const | ResKind::Fn) => Namespace::Value,
++            Some(ResKind::Adt) => Namespace::Type,
++            _ => return,
++        };
 +        if let Some(index) = self.tables.extern_by_name(module, self.interner.get(*first)) {
 +            let owner = &self.tables.externs[index as usize];
-+            if let Some(root) = owner.root_module
-+                && let Some(BindState::One(binding)) = self.tables.lookup(root, Namespace::Value, *name)
++            if owner.def.krate != id.krate
++                && let Some(root) = owner.root_module
++                && let Some(BindState::One(binding)) = self.tables.lookup(root, namespace, *name)
 +                && matches!(binding.target, Target::Def(bound) if bound == id)
 +            {
-+                ast.constant_routes.push(owner.def.krate);
++                ast.export_routes.push((span, Some(owner.def.krate)));
 +            }
 +        }
 +    }
@@ -26556,23 +26594,23 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a
      /// Rewrites one written path (segments borrowed out of the arena by
      /// the caller, then put back through `set`).
      fn rewrite_path(&mut self, segs: &mut Vec<PathSeg>, ns: Namespace, span: Span, module: ModuleId, scopes: &[Frame], ast: &mut Ast) {
-@@ -6623,6 +6886,7 @@ impl Rewrite<'_> {
+@@ -6623,6 +6891,7 @@ impl Rewrite<'_> {
                  return;
              }
              let res = self.tables.resolve_path(module, &names[1..], ns, PathMode::Lexical, true, self.interner);
-+            self.constant_route(&names[1..], res, module, ast);
++            self.export_route(&names[1..], res, module, span, ast);
              match res {
                  PathRes::Partial(Target::Extern(i), _) | PathRes::Done(Target::Extern(i)) if self.tables.externs[i as usize].is_std_lib => {
                      segs.remove(0);
-@@ -6668,6 +6932,7 @@ impl Rewrite<'_> {
+@@ -6668,6 +6937,7 @@ impl Rewrite<'_> {
              return;
          }
          let (res, local) = self.resolve(&names, ns, module, scopes);
-+        self.constant_route(&names, res, module, ast);
++        self.export_route(&names, res, module, span, ast);
          if self.std_glob_ambiguous(&names, ns, module, scopes) {
              self.diags.push(crate::resolve::imports::ambiguous_diag(self.interner.get(names[0]), span));
              return;
-@@ -7108,6 +7373,21 @@ impl Rewrite<'_> {
+@@ -7108,6 +7378,21 @@ impl Rewrite<'_> {
      /// before any statement, so both cover the whole block.
      fn stmt_item(&mut self, ast: &mut Ast, idx: u32, module: ModuleId, scopes: &mut Vec<Frame>) {
          let Some(item) = ast.stmt_items.get(idx as usize) else { return };
@@ -26594,7 +26632,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a
          // A nested item binds its name in this block at explicit rank, so
          // an explicit `use` of the same name in the block (either order)
          // is a duplicate. Item-to-item duplicates also fire here; collect
-@@ -8802,7 +9082,7 @@ mod tests {
+@@ -8802,7 +9087,7 @@ mod tests {
          let interner = Interner::default();
          let src = "fn a() { \"x\"; 1.5; }\nmacro_rules! m { () => { (\"y\", 2.5, 'c') } }\nfn b() { \"z\"; }";
          let lexed = lexer::lex(src, FileId(0), 0, &interner).unwrap();
@@ -26603,7 +26641,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a
          let (lo, hi) = macro_tok_range(&lexed.tokens, at);
          let (toks, strings) = own_def_strings(&lexed.tokens[lo..hi], &lexed.strings);
          assert!(strings.len() < lexed.strings.len(), "{strings:?} vs {:?}", lexed.strings);
-@@ -8943,6 +9223,7 @@ mod tests {
+@@ -8943,6 +9228,7 @@ mod tests {
          let root = dir.join("main.rs");
          std::fs::write(&root, text).unwrap();
          let input = CrateInput {
@@ -26611,7 +26649,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a
              root_path: root,
              root_text: text.to_string(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9083,6 +9364,7 @@ mod tests {
+@@ -9083,6 +9369,7 @@ mod tests {
          let known = Known::new(&interner);
          let root = dir.join("main.rs");
          let input = CrateInput {
@@ -26619,7 +26657,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a
              root_path: root.clone(),
              root_text: std::fs::read_to_string(&root).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9116,6 +9398,7 @@ mod tests {
+@@ -9116,6 +9403,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = |dir: &std::path::Path| CrateInput {
@@ -26627,7 +26665,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9200,6 +9483,7 @@ mod tests {
+@@ -9200,6 +9488,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -26635,7 +26673,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9249,6 +9533,7 @@ mod tests {
+@@ -9249,6 +9538,7 @@ mod tests {
              let root = format!("mod m;\n#[path = \"x.rs\"]\nmod {name};\nfn main() {{ println!(\"{{}}\", {name}::v() + {name}::h!()); }}\n");
              std::fs::write(dir.join("main.rs"), &root).unwrap();
              let input = CrateInput {
@@ -26643,7 +26681,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a
                  root_path: dir.join("main.rs"),
                  root_text: root,
                  env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9288,6 +9573,7 @@ mod tests {
+@@ -9288,6 +9578,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -26651,7 +26689,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9328,6 +9614,7 @@ mod tests {
+@@ -9328,6 +9619,7 @@ mod tests {
          let interner: &'static Interner = Box::leak(Box::new(Interner::default()));
          let known: &'static Known = Box::leak(Box::new(Known::new(interner)));
          let input = CrateInput {
@@ -26659,7 +26697,7 @@ index 7dd3e09954baaad15ad4e506d5313b89ae3380b1..95a972560bb7e43077dc986dda60ff4a
              root_path: dir.join("main.rs"),
              root_text: std::fs::read_to_string(dir.join("main.rs")).unwrap(),
              env: CfgEnv::new("", &[], false, ProfileFlags::DEV),
-@@ -9382,6 +9669,8 @@ mod tests {
+@@ -9382,6 +9674,8 @@ mod tests {
              build_check_cfgs: Vec::new(),
              features: Vec::new(),
              deps: Vec::new(),

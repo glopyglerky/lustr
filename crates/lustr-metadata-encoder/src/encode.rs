@@ -309,9 +309,9 @@ pub(crate) fn encode(
             let (kind, krate, target) = match reexport.target {
                 crate::ExportTarget::Function(id) => (11, 0, *public.get(&id).ok_or("reexported function is not public")?),
                 crate::ExportTarget::Constant(slot) if input.constants.get(slot).is_some_and(|c| c.public) => (12, 0, first_const + slot as u32),
-                crate::ExportTarget::ImportedConstant(id) => {
-                    let &(krate, target) = sdk.dependency_constants.get(&id).ok_or("missing constant dependency")?;
-                    (12, krate, target)
+                crate::ExportTarget::ImportedItem(id) => {
+                    let &(kind, krate, target) = sdk.dependency_items.get(&id).ok_or("missing public dependency definition")?;
+                    (kind as u8, krate, target)
                 }
                 crate::ExportTarget::Record(slot) => {
                     let record = input.records.get(slot).ok_or("reexported record is absent")?;

@@ -157,6 +157,12 @@ impl ExecutableImports {
         (0..self.direct).chain(self.indirect.iter().copied()).map(|i| &self.crates[i].definitions)
     }
 
+    pub(super) fn indirect_paths(&self) -> impl Iterator<Item = &Path> {
+        self.crates[self.direct..].iter().flat_map(|item| {
+            std::iter::once(item.input.metadata.artifact.as_path()).chain(item.input.archive.as_deref())
+        })
+    }
+
     fn direct_crates(&self) -> &[CargoCrate] {
         &self.crates[..self.direct]
     }
@@ -230,17 +236,18 @@ fn resolve_graph(
     // metadata graph. Persist the joined DefId alongside the binding so a
     // changed owner invalidates callers even if the numeric slots coincide.
     for from in 0..direct {
-        let pending = std::mem::take(&mut crates[from].definitions.pending_constants);
-        for (alias, dep, index) in pending {
-            let dependency = crates[from].definitions.dependencies.get(dep).ok_or("unknown constant dependency")?;
-            let owner = *indices.get(dependency).ok_or("missing constant dependency")?;
+        let pending = std::mem::take(&mut crates[from].definitions.pending_exports);
+        for (alias, dep, index, kind) in pending {
+            let dependency = crates[from].definitions.dependencies.get(dep).ok_or("unknown export dependency")?;
+            let owner = *indices.get(dependency).ok_or("missing export dependency")?;
             let facts = &crates[owner].definitions.facts;
-            let target = facts.constants.iter().find(|c| c.index == index)
-                .ok_or("constant reexport does not name a public constant in the declared dependency")?;
+            let &(actual, hash) = crates[owner].definitions.public_items.get(&index)
+                .ok_or("reexport does not name a public definition in the declared dependency")?;
+            if kind != actual { return Err("reexport kind differs from the original definition".into()); }
             if owner >= direct { indirect.insert(owner); }
-            let id = def::DefId { krate: facts.index, hash: target.hash };
+            let id = def::DefId { krate: facts.index, hash: def::DefPathHash(hash) };
             Arc::get_mut(&mut crates[from].definitions.facts).ok_or("shared unresolved provider")?
-                .imported_constants.push((alias, id));
+                .imported_exports.push((alias, id));
         }
     }
     for &index in &indirect {
@@ -276,8 +283,8 @@ pub(super) fn mount_owners<'a>(
     let mut deferred = Vec::new();
     for owner in owners {
         let root = owner.mount_owner(tables, interner)?;
-        if !owner.facts.imported_constants.is_empty() {
-            deferred.push((root, &owner.facts.imported_constants));
+        if !owner.facts.imported_exports.is_empty() {
+            deferred.push((root, &owner.facts.imported_exports));
         }
     }
     for (root, aliases) in deferred {

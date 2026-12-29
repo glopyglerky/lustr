@@ -7365,6 +7365,15 @@ fn cargo_native_proof_record_cannot_overwrite_inputs_or_outputs() {
         assert_eq!(std::fs::read(&archive).unwrap(), bytes);
         assert_eq!(std::fs::read_to_string(&source).unwrap(), changed);
     }
+    let interrupted = f.root.join("interrupted.jsonl");
+    let fragment = b"{\"schema\":";
+    std::fs::write(&interrupted, fragment).unwrap();
+    let failed = f.invoke("interrupted", &mut compile(&interrupted));
+    assert!(!failed.status.success(), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("incomplete verification record")
+         || String::from_utf8_lossy(&failed.stdout).contains("incomplete verification record"));
+    assert_eq!(std::fs::read(&interrupted).unwrap(), fragment);
+    assert_eq!(std::fs::read(&archive).unwrap(), bytes);
     f.succeeds("repair", &mut compile(&record));
     assert_ne!(std::fs::read(&archive).unwrap(), bytes);
     assert_eq!(std::fs::read_to_string(&record).unwrap().lines().count(), 2);
@@ -7712,5 +7721,47 @@ fn cargo_native_multihop_exports_retain_identity_through_library_consumers() {
         let error = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(101), "{error}");
         assert!(error.contains("leaf"), "{error}");
+    }
+}
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_export_graph_preserves_generic_types_and_function_owners() {
+    let f = Fixture::new("foreign-exports");
+    f.source("Cargo.toml", "[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\napi={path='api'}\n");
+    f.source("api/Cargo.toml", "[package]\nname='api'\nversion='0.1.0'\nedition='2024'\n[dependencies]\nmodel={path='../model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("model/src/lib.rs", r#"#![no_std]
+pub struct Pair<T> { pub left: T, pub right: T }
+pub fn mask(n: u64) -> u64 { n ^ 19 }
+pub fn keep(n: u64) -> u64 { n }
+"#);
+    let main = f.source("src/main.rs", r#"fn pick(pair: api::Record<u64>) -> u64 { api::convert(pair.left) }
+fn main() { println!("{}", pick(api::Record { left: 57, right: 2 })); }
+"#);
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    for (target, expected) in [("mask", b"42\n"), ("keep", b"57\n")] {
+        f.source("api/src/lib.rs", &format!("#![no_std]\npub use model::Pair as Record;\npub use model::{target} as convert;\n"));
+        f.succeeds(&format!("{target}-check"), f.native_cargo().args(["check", "--offline"]));
+        let built = f.succeeds(&format!("{target}-build"),
+            f.native_cargo().args(["build", "--offline", "--message-format=json"]));
+        let archive = cargo_library_archive(&built, "api");
+        let leaf = cargo_library_archive(&built, "model");
+        let reader = f.root.join("independent");
+        f.succeeds(&format!("{target}-compile"), Command::new(&sdk).env_remove("LD_LIBRARY_PATH")
+            .arg("--edition=2024").arg(&main)
+            .arg("--extern").arg(format!("api={}", archive.display()))
+            .arg("--extern").arg(format!("api={}", archive.with_extension("rmeta").display()))
+            .arg("-L").arg(format!("dependency={}", leaf.parent().unwrap().display())).arg("-o").arg(&reader));
+        for (who, exe) in [("native", f.root.join("target/debug/app")), ("sdk", reader)] {
+            assert_eq!(f.succeeds(&format!("{target}-{who}"), &mut Command::new(exe)).stdout, expected);
+        }
+    }
+    f.source("src/main.rs", "fn main() { let x: api::Record<bool> = api::Record { left: 57, right: 2 }; }\n");
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("types-{op}"), f.native_cargo().args([op, "--offline"]));
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{error}");
+        assert!(error.contains("bool"), "{error}");
     }
 }

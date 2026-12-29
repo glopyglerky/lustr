@@ -6842,17 +6842,22 @@ impl Rewrite<'_> {
     // The final DefId belongs to the leaf, whereas Cargo's unused-extern
     // lint concerns the direct dependency that provided this binding. Save
     // the resolved route on the same AST chunk as the rewritten expression.
-    fn constant_route(&self, names: &[Sym], res: PathRes, module: ModuleId, ast: &mut Ast) {
+    fn export_route(&self, names: &[Sym], res: PathRes, module: ModuleId, span: Span, ast: &mut Ast) {
         if self.tables.executable_import_uses.is_none() { return; }
         let ([first, name], PathRes::Done(Target::Def(id))) = (names, res) else { return; };
-        if self.tables.def_info.get(&id).is_none_or(|info| info.kind != ResKind::Const) { return; }
+        let namespace = match self.tables.def_info.get(&id).map(|info| info.kind) {
+            Some(ResKind::Const | ResKind::Fn) => Namespace::Value,
+            Some(ResKind::Adt) => Namespace::Type,
+            _ => return,
+        };
         if let Some(index) = self.tables.extern_by_name(module, self.interner.get(*first)) {
             let owner = &self.tables.externs[index as usize];
-            if let Some(root) = owner.root_module
-                && let Some(BindState::One(binding)) = self.tables.lookup(root, Namespace::Value, *name)
+            if owner.def.krate != id.krate
+                && let Some(root) = owner.root_module
+                && let Some(BindState::One(binding)) = self.tables.lookup(root, namespace, *name)
                 && matches!(binding.target, Target::Def(bound) if bound == id)
             {
-                ast.constant_routes.push(owner.def.krate);
+                ast.export_routes.push((span, Some(owner.def.krate)));
             }
         }
     }
@@ -6886,7 +6891,7 @@ impl Rewrite<'_> {
                 return;
             }
             let res = self.tables.resolve_path(module, &names[1..], ns, PathMode::Lexical, true, self.interner);
-            self.constant_route(&names[1..], res, module, ast);
+            self.export_route(&names[1..], res, module, span, ast);
             match res {
                 PathRes::Partial(Target::Extern(i), _) | PathRes::Done(Target::Extern(i)) if self.tables.externs[i as usize].is_std_lib => {
                     segs.remove(0);
@@ -6932,7 +6937,7 @@ impl Rewrite<'_> {
             return;
         }
         let (res, local) = self.resolve(&names, ns, module, scopes);
-        self.constant_route(&names, res, module, ast);
+        self.export_route(&names, res, module, span, ast);
         if self.std_glob_ambiguous(&names, ns, module, scopes) {
             self.diags.push(crate::resolve::imports::ambiguous_diag(self.interner.get(names[0]), span));
             return;

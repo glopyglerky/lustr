@@ -6,7 +6,7 @@ use lustr_metadata_encoder as metadata;
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 use std::{collections::BTreeMap,fs,io::Write,path::{Path,PathBuf},sync::{Arc,OnceLock,atomic::{AtomicU64,Ordering}}};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 #[path="unit_publication.rs"]
 mod publication;
 #[path="public_library_import.rs"]
@@ -109,6 +109,8 @@ fn require_verified(import: &imports::Import, archive: Option<&[u8]>) -> Result<
 /// generation read back from a shared output pathname.
 struct ProofRecord {
     file: fs::File,
+    target: PathBuf,
+    offset: u64,
     line: Vec<u8>,
 }
 
@@ -116,7 +118,7 @@ impl ProofRecord {
     fn prepare<'a>(
         req: &'a driver::Request, proof: &driver::purity::Certificate,
         source_sha256: &str, inputs: &[VerifiedInput], digests: &[String],
-        outputs: impl IntoIterator<Item = &'a Path>,
+        protected_paths: impl IntoIterator<Item = &'a Path>,
     ) -> Result<Option<Self>, String> {
         let Some((_, path)) = req.client.env.iter().flatten().find(|(k, _)| k == "LUSTR_PROOF_PATH")
             else { return Ok(None); };
@@ -139,16 +141,23 @@ impl ProofRecord {
             .chain(key.executable_dependencies.iter().flatten().flat_map(|input| {
                 std::iter::once(input.metadata.artifact.as_path()).chain(input.archive.as_deref())
             }));
-        for other in outputs.into_iter().chain([req.file.as_path()]).chain(externs) {
+        for other in protected_paths.into_iter().chain([req.file.as_path()]).chain(externs) {
             if canonical(other)? == target || previous.is_some_and(|id|
                 fs::metadata(other).is_ok_and(|m| (m.dev(), m.ino()) == id)) {
                 return Err("verification record aliases a compiler input or output".into());
             }
         }
-        let file = fs::OpenOptions::new().create(true).append(true).open(&target).map_err(failure)?;
-        let open = file.metadata().map_err(failure)?;
-        if !open.is_file() || open.nlink() != 1 || previous.is_some_and(|id| id != (open.dev(), open.ino())) {
-            return Err("verification record has multiple links or changed during preparation".into());
+        let file = fs::OpenOptions::new().create(true).read(true).append(true).open(&target).map_err(failure)?;
+        // Serialize from the tail check through the append. Releasing this
+        // lock during publication could join a later record to a torn one.
+        file.lock().map_err(failure)?;
+        let offset = Self::current_length(&file, &target, previous)?;
+        if offset != 0 {
+            let mut tail = [0];
+            file.read_exact_at(&mut tail, offset - 1).map_err(failure)?;
+            if tail != [b'\n'] {
+                return Err("incomplete verification record at end of proof log".into());
+            }
         }
         let mut line = serde_json::to_vec(&json!({
             "schema": "lustr-purity-v1", "crate": req.session.library.as_ref().unwrap().crate_name,
@@ -163,15 +172,32 @@ impl ProofRecord {
             "scope": "scalar-ir-total-pure", "backend_verified": false,
         })).map_err(|e| format!("encode verification record: {e}"))?;
         line.push(b'\n');
-        Ok(Some(Self { file, line }))
+        Ok(Some(Self { file, target, offset, line }))
+    }
+
+    fn current_length(file: &fs::File, path: &Path, previous: Option<(u64, u64)>) -> Result<u64, String> {
+        let failure = |e| format!("inspect verification record: {e}");
+        let open = file.metadata().map_err(failure)?;
+        let named = fs::symlink_metadata(path).map_err(failure)?;
+        let id = (open.dev(), open.ino());
+        if !open.is_file() || open.nlink() != 1 || id != (named.dev(), named.ino())
+            || previous.is_some_and(|expected| id != expected) {
+            return Err("verification record has multiple links or changed during preparation".into());
+        }
+        Ok(open.len())
     }
 
     fn commit(mut self) -> Result<(), String> {
-        // Multiple compiler processes may share one Cargo proof log. Release
-        // the lock on close, including any early return on an I/O error.
-        self.file.lock().and_then(|()| self.file.write_all(&self.line))
-            .and_then(|()| self.file.sync_data())
-            .map_err(|e| format!("write verification record: {e}"))
+        if Self::current_length(&self.file, &self.target, None)? != self.offset {
+            return Err("verification record length changed during publication".into());
+        }
+        let failure = |e| format!("write verification record: {e}");
+        self.file.write_all(&self.line).and_then(|()| self.file.sync_data()).map_err(failure)?;
+        if self.offset == 0 {
+            let parent = self.target.parent().ok_or("missing verification directory")?;
+            fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(failure)?;
+        }
+        Ok(())
     }
 }
 
@@ -526,7 +552,7 @@ impl Owner {
             // A folded imported constant leaves no call or relocation.
             // Carry its checked dependency into linting and the metadata SDK.
             let used: std::collections::BTreeSet<_> = functions.iter().flat_map(|f| f.calls().iter().copied())
-                .chain(state.constant_inputs()).map(|id| id.krate).chain(state.import_routes()).collect();
+                .chain(state.definition_inputs()).map(|id| id.krate).chain(state.import_routes()).collect();
             let base = if state.standard {
                 self.installed.standard.as_deref().ok_or("standard metadata SDK receipt is not installed")?
             } else { &self.installed.sdk };
@@ -596,7 +622,9 @@ impl Owner {
                 let hashes = published.iter().map(|bytes| hash(bytes)).collect::<Vec<_>>();
                 let record = ProofRecord::prepare(req, proof,
                     verified_source.as_deref().ok_or("missing verified library input")?,
-                    &verified_inputs, &hashes, paths.iter().map(PathBuf::as_path))?;
+                    &verified_inputs, &hashes, paths.iter().map(PathBuf::as_path)
+                        .chain(self.imported.iter().flat_map(|group| group.crates[group.direct..].iter())
+                            .map(|item| Path::new(&item.artifact_identity))))?;
                 Some((hashes, record))
             } else { None };
             let matches=paths.iter().zip(expected).all(|(path,&bytes)|fs::read(path).is_ok_and(|old|old==bytes));
@@ -830,7 +858,7 @@ impl Owner {
                     ProofRecord::prepare(req, &proof,
                         verified_source.as_deref().ok_or("missing verified executable input")?,
                         &verified_inputs, &[digest], dependencies.iter().chain([&output]).chain(inputs.iter().skip(1))
-                            .map(PathBuf::as_path))?
+                            .map(PathBuf::as_path).chain(executable.indirect_paths()))?
                 } else { None };
                 let published = if let Some(dependencies) = &dependencies {
                     let dep = stage.join(key.dep_info_name());

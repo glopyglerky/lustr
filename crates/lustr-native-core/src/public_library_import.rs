@@ -15,7 +15,7 @@ use crate::{
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
     ty::{self, TyIntern},
 };
-use lustr_metadata_encoder::{IntegerType, Sdk, read_executable_crate, read_link_crate};
+use lustr_metadata_encoder::{IntegerType, Sdk, PublicKind, read_executable_crate, read_link_crate};
 
 use super::{Installed, Stamp, metadata_query::MetadataReader, stamp};
 
@@ -68,7 +68,8 @@ pub(super) struct Import {
     pub(super) requires_abort: bool,
     pub(super) code_free: bool,
     pub(super) dependencies: Vec<Identity>,
-    pub(super) pending_constants: Vec<(String, usize, u32)>,
+    pub(super) pending_exports: Vec<(String, usize, usize, PublicKind)>,
+    pub(super) public_items: std::collections::BTreeMap<usize, (PublicKind, u64)>,
     pub(super) artifact_identity: String,
     pub(super) metadata: Arc<[u8]>,
     pub(super) embedded_archive: Option<Arc<[u8]>>,
@@ -145,7 +146,7 @@ impl Import {
             }
             let facts = Arc::new(CargoDefinitions {
                 alias: request.alias.clone(), crate_name: interface.name.clone(), stable: interface.stable,
-                index, functions: interface.functions, constants: Vec::new(), reexports: Vec::new(), imported_constants: Vec::new(), transitive: false, records: Vec::new(), projection: None,
+                index, functions: interface.functions, constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), transitive: false, records: Vec::new(), projection: None,
             });
             return Ok(Self {
                 facts, stamp: observed,
@@ -154,7 +155,7 @@ impl Import {
                 code_free: false,
                 // Original Rust loaded these standard dependencies from the SDK.
                 // They remain bound as inputs and introduce no native user modules.
-                dependencies: Vec::new(), pending_constants: Vec::new(),
+                dependencies: Vec::new(), pending_exports: Vec::new(), public_items: Default::default(),
                 artifact_identity: path.to_str().ok_or("extern metadata path is not Unicode")?.into(),
                 metadata: bytes,
                 embedded_archive: None,
@@ -241,10 +242,10 @@ impl Import {
             stable: def::StableCrateHash(leaf.stable_id),
             index,
             functions,
-            imported_constants: Vec::new(), transitive: false,
+            imported_exports: Vec::new(), transitive: false,
             reexports: leaf.reexports.iter().map(|&(name, hash)| (name.into(), def::DefPathHash(hash))).collect(),
             constants: leaf.constants.iter().map(|c| driver::imports::ScalarConstant {
-                index: c.index, name: c.name.into(), hash: def::DefPathHash(c.path_hash),
+                name: c.name.into(), hash: def::DefPathHash(c.path_hash),
                 ty: native_scalar_type(c.ty), bits: c.bits,
             }).collect(),
             records,
@@ -257,7 +258,8 @@ impl Import {
                 requires_abort: leaf.requires_abort,
                 code_free,
                 dependencies,
-                pending_constants: leaf.imported_constants.iter().map(|&(name, dep, slot)| (name.into(), dep, slot)).collect(),
+                pending_exports: leaf.imported_exports.iter().map(|&(name, dep, slot, kind)| (name.into(), dep, slot, kind)).collect(),
+                public_items: leaf.public_items,
                 artifact_identity: path.to_str().ok_or("extern metadata path is not Unicode")?.into(),
                 metadata: if from_archive { Arc::from(data) } else { bytes.clone() },
                 embedded_archive: from_archive.then_some(bytes),
@@ -470,15 +472,7 @@ impl Import {
         }
         for (alias, hash) in &self.facts.reexports {
             let id = def::DefId { krate: self.facts.index, hash: *hash };
-            let binding = Bind { target: Target::Def(id), vis: VisKind::Pub, rank: 2, def_module: root };
-            let ns = match tables.def_info.get(&id).map(|info| info.kind) {
-                Some(ResKind::Adt) => Namespace::Type,
-                Some(ResKind::Fn | ResKind::Const) => Namespace::Value,
-                _ => return Err(Self::failure("missing extern reexport target")),
-            };
-            if !matches!(tables.insert(root, ns, interner.intern(alias), binding), InsertOut::Changed) {
-                return Err(Self::failure("extern reexport conflicts with an existing binding"));
-            }
+            Self::mount_export(tables, interner, root, alias, id)?;
         }
         for record in &self.facts.records {
             let id = def::DefId { krate: self.facts.index, hash: record.hash };
@@ -493,11 +487,16 @@ impl Import {
     pub(super) fn mount_export(tables: &mut ResolvedTables, interner: &Interner, root: ty::defs::ModuleId,
         alias: &str, id: def::DefId) -> Result<(), Diag>
     {
-        let Some(info) = tables.def_info.get(&id) else { return Err(Self::failure("missing constant reexport owner")); };
+        let Some(info) = tables.def_info.get(&id) else { return Err(Self::failure("missing reexport owner")); };
         let binding = Bind { target: Target::Def(id), vis: VisKind::Pub, rank: 2, def_module: info.module };
-        if info.kind != ResKind::Const || !matches!(info.vis, VisKind::Pub)
-            || !matches!(tables.insert(root, Namespace::Value, interner.intern(alias), binding), InsertOut::Changed) {
-            return Err(Self::failure("invalid imported constant reexport"));
+        let ns = match info.kind {
+            ResKind::Adt => Namespace::Type,
+            ResKind::Fn | ResKind::Const => Namespace::Value,
+            _ => return Err(Self::failure("unrepresented extern reexport target")),
+        };
+        if !matches!(info.vis, VisKind::Pub)
+            || !matches!(tables.insert(root, ns, interner.intern(alias), binding), InsertOut::Changed) {
+            return Err(Self::failure("invalid imported reexport"));
         }
         Ok(())
     }

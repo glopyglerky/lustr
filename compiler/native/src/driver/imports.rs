@@ -29,7 +29,7 @@ pub struct CargoDefinitions {
     pub constants: Vec<ScalarConstant>,
     pub reexports: Vec<(String, def::DefPathHash)>,
     /// The original owner is resolved before retaining a declaration generation.
-    pub imported_constants: Vec<(String, def::DefId)>,
+    pub imported_exports: Vec<(String, def::DefId)>,
     pub transitive: bool,
     pub records: Vec<RecordDefinition>,
     pub projection: Option<ProjectionDefinition>,
@@ -39,7 +39,6 @@ pub struct CargoDefinitions {
 /// the provider's exported names and type signatures did not change.
 #[derive(PartialEq, Eq)]
 pub struct ScalarConstant {
-    pub index: u32,
     pub name: String,
     pub hash: def::DefPathHash,
     pub ty: ScalarType,

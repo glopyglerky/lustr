@@ -2949,7 +2949,7 @@ impl PreparedRequest<'_> {
         }) { return None; }
         let mut used = program.resolved.as_ref()?.executable_import_uses.clone()?;
         used.extend(program.const_imports.iter().copied());
-        used.extend(program.ast.constant_routes.iter().copied());
+        used.extend(program.ast.export_routes.iter().filter_map(|&(_, owner)| owner));
         let caches = &self.session.caches;
         for &slot in &self.session.front.fn_slot {
             if let Some(Some(reads)) = caches.slot_reads.get(slot as usize) {

@@ -246,7 +246,7 @@ pub fn shift_ast(ast: &mut Ast, edit: Edit, ranges: Option<&FileRanges>, ctxts: 
 /// and `extras` changes nothing.
 pub fn shift_ast_extras(ast: &mut Ast, edit: Edit, ranges: Option<&FileRanges>, extras: &ExtraNodes, ctxts: &mut FxMap<u32, CtxtId>) -> usize {
     let mut w = Walk { edit, ctxts: std::mem::take(ctxts), visited: 0, probe: None };
-    let Ast { inner_attrs, items, stmt_items, exprs, expr_spans, pats, pat_spans, tys, ty_spans, blocks, use_traits, .. } = ast;
+    let Ast { inner_attrs, items, stmt_items, exprs, expr_spans, pats, pat_spans, tys, ty_spans, blocks, use_traits, export_routes, .. } = ast;
     let all = |n: usize| vec![0..n];
     let pick = |n: usize, f: fn(&FileRanges) -> &Vec<Range<usize>>| ranges.map_or_else(|| all(n), |r| f(r).clone());
     // The extra nodes of one arena that the picked ranges do not cover.
@@ -287,6 +287,9 @@ pub fn shift_ast_extras(ast: &mut Ast, edit: Edit, ranges: Option<&FileRanges>, 
     for (s, _) in use_traits.iter_mut() {
         w.sp(s);
     }
+    for (s, owner) in export_routes {
+        if owner.is_some() { w.sp(s); }
+    }
     *ctxts = w.ctxts;
     w.visited
 }
@@ -309,6 +312,9 @@ pub fn blank_nodes_extras(ast: &mut Ast, file: FileId, (lo, hi): (u32, u32), ran
         let s = if s.ctxt == CtxtId::ROOT { *s } else { crate::diag::call_site_span(*s) };
         s.file == file && lo <= s.lo && s.hi <= hi
     };
+    for (site, owner) in &mut ast.export_routes {
+        if owner.is_some() && inside(site) { *owner = None; }
+    }
     let all = |n: usize| vec![0..n];
     let pick = |n: usize, f: fn(&FileRanges) -> &Vec<Range<usize>>| ranges.map_or_else(|| all(n), |r| f(r).clone());
     let extra = |picked: &[Range<usize>], xs: &[usize]| -> Vec<usize> {

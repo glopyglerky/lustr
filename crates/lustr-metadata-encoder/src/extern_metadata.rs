@@ -222,11 +222,30 @@ pub struct RecordDefinition<'a> {
 
 #[derive(Debug)]
 pub struct ScalarConstant<'a> {
-    pub index: u32,
     pub name: &'a str,
     pub path_hash: u64,
     pub ty: crate::ScalarType,
     pub bits: u64,
+}
+
+/// Pinned Res::Def tags. These differ from the DefKind table encodings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum PublicKind {
+    Record = 1,
+    Function = 11,
+    Constant = 12,
+}
+
+impl PublicKind {
+    fn decode(tag: u8) -> Option<Self> {
+        match tag {
+            1 => Some(Self::Record),
+            11 => Some(Self::Function),
+            12 => Some(Self::Constant),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -236,7 +255,9 @@ pub struct ScalarCrate<'a> {
     /// Root aliases reference existing definitions, never new symbols.
     pub reexports: Vec<(&'a str, u64)>,
     /// Deferred joins to the validated dependency list and its original DefIndex.
-    pub imported_constants: Vec<(&'a str, usize, u32)>,
+    pub imported_exports: Vec<(&'a str, usize, usize, PublicKind)>,
+    /// Public root definitions keyed by their actual metadata DefIndex.
+    pub public_items: BTreeMap<usize, (PublicKind, u64)>,
     pub name: &'a str,
     pub stable_id: u64,
     pub svh: [u8; 16],
@@ -649,7 +670,7 @@ fn read_index<'a>(bytes: &'a [u8], sdk: &Sdk, link: bool) -> Option<IndexedCrate
     (count == 2 && Read::new(data, mitigations).take(6)? == [0, 1, 0, 1, 0, 0]).then_some(())?;
     // No special runtime roles or specialization, symbol ABI is original V0.
     (r.take(8)? == [0, 0, 0, 0, 0, 0, 1, 0] && r.at == unhashed).then_some(())?;
-    let identity = ScalarCrate { code_free: false, constants: Vec::new(), reexports: Vec::new(), imported_constants: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), records: Vec::new(), dependencies };
+    let identity = ScalarCrate { code_free: false, public_items: BTreeMap::new(), constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), records: Vec::new(), dependencies };
     Some(IndexedCrate { identity, data, tables, traits, trait_impls })
 }
 
@@ -726,12 +747,12 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                     private_constants += 1;
                     continue;
                 }
-                public_targets.insert(index, (12, path_hash));
-                constants.push(ScalarConstant { index: index.try_into().ok()?, name, path_hash, ty, bits: *bits });
+                public_targets.insert(index, (PublicKind::Constant, path_hash));
+                constants.push(ScalarConstant { name, path_hash, ty, bits: *bits });
             }
             [12] => {
                 if let Some(function) = read_scalar_function(&krate, index)? {
-                    public_targets.insert(index, (11, function.path_hash));
+                    public_targets.insert(index, (PublicKind::Function, function.path_hash));
                     names.insert(function.name).then_some(())?;
                     functions.push(function);
                 }
@@ -739,7 +760,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
             [2] => {
                 let record = read_record(&krate, index, &mut indices, &mut ordinals, sdk, &mut fields)?;
                 type_names.insert(record.name).then_some(())?;
-                public_targets.insert(index, (1, record.path_hash));
+                public_targets.insert(index, (PublicKind::Record, record.path_hash));
                 records.push(record);
             }
             _ => return None,
@@ -762,7 +783,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
             (tag & 3 == 3 && (1..=8).contains(&width)).then_some(())?;
             child.take(width)?;
             (child.byte()? == 0).then_some(())?; // Res::Def
-            let kind = child.byte()?;
+            let kind = PublicKind::decode(child.byte()?)?;
             let origin = child.leb()?;
             let target = child.leb()?;
             let expected = if origin == 0 {
@@ -772,13 +793,12 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
             } else {
                 let dep = krate.identity.dependencies.iter().position(|d| d.ordinal == origin)?;
                 (target != 0).then_some(())?;
-                krate.identity.imported_constants.push((alias, dep, target.try_into().ok()?));
-                12
+                krate.identity.imported_exports.push((alias, dep, target, kind));
+                kind
             };
-            let namespace = if expected == 1 { &mut type_names } else { &mut names };
+            let namespace = if expected == PublicKind::Record { &mut type_names } else { &mut names };
             namespace.insert(alias).then_some(())?;
-            // Single-hop public uses only. A foreign DefIndex must still join
-            // its owner through the executable's exact dependency graph.
+            // Foreign kinds and indices must still join the exact owning node.
             (kind == expected && child.take(3)? == [0, 1, 0]).then_some(())?;
             let usage = child.local_def()?;
             let mut key = krate.record("def_keys", usage)?;
@@ -789,7 +809,8 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                 && krate.value("def_path_hashes", usage)? == path.to_le_bytes()).then_some(())?;
         }
     }
-    (child_count > 0 || !krate.identity.imported_constants.is_empty()).then_some(())?;
+    (child_count > 0 || !krate.identity.imported_exports.is_empty()).then_some(())?;
+    krate.identity.public_items = public_targets;
     krate.identity.constants = constants;
     (data_items == 0 || !functions.is_empty() || data_items == child_count).then_some(())?;
     if ordinals.iter().copied().ne(0..ordinals.len() as u32) { return None; }

@@ -1128,12 +1128,12 @@
     "production_source_authored": true
   },
   "adapted_sources_sha256": {
-    "src/encode.rs": "c705c3e3d3e9f023bc9bf0d9a18c3a0db82bc9cef2fb6f9c0918766c0f6dbdfa",
+    "src/encode.rs": "d76219ba20bd5feb168e5e0faf91e4c4d2cbd017f382af38b70837c8d8d2e677",
     "src/encode_projection.rs": "24ae70000da53df79375d74eb64de5d91259e940312d71035ada1a30b6c89997",
-    "src/extern_metadata.rs": "dfde44722d80d6b7e33860293c8ad91fdeac9cb7caa90ebfda57e1cd5fae4d2c",
+    "src/extern_metadata.rs": "05cda6ea0bd645899dd247d1dbc41056cf1d02f9926fe4038aa6e2224089cc8e",
     "src/identity.rs": "7dbe417afa4e1b20825559daad253d37f308df7dcf467c4eb2db13cc0a67d1a0",
-    "src/lib.rs": "12dd1bf198294f4a6dbe359e763ecebf39e91c6b6af5bf0fba8093db9df42194",
-    "src/sdk.rs": "ec578a5ee8efff0005792ec9df009808fe9c63c28bcb24f4107f5107ea905538",
+    "src/lib.rs": "09cf6d53a925e7a1f3b54d77c924dfed58dd3527f9a082451f78dc311b2863c0",
+    "src/sdk.rs": "4af4217c957b16f72fe392bfa8398680b84caa3fef39b2d6892afe41bae750b6",
     "src/table.rs": "5ad2fa46decc550bfd5f7d23cc051c7087d4ef1f5b361b154630c122097c92bb",
     "src/upstream/codec.rs": "916922c930d3dc46c7003d65d920b6c84efa780ac5b0c06eec1586ead0216a7a",
     "src/upstream/int_overflow.rs": "bf1667be8b077b770ecc1850c3bc141dc685f4b3f2470009dc2e062ef08ca0ae",

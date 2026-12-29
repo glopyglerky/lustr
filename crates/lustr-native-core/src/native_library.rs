@@ -73,7 +73,7 @@ pub(crate) struct State {
 #[derive(Clone)]
 pub(crate) struct Completed {
     pub functions: Arc<Vec<Function>>,
-    constant_inputs: Arc<BTreeSet<def::DiskDefId>>,
+    definition_inputs: Arc<BTreeSet<def::DiskDefId>>,
     import_routes: Arc<BTreeSet<def::StableCrateHash>>,
     types: Option<Arc<completion::Types>>,
 }
@@ -153,9 +153,9 @@ impl State {
         (*generation == self.generation).then_some(definitions.functions.as_slice())
     }
 
-    pub(crate) fn constant_inputs(&self) -> impl Iterator<Item = def::DiskDefId> + '_ {
+    pub(crate) fn definition_inputs(&self) -> impl Iterator<Item = def::DiskDefId> + '_ {
         self.completed.iter().filter(|(generation, _)| *generation == self.generation)
-            .flat_map(|(_, definitions)| definitions.constant_inputs.iter().copied())
+            .flat_map(|(_, definitions)| definitions.definition_inputs.iter().copied())
     }
 
     pub(crate) fn import_routes(&self) -> impl Iterator<Item = def::StableCrateHash> + '_ {
@@ -492,7 +492,7 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
     // fresh representable generations need cloned body or dependency facts.
     let materialize = cached.is_none() && unsupported.is_none();
     let mut bodies = if materialize { Vec::with_capacity(providers.len()) } else { Vec::new() };
-    let mut constant_inputs = BTreeSet::new();
+    let mut definition_inputs = BTreeSet::new();
     let track_constants = materialize && !p.imported_crates.is_empty() && p.const_defs.iter().any(|id| id.krate != p.krate);
     for ProviderBody { local: id, definition: disk, slot, head, body } in providers {
         let f = &p.fns[id.0 as usize];
@@ -517,7 +517,7 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
                 };
                 if let Some(&krate) = p.imported_crates.get(&def.krate)
                     && p.const_by_def(def).is_some() {
-                    constant_inputs.insert(def::DiskDefId { krate, hash: def.hash });
+                    definition_inputs.insert(def::DiskDefId { krate, hash: def.hash });
                 }
             }
         }
@@ -545,11 +545,11 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
         return Ok(definitions.clone());
     }
     let types = completion::complete_types(p, map, source)?.map(Arc::new);
-    // An exported constant dependency is live even in a code-free library.
+    // An exported dependency is live even in a code-free library.
     if let Some(completion::Types::Items { reexports, .. }) = types.as_deref() {
         for export in reexports {
-            if let completion::ExportTarget::ImportedConstant(id) = export.target {
-                constant_inputs.insert(id);
+            if let completion::ExportTarget::ImportedItem(id) = export.target {
+                definition_inputs.insert(id);
             }
         }
     }
@@ -568,9 +568,9 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
     // An extern path can first cross a facade before reaching the original
     // definition. Retain both the import route and the definition owner.
     let import_routes = p.resolved.iter().flat_map(|tables| tables.executable_import_uses.iter().flatten())
-        .chain(&p.ast.constant_routes)
+        .chain(p.ast.export_routes.iter().filter_map(|(_, owner)| owner.as_ref()))
         .filter_map(|id| p.imported_crates.get(id).copied()).collect();
-    Ok(Completed { functions: Arc::new(functions), types, constant_inputs: Arc::new(constant_inputs),
+    Ok(Completed { functions: Arc::new(functions), types, definition_inputs: Arc::new(definition_inputs),
         import_routes: Arc::new(import_routes) })
 }
 

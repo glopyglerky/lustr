@@ -502,7 +502,7 @@ impl driver::imports::Definitions for Provider {
             stable: self.stable,
             index: self.root.krate,
             functions,
-            constants: Vec::new(), reexports: Vec::new(), imported_constants: Vec::new(), transitive: false,
+            constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), transitive: false,
             records: Vec::new(),
             projection: None,
         })])

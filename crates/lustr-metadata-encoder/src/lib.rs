@@ -35,7 +35,7 @@ mod upstream {
 use alloc::{collections::{BTreeMap, BTreeSet}, string::String, vec::Vec};
 
 pub use extern_metadata::{
-    ProjectionDefinitions, ScalarCrate, archive_metadata_matches, archive_object_members,
+    ProjectionDefinitions, PublicKind, ScalarCrate, archive_metadata_matches, archive_object_members,
     read_executable_crate, read_link_crate, read_scalar_crate,
 };
 pub use sdk::{ScalarImport, Sdk, SdkDependency};
@@ -73,7 +73,7 @@ pub enum ExportTarget {
     Function(NativeId),
     Constant(usize),
     Record(usize),
-    ImportedConstant(NativeId),
+    ImportedItem(NativeId),
 }
 
 /// A checked, evaluated root constant with no runtime initializer.
@@ -651,6 +651,11 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         let item = &export.definition;
         let fresh = match export.target {
             ExportTarget::Record(_) => record_names.insert(&item.name),
+            ExportTarget::ImportedItem(id) => match sdk.dependency_items.get(&id) {
+                Some((PublicKind::Record, _, _)) => record_names.insert(&item.name),
+                Some(_) => names.insert((None, &item.name)),
+                None => return Err(failure("reexport is absent from the dependency context")),
+            },
             _ => names.insert((None, &item.name)),
         };
         if projection.is_some() || !named(item) || !fresh || item.span.lo < previous {
@@ -746,7 +751,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     for function in input.functions {
         let mut calls = BTreeSet::new();
         for called in &function.calls {
-            if (!definitions.contains_key(called) && !sdk.dependency_functions.contains(called)) || !calls.insert(called) {
+            if (!definitions.contains_key(called) && !matches!(sdk.dependency_items.get(called), Some((PublicKind::Function, _, _)))) || !calls.insert(called) {
                 return Err(failure("call edge is foreign or duplicated"));
             }
         }
