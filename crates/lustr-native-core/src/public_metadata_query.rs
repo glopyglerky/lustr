@@ -110,7 +110,7 @@ fn decode(output: &[u8], artifact: &[u8], mut sdk_inputs: BTreeMap<PathBuf, Stam
     for _ in 0..reader.count(65_535)? {
         let function = reader.text()?;
         let hash = def::DefPathHash(u64::from_le_bytes(reader.bytes()?));
-        let parameters = (0..reader.count(64)?).map(|_| reader.integer().map(crate::driver::imports::ScalarType::Integer)).collect::<Option<Vec<_>>>()?;
+        let parameters = (0..reader.count(64)?).map(|_| reader.integer().map(crate::driver::imports::ScalarType::Integer).map(crate::driver::imports::InputType::Value)).collect::<Option<Vec<_>>>()?;
         let result = crate::driver::imports::ScalarType::Integer(reader.integer()?);
         let symbol = reader.text()?;
         if !identifier(function) || !identifier(symbol) || !names.insert(function) || !definitions.insert(hash) {

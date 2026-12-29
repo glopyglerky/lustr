@@ -229,7 +229,7 @@ pub struct ScalarFunction<'a> {
     pub const_body: Option<crate::ScalarBody>,
     pub impl_ordinal: u32,
     pub name: &'a str,
-    pub parameters: Vec<crate::ScalarType>,
+    pub parameters: Vec<crate::InputType<crate::ScalarType>>,
     pub result: crate::ScalarType,
     pub path_hash: u64,
 }
@@ -1526,14 +1526,27 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Re
         module.map_or(krate.identity.stable_id, |m| m.2)
     };
     let constness = krate.value::<1>("constness", index)?;
-    (generics.take(6)? == [0; 6] && clauses.byte()? == 0).then_some(())?;
+    (generics.take(5)? == [0; 5] && clauses.byte()? == 0).then_some(())?;
+    let late = generics.byte()?;
+    if late == 1 { generics.skip_span()?; }
     let mut codegen = krate.record("codegen_fn_attrs", index)?;
     // Both the default and InlineAttr::Never use the existing out-of-line call.
     (codegen.byte()? == 0 && matches!(codegen.byte()?, 0 | 3)
         && codegen.take(11)? == [0; 11] && codegen.byte()? == 2
         && codegen.take(6)? == [0; 6]).then_some(())?;
     let mut signature = krate.record("fn_sig", index)?;
-    (signature.leb()? == 0).then_some(())?;
+    // Check both copies of the binder. Unknown lifetime relationships
+    // cannot be erased to independent inputs on import.
+    let binders = signature.leb()?;
+    (binders <= 64 && late == u8::from(binders != 0)).then_some(())?;
+    if binders != 0 {
+        let mut item = krate.record("type_of", index)?;
+        (item.byte()? == 13 && item.local_def()? == index && item.leb()? == binders).then_some(())?;
+        for _ in 0..binders {
+            (signature.take(2)? == [1, 0] && item.take(2)? == [1, 0]).then_some(())?;
+        }
+        (item.byte()? == 0).then_some(())?;
+    }
     let count = signature.leb()?;
     (0 < count && count <= 65).then_some(())?;
     let mut parameters = Vec::with_capacity(count - 1);
@@ -1542,16 +1555,33 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, receiver: Option<Re
         let mut names = Read::new(krate.data, at);
         (count >= 2 && args == count - 1 && names.byte()? == 1 && names.symbol()? == "self").then_some(())?;
         read_receiver(&mut signature)?;
-        parameters.push(scalar);
+        parameters.push(crate::InputType::Value(scalar));
     }
-    while parameters.len() < count - 1 { parameters.push(signature.scalar_type()?); }
+    let mut region = 0;
+    while parameters.len() < count - 1 {
+        let input = if signature.bytes.get(signature.at) == Some(&12) {
+            (region < binders && signature.take(4)? == [12, 1, 0, 0]
+                && signature.leb()? == region && signature.byte()? == 0).then_some(())?;
+            region += 1;
+            let referent = signature.scalar_type()?;
+            let mutable = match signature.byte()? { 0 => false, 1 => true, _ => return None };
+            crate::InputType::Borrow { referent, mutable }
+        } else {
+            crate::InputType::Value(signature.scalar_type()?)
+        };
+        parameters.push(input);
+    }
+    (region == binders).then_some(())?;
     let result = signature.scalar_type()?;
     (signature.take(2)? == [66, 255]).then_some(())?;
     let path_hash = u64::from_le_bytes(krate.value("def_path_hashes", index)?);
     (path_hash == crate::identity::function_path_hash(parent_hash, function_name)).then_some(())?;
     let const_body = match constness {
         [1] if krate.position("mir_for_ctfe", index)? == 0 => None,
-        [0] if receiver.is_none() => Some(read_const_body(krate, index, &parameters, result)?),
+        [0] if receiver.is_none() && binders == 0 => {
+            let scalars: Vec<_> = parameters.iter().map(|p| p.scalar()).collect();
+            Some(read_const_body(krate, index, &scalars, result)?)
+        }
         _ => return None,
     };
     Some(Some(ScalarFunction { module: module.map(|(_, name, hash, public)| (name, hash, public)), const_body, impl_ordinal, name: function_name, parameters, result, path_hash }))

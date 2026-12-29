@@ -120,7 +120,7 @@ pub struct RecordDefinition {
 
 #[path = "field_type.rs"]
 mod field_type;
-pub use field_type::{ConstantBits, FieldType, MAX_CONSTANT_ELEMENTS, StructCtor, linear_transfer};
+pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, linear_transfer};
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a
 /// shared reference. A missing implementation is itself a fact.
@@ -172,7 +172,7 @@ pub struct ScalarFunction {
     pub const_body: Option<ty::defs::ScalarBody>,
     pub name: String,
     pub hash: def::DefPathHash,
-    pub parameters: Vec<ScalarType>,
+    pub parameters: Vec<InputType<ScalarType>>,
     pub result: ScalarType,
     pub symbol: String,
 }

@@ -325,6 +325,10 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
                 completion::checked_constant(checked.tys.kind(checked.ty(expr)), value)
             ).unwrap_or(Resolution::Other)
         }
+        check::Res::None if matches!(p.ast.exprs.get(checked.expr_base as usize + offset),
+            Some(ast::Expr::Deref(arg)) if matches!(checked.tys.kind(checked.ty(*arg)),
+                crate::ty::TyKind::Ref(_, _, inner) if matches!(checked.tys.kind(inner),
+                    crate::ty::TyKind::Bool | crate::ty::TyKind::Char | crate::ty::TyKind::Int(_)))) => Resolution::ReferenceLoad,
         check::Res::None => Resolution::None,
         check::Res::Local(local) => checked.param_locals.iter().position(|param|param==local).map_or(Resolution::Local(*local),Resolution::Parameter),
         check::Res::Fn(function) if (function.0 as usize)<p.fns.len() => Resolution::Function(p.disk_id(*function)),

@@ -477,15 +477,35 @@ pub(crate) fn encode(
         });
         cx.fact("codegen_fn_attrs", index, |cx| codegen_attrs(cx, function.inline_never));
         cx.array_fact::<()>("variances_of", index, &[], |_, _| unreachable!());
+        let binders = function.parameters.iter().filter(|p| p.ty.borrowed()).count();
+        // The same binder wraps FnSig and FnDef in the pinned type IR.
+        // BrAnon has no DefId. No fabricated lifetime declaration is needed.
+        let bound_vars = |cx: &mut Context| {
+            cx.opaque.emit_usize(binders);
+            for _ in 0..binders { cx.opaque.emit_raw_bytes(&[1, 0]); }
+        };
         cx.fact("fn_sig", index, |cx| {
-            cx.opaque.emit_usize(0); // Binder bound vars, original order.
+            bound_vars(cx);
             cx.opaque.emit_usize(function.parameters.len() + 1);
             if let Some(implementation) = implementation {
                 implementation.self_type(cx, stable_id, first_module);
             }
-            for ty in function.parameters.iter().skip(usize::from(implementation.is_some())).map(|param| param.ty).chain([function.result]) {
-                cx.opaque.emit_raw_bytes(ty.metadata_tags());
+            let mut region = 0;
+            for param in function.parameters.iter().skip(usize::from(implementation.is_some())) {
+                match param.ty {
+                    crate::InputType::Value(ty) => cx.opaque.emit_raw_bytes(ty.metadata_tags()),
+                    crate::InputType::Borrow { referent, mutable } => {
+                        // Ref, ReBound(INNERMOST, BoundVar, BrAnon), referent, Mutability.
+                        cx.opaque.emit_raw_bytes(&[12, 1, 0, 0]);
+                        cx.opaque.emit_usize(region);
+                        region += 1;
+                        cx.opaque.emit_u8(0);
+                        cx.opaque.emit_raw_bytes(referent.metadata_tags());
+                        cx.opaque.emit_bool(mutable);
+                    }
+                }
             }
+            cx.opaque.emit_raw_bytes(function.result.metadata_tags());
             cx.opaque.emit_u8(2 | (1 << 6)); // Rust packed ABI + safe.
             cx.opaque.emit_u8(u8::MAX); // No splatted argument.
         });
@@ -497,7 +517,10 @@ pub(crate) fn encode(
             cx.opaque.emit_usize(0); // param_def_id_to_index
             cx.opaque.emit_bool(false); // has_self
             cx.opaque.emit_bool(false); // has_arg_pos_consts
-            cx.opaque.emit_u8(0); // has_late_bound_regions None
+            cx.opaque.emit_bool(binders != 0);
+            if let Some(first) = function.parameters.iter().find(|p| p.ty.borrowed()) {
+                cx.span(first.span);
+            }
         });
         cx.fact("explicit_clauses_of", index, |cx| {
             cx.opaque.emit_u8(u8::from(implementation.is_some()));
@@ -507,7 +530,7 @@ pub(crate) fn encode(
         cx.fact("type_of", index, |cx| {
             cx.opaque.emit_u8(13); // Original TyKind::FnDef
             cx.def(def_index);
-            cx.opaque.emit_usize(0); // Binder bound vars
+            bound_vars(cx);
             cx.opaque.emit_usize(0); // GenericArgs
         });
         if let Some((program, value, ret)) = &function.const_body {
@@ -1023,7 +1046,7 @@ fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter
         location(cx, span);
     };
     local(cx, true, result, ret);
-    for p in params { local(cx, false, p.ty, p.span); }
+    for p in params { local(cx, false, p.ty.scalar(), p.span); }
     for op in ops.iter().take(ops.len().saturating_sub(1)) { local(cx, true, op.result(), value); }
     cx.opaque.emit_usize(0); // canonical user annotations
     cx.opaque.emit_usize(params.len());

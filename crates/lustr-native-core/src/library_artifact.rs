@@ -255,7 +255,13 @@ pub(crate) fn mapped_functions(functions: &[Function]) -> Vec<metadata::Function
             (checked, span(*value), span(*ret))
         }),
         parameters:f.parameters().iter().map(|p|metadata::Parameter{name:p.name().into(),span:span(p.span()),
-            ty:metadata::ScalarType::from_rust_name(p.ty().name()).expect("completed parameter type")}).collect(),
+            ty:match p.ty() {
+                crate::driver::imports::InputType::Value(t) => metadata::InputType::Value(
+                    metadata::ScalarType::from_rust_name(t.name()).expect("completed parameter type")),
+                crate::driver::imports::InputType::Borrow { referent, mutable } => metadata::InputType::Borrow {
+                    referent: metadata::ScalarType::from_rust_name(referent.name()).expect("completed referent"), mutable,
+                },
+            }}).collect(),
         result:metadata::ScalarType::from_rust_name(f.result().name()).expect("completed result type"),
         calls:f.calls().iter().copied().map(native_id).collect() }).collect()
 }

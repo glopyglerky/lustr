@@ -8766,3 +8766,51 @@ fn cargo_native_primitive_spelling_in_value_namespace_uses_the_source_name() {
     let main = f.source("src/main.rs", "fn main(){let n: u32 = model::f32(model::f16(57)); println!(\"{n}\");}\n");
     f.compare_library_readers("names", "policy", "model", &main, &f.root.join("target/debug/client"), b"42\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_borrowed_inputs_preserve_regions_and_mutability_through_edits() {
+    let f = Fixture::new("borrowed-inputs");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = "policy/src/lib.rs";
+    let source = r#"#![no_std]
+pub fn read(value: &u64) -> u64 { *value }
+pub fn pair(a: &u64, key: u64, b: &mut u64) -> u64 { *a ^ key ^ *b }
+pub fn active(flag: &bool) -> bool { *flag }
+"#;
+    let client = r#"fn main() {
+    let x = 40u64;
+    let mut y = 1u64;
+    let result = model::pair(&x, 3, &mut y);
+    let value = model::read(&x);
+    let flag = model::active(&true);
+    println!("{} {} {}", result, value, flag);
+}
+"#;
+    f.source(provider, source);
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 40 true\n");
+    f.source(provider, &source.replace("*value }", "*value ^ 19 }"));
+    f.compare_library_readers("body", "policy", "model", &main, &exe, b"42 59 true\n");
+    for (case, changed, invalid) in [
+        ("mutability", source.replace("value: &u64", "value: &mut u64"), client.to_owned()),
+        ("element", source.replace("flag: &bool", "flag: &u64").replace("bool { *flag", "bool { *flag == 1"), client.to_owned()),
+        ("alias", source.to_owned(), client.replace("pair(&x", "pair(&y")),
+        ("shared", source.to_owned(), client.replace("&mut y", "&y")),
+    ] {
+        f.source(provider, &changed);
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{case}-{op}"), f.native_cargo().args([op, "--offline"]));
+            assert_eq!(out.status.code(), Some(101));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("main.rs") && !err.contains("Unintegrated"), "{err}");
+        }
+    }
+    f.source(provider, source);
+    f.source("src/main.rs", client);
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 40 true\n");
+}

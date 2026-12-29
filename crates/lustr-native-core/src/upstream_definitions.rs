@@ -492,7 +492,7 @@ impl driver::imports::Definitions for Provider {
             module: None, const_body: None,
             name: function.name.clone(),
             hash: function.disk.hash,
-            parameters: function.inputs.iter().map(integer).collect::<Option<Vec<_>>>()?,
+            parameters: function.inputs.iter().map(|ty| integer(ty).map(driver::imports::InputType::Value)).collect::<Option<Vec<_>>>()?,
             result: integer(&function.output)?,
             symbol: function.symbol.clone(),
         })).collect::<Option<Vec<_>>>()?;

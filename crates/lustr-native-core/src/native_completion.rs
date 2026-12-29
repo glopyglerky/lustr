@@ -9,7 +9,7 @@
 use crate::{ast, check::{self, generics::ProjectionReferent}, def, diag, ty};
 use std::collections::{BTreeMap, BTreeSet};
 use ty::TyIntern;
-use crate::driver::imports::{ConstantBits, FieldType, MAX_CONSTANT_ELEMENTS, ScalarType, StructCtor};
+use crate::driver::imports::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, ScalarType, StructCtor};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -998,7 +998,7 @@ pub(crate) enum Visibility {
 pub(crate) struct Parameter {
     name: String,
     span: diag::Span,
-    ty: ScalarType,
+    ty: InputType<ScalarType>,
 }
 
 impl Parameter {
@@ -1008,7 +1008,7 @@ impl Parameter {
     pub(crate) fn span(&self) -> diag::Span {
         self.span
     }
-    pub(crate) fn ty(&self) -> ScalarType {
+    pub(crate) fn ty(&self) -> InputType<ScalarType> {
         self.ty
     }
 }
@@ -1107,6 +1107,7 @@ pub(crate) enum ExpressionResolution {
     Local(u32),
     Function(def::DiskDefId),
     ImportedFunction(def::DiskDefId),
+    ReferenceLoad,
     FirstField,
     PrimitiveOperands,
     IntegerMethod(usize),
@@ -1231,7 +1232,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                 return Err(unsupported);
             }
             receiver = Some((record.definition.name.clone(), item.span));
-            parameters.push(Parameter { name: "self".into(), span: this.span, ty: *scalar });
+            parameters.push(Parameter { name: "self".into(), span: this.span, ty: InputType::Value(*scalar) });
             span = diag::Span { hi: syntax.block(body.body()).span.hi, ..function.name_span };
         } else if !matches!(item.kind, ast::ItemKind::Fn(_)) || method.is_some()
             || function.vis != item.vis || item.attrs.len() != function.attrs.len()
@@ -1303,7 +1304,13 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
             let span = prepared
                 .identifier_span(parameter.name, parameter.span)
                 .ok_or(Error::Failed("parameter name is not bound to its original token"))?;
-            parameters.push(Parameter { name: name.into(), span, ty: scalar_type(p.tys.kind(checked_type))? });
+            let ty = match p.tys.kind(checked_type) {
+                ty::TyKind::Ref(_, m, inner) if !generated && !info.is_const && receiver.is_none()
+                    && matches!(syntax.ty(parameter.ty), ast::TyExpr::Ref { lifetime: None, mutable, .. } if *mutable == m.is_mut()) =>
+                    InputType::Borrow { referent: scalar_type(p.tys.kind(inner))?, mutable: m.is_mut() },
+                kind => InputType::Value(scalar_type(kind)?),
+            };
+            parameters.push(Parameter { name: name.into(), span, ty });
         }
         let mut reads = BodyReads::default();
         value_block(p, body, body.body(), 0, &mut reads)?;
@@ -1502,7 +1509,7 @@ fn scalar_const(
         (ast::Expr::Path(path), Some(ExpressionResolution::Parameter(slot)))
             if path.len() == 1 && !path[0].has_args() =>
         {
-            Ok((slot, params.get(slot).ok_or(unsupported)?.ty))
+            Ok((slot, params.get(slot).ok_or(unsupported)?.ty.scalar()))
         }
         (ast::Expr::MethodCall { recv, .. }, Some(ExpressionResolution::CeilingHalf)) => {
             let (a, kind) = scalar_const(syntax, body, params, *recv, ops)?;
@@ -1578,7 +1585,7 @@ fn doc_comment(program: &check::collect::Program, map: &diag::SourceMap, file: d
     })
 }
 
-fn source_name(p: &check::collect::Program, flat: crate::intern::Sym) -> &str {
+pub(crate) fn source_name(p: &check::collect::Program, flat: crate::intern::Sym) -> &str {
     let name = p.resolved.as_ref().and_then(|r| r.display_names.get(&flat)).copied().unwrap_or(flat);
     p.interner.get(name)
 }
@@ -1603,7 +1610,7 @@ pub(crate) fn has_direct_integer_abi(kind: ty::IntTy) -> bool {
 pub(crate) fn require_direct_integer_abi(functions: &[Function]) -> Result<(), Error> {
     if functions.iter().any(|function| {
         !matches!(function.result, ScalarType::Integer(kind) if has_direct_integer_abi(kind))
-            || function.parameters.iter().any(|param| !matches!(param.ty, ScalarType::Integer(kind) if has_direct_integer_abi(kind)))
+            || function.parameters.iter().any(|param| !matches!(param.ty, InputType::Value(ScalarType::Integer(kind)) if has_direct_integer_abi(kind)))
     }) {
         return Err(Error::Unintegrated("unrepresented linked integer ABI"));
     }
@@ -1616,7 +1623,7 @@ pub(crate) fn require_library_scalar_abi(functions: &[Function]) -> Result<(), E
     }
     if functions.iter().any(|function| {
         matches!(function.result, ScalarType::Integer(kind) if kind.bits() > 64)
-            || function.parameters.iter().any(|param| matches!(param.ty, ScalarType::Integer(kind) if kind.bits() > 64))
+            || function.parameters.iter().any(|param| matches!(param.ty.scalar(), ScalarType::Integer(kind) if kind.bits() > 64))
     }) {
         return Err(Error::Unintegrated("unrepresented linked integer ABI"));
     }
@@ -1629,13 +1636,14 @@ pub(crate) fn require_library_scalar_abi(functions: &[Function]) -> Result<(), E
 /// immediate native callers through the existing LLVM scalar library path.
 pub(crate) fn llvm_scalar_bodies(p: &check::collect::Program, functions: &[Function]) -> BTreeSet<def::LocalDefId> {
     let mut rust_abi: BTreeSet<_> = functions.iter().filter(|function| {
-        function.receiver.is_some() || function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.needs_llvm_abi())
+        function.receiver.is_some() || function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.borrowed() || param.ty.scalar().needs_llvm_abi())
     }).map(Function::definition).collect();
     // A library can import a narrow Rust ABI even when its own signatures
     // are wide. Select only actual callers, using their checked callee IDs.
     // An unused export must never block resolution of an unrelated item.
     if !p.imported_crates.is_empty() {
-        let needs_llvm = |t| scalar_type(p.tys.kind(t)).is_ok_and(ScalarType::needs_llvm_abi);
+        let needs_llvm = |t| matches!(p.tys.kind(t), ty::TyKind::Ref(..))
+            || scalar_type(p.tys.kind(t)).is_ok_and(ScalarType::needs_llvm_abi);
         for call in functions.iter().flat_map(Function::calls) {
             let Some((&krate, _)) = p.imported_crates.iter().find(|(_, stable)| **stable == call.krate) else { continue };
             let id = def::DefId { krate, hash: call.hash };
@@ -1738,6 +1746,9 @@ fn expression(
     match p.ast.exprs.get(id.0 as usize).ok_or(Error::Failed("accepted expression is absent"))? {
         ast::Expr::Int(value, _) if *value <= u64::MAX as u128 => {}
         ast::Expr::Bool(_) | ast::Expr::Char(_) => {}
+        ast::Expr::Deref(expr) if actual == Resolution::ReferenceLoad => {
+            expression(p, body, *expr, depth + 1, Position::Operand, reads)?;
+        }
         ast::Expr::SelfValue if actual == Resolution::Parameter(0) => { reads.parameters.insert(0); }
         ast::Expr::Field { base, .. } if actual == Resolution::FirstField
             && body.expression(*base) == Some(Resolution::Parameter(0))

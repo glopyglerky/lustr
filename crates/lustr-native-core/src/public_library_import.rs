@@ -9,7 +9,7 @@ use crate::{
     diag::{Diag, Span},
     driver,
     driver::graph::Namespace,
-    driver::imports::{CargoDefinitions, FieldType, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType, StructCtor},
+    driver::imports::{CargoDefinitions, FieldType, InputType, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType, StructCtor},
     intern::{Interner, Sym},
     protocol::ExternMetadata,
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
@@ -35,6 +35,14 @@ fn native_field(ty: &lustr_metadata_encoder::FieldType) -> FieldType {
         Imported::Array(element, len) => FieldType::Array(Box::new(native_field(element)), *len),
         Imported::Tuple(items) => FieldType::Tuple(items.iter().map(native_field).collect()),
         Imported::Record(owner, args) => FieldType::Record(*owner, args.iter().map(native_field).collect()),
+    }
+}
+
+fn native_input(t: lustr_metadata_encoder::InputType<lustr_metadata_encoder::ScalarType>) -> InputType<ScalarType> {
+    match t {
+        lustr_metadata_encoder::InputType::Value(t) => InputType::Value(native_scalar_type(t)),
+        lustr_metadata_encoder::InputType::Borrow { referent, mutable } =>
+            InputType::Borrow { referent: native_scalar_type(referent), mutable },
     }
 }
 
@@ -204,7 +212,7 @@ impl Import {
                 }),
                 name: function.name.into(),
                 hash: def::DefPathHash(function.path_hash),
-                parameters: function.parameters.iter().copied().map(native_scalar_type).collect(),
+                parameters: function.parameters.iter().copied().map(native_input).collect(),
                 result: native_scalar_type(function.result),
                 symbol: leaf.function_symbol(function),
             })
@@ -227,7 +235,7 @@ impl Import {
                 module: None, const_body: None,
                 name: method.name.into(),
                 hash: def::DefPathHash(method.path_hash),
-                parameters: method.parameters.iter().copied().map(native_scalar_type).collect(),
+                parameters: method.parameters.iter().copied().map(native_input).collect(),
                 result: native_scalar_type(method.result),
                 symbol: leaf.method_symbol(record.name, method),
             }).collect(),
@@ -330,7 +338,7 @@ impl Import {
         };
         self.callables().all(|(_, function)| {
             direct(function.result)
-                && function.parameters.iter().copied().all(direct)
+                && function.parameters.iter().all(|input| direct(input.scalar()))
         })
     }
 
@@ -683,9 +691,24 @@ impl driver::imports::Definitions for Import {
             } else { info.flat };
             let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::ForeignFn, owner, name, ty::defs::Vis::Pub, Span::default());
             data.module = info.module;
-            let params: Vec<_> = function.parameters.iter().map(|&kind| program.tys.intern(kind.kind())).collect();
+            let mut params = Vec::with_capacity(function.parameters.len());
+            let mut region_params = Vec::with_capacity(function.parameters.len());
+            let mut names = Vec::new();
+            for (i, &input) in function.parameters.iter().enumerate() {
+                let scalar = program.tys.intern(input.scalar().kind());
+                if let InputType::Borrow { mutable, .. } = input {
+                    let m = ty::Mut::from_bool(mutable);
+                    let r = ty::Region::Param(names.len() as u32);
+                    names.push(format!("argument {}", i + 1));
+                    params.push(program.tys.intern(ty::TyKind::Ref(ty::Region::Erased, m, scalar)));
+                    region_params.push(program.tys.intern(ty::TyKind::Ref(r, m, scalar)));
+                } else {
+                    params.push(scalar);
+                    region_params.push(scalar);
+                }
+            }
             let ret = program.tys.intern(function.result.kind());
-            data.sig = ty::SigData::Fn { params: params.clone(), ret };
+            data.sig = ty::SigData::Fn { params, ret };
             data.native_linkage = Some(Box::new(ty::defs::NativeLinkage {
                 const_body: function.const_body.clone(),
                 id: def::DiskDefId { krate: self.facts.stable, hash: function.hash },
@@ -695,11 +718,11 @@ impl driver::imports::Definitions for Import {
             program.regions.native_fns.insert(
                 id,
                 RegionSig {
-                    n_univ: 0,
-                    params,
+                    n_univ: names.len() as u32,
+                    params: region_params,
                     ret,
                     facts: Vec::new(),
-                    names: Vec::new(),
+                    names,
                     early: Vec::new(),
                     fn_bounds: Vec::new(),
                     trait_bounds: Vec::new(),
@@ -781,7 +804,12 @@ impl driver::imports::Definitions for Import {
             }
             let (params, ret, linkage) = program.native_fn(id).ok_or("checked extern signature is absent")?;
             if params.len() != function.parameters.len()
-                || params.iter().zip(&function.parameters).any(|(&id, &kind)| program.tys.kind(id) != kind.kind())
+                || params.iter().zip(&function.parameters).any(|(&id, &kind)| match kind {
+                    InputType::Value(s) => program.tys.kind(id) != s.kind(),
+                    InputType::Borrow { mutable, referent } => !matches!(program.tys.kind(id),
+                        ty::TyKind::Ref(ty::Region::Erased, m, inner)
+                            if m.is_mut() == mutable && program.tys.kind(inner) == referent.kind()),
+                })
                 || program.tys.kind(ret) != function.result.kind()
                 || linkage.id.krate != self.facts.stable
                 || linkage.id.hash != function.hash

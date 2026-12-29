@@ -61,7 +61,7 @@ pub struct Span {
 pub struct Parameter {
     pub name: String,
     pub span: Span,
-    pub ty: ScalarType,
+    pub ty: InputType<ScalarType>,
 }
 
 pub struct Reexport {
@@ -188,7 +188,7 @@ pub struct RecordField {
 
 #[path = "../../../compiler/native/src/driver/field_type.rs"]
 mod field_type;
-pub use field_type::{ConstantBits, FieldType, StructCtor};
+pub use field_type::{ConstantBits, FieldType, InputType, StructCtor};
 
 const MAX_FIELD_NODES: usize = 65_535;
 const MAX_FIELD_DEPTH: usize = 64;
@@ -880,7 +880,10 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             source(file)?.get(span.lo as usize..span.hi as usize)
         };
         if let Some((program, value, result)) = &function.const_body {
-            let params: Vec<_> = function.parameters.iter().map(|p| p.ty).collect();
+            let params: Vec<_> = function.parameters.iter().map(|p| p.ty.scalar()).collect();
+            if function.parameters.iter().any(|p| p.ty.borrowed()) {
+                return Err(failure("borrowed parameter in scalar CTFE body"));
+            }
             if value.file != file || result.file != file || function.receiver.is_some() || !function.calls.is_empty()
                 || !program.valid(&params, function.result)
                 || matches!(program, ScalarBody::Argument(slot)
@@ -896,7 +899,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                 return Err(failure("inherent method has no nominal owner"));
             };
             if !function.public || record.fields.len() != 1
-                || function.parameters.first().is_none_or(|p| p.name != "self" || FieldType::Scalar(p.ty) != record.fields[0].ty)
+                || function.parameters.first().is_none_or(|p| p.name != "self" || p.ty.borrowed() || FieldType::Scalar(p.ty.scalar()) != record.fields[0].ty)
                 || span.lo > function.span.lo || span.hi < function.span.hi || text(*span).is_none()
                 || implementation.is_some_and(|prev| prev != (owner, span) && prev.1.hi > span.lo)
             {
@@ -928,7 +931,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         let mut parameters = BTreeSet::new();
         for parameter in &function.parameters {
-            if link && !parameter.ty.has_direct_native_abi() {
+            if link && !parameter.ty.scalar().has_direct_native_abi() {
                 return Err(failure("unrepresented linked integer parameter ABI"));
             }
             if !identifier(&parameter.name)

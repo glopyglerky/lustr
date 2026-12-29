@@ -16653,15 +16653,37 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..013172956fff0dd13af54e6b9078c78b
      /// clear code 2, not a host build under a foreign name.
 diff --git a/src/driver/field_type.rs b/src/driver/field_type.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d3be729ac23c2f4b19ac1b537a2ae3faa4074464
+index 0000000000000000000000000000000000000000..03c4f2752591e31c160305aa64b1a2b92b038b07
 --- /dev/null
 +++ b/src/driver/field_type.rs
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,84 @@
 +//! Checked, by-value field types shared by the native declaration and
 +//! metadata layers. Each supplies its own scalar identities. Record slots
 +//! always refer to the defining crate, never to a session-local AdtId.
 +extern crate alloc;
 +use self::alloc::{boxed::Box, vec::Vec};
++
++/// The binder of a borrowed argument is local to one signature. Each
++/// elided Rust input lifetime is a distinct universal in parameter order.
++/// An explicit, shared or escaping lifetime needs additional region facts.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum InputType<T> {
++    Value(T),
++    Borrow { referent: T, mutable: bool },
++}
++
++impl<T> InputType<T> {
++    pub fn borrowed(&self) -> bool { matches!(self, Self::Borrow { .. }) }
++    pub fn scalar(self) -> T {
++        match self { Self::Value(t) | Self::Borrow { referent: t, .. } => t }
++    }
++    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> InputType<U> {
++        match self {
++            Self::Value(t) => InputType::Value(f(t)),
++            Self::Borrow { referent, mutable } => InputType::Borrow { referent: f(referent), mutable },
++        }
++    }
++}
 +
 +/// Evaluated primitive data. A fixed array has one element type and
 +/// its length is exactly the number of values in declaration order.
@@ -16971,7 +16993,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..7a0b81907838c893db5c38b1445cc1c6
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6259965226449f05ce08e637aa3517c838fe9426
+index 0000000000000000000000000000000000000000..1fee7e3a1521e5685e05ca9fdfcde95af0975cde
 --- /dev/null
 +++ b/src/driver/imports.rs
 @@ -0,0 +1,270 @@
@@ -17097,7 +17119,7 @@ index 0000000000000000000000000000000000000000..6259965226449f05ce08e637aa3517c8
 +
 +#[path = "field_type.rs"]
 +mod field_type;
-+pub use field_type::{ConstantBits, FieldType, MAX_CONSTANT_ELEMENTS, StructCtor, linear_transfer};
++pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, linear_transfer};
 +
 +/// A validated nongeneric receiver and an associated lifetime mapped to a
 +/// shared reference. A missing implementation is itself a fact.
@@ -17149,7 +17171,7 @@ index 0000000000000000000000000000000000000000..6259965226449f05ce08e637aa3517c8
 +    pub const_body: Option<ty::defs::ScalarBody>,
 +    pub name: String,
 +    pub hash: def::DefPathHash,
-+    pub parameters: Vec<ScalarType>,
++    pub parameters: Vec<InputType<ScalarType>>,
 +    pub result: ScalarType,
 +    pub symbol: String,
 +}
@@ -18081,7 +18103,7 @@ index a42971cf10bbbdd13511f51c07aef68556044221..4f5308ee14c52e257ad258d3850b0d4d
      /// type; another hidden type (a caller loses `Send`, a closure captures
 diff --git a/src/driver/purity.rs b/src/driver/purity.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f1b404b2b8151825e711472c7d771b148bd01945
+index 0000000000000000000000000000000000000000..501e0e826d3953c82e36d1ba5319db57abd3cb23
 --- /dev/null
 +++ b/src/driver/purity.rs
 @@ -0,0 +1,910 @@
@@ -18878,7 +18900,7 @@ index 0000000000000000000000000000000000000000..f1b404b2b8151825e711472c7d771b14
 +            if !super::imports::linear_transfer(slots, arity) {
 +                return Err("unbalanced generic transfer".into());
 +            }
-+            transfers.push((p.name(f.name).to_owned(), arity, slots.to_vec()));
++            transfers.push((super::library::completion::source_name(p, f.name).to_owned(), arity, slots.to_vec()));
 +        }
 +        let count = declarations.providers.len();
 +        if (count == 0 && transfers.is_empty()) || !p.statics.is_empty() || !p.body_consts.is_empty() {

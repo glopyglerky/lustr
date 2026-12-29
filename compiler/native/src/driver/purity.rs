@@ -791,7 +791,7 @@ impl Checked {
             if !super::imports::linear_transfer(slots, arity) {
                 return Err("unbalanced generic transfer".into());
             }
-            transfers.push((p.name(f.name).to_owned(), arity, slots.to_vec()));
+            transfers.push((super::library::completion::source_name(p, f.name).to_owned(), arity, slots.to_vec()));
         }
         let count = declarations.providers.len();
         if (count == 0 && transfers.is_empty()) || !p.statics.is_empty() || !p.body_consts.is_empty() {
