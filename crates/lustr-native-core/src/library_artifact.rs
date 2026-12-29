@@ -590,9 +590,10 @@ impl Service {
             let mapping:BTreeMap<_,_>=encoded.symbols.iter().map(|s|(s.native_symbol.clone(),s.rust_symbol.clone())).collect();
             let rename_text:String=mapping.iter().map(|(native,rust)|format!("{native} {rust}\n")).collect();
             let mut files:BTreeMap<String,Arc<Vec<u8>>>=BTreeMap::new();
-            files.insert("symbols.map".into(),Arc::new(rename_text.as_bytes().to_vec()));
-            files.insert(format!("{}.rmeta",self.context.crate_name),Arc::new(encoded.metadata.clone()));
+            files.insert("symbols.map".into(),Arc::new(rename_text.into_bytes()));
             files.insert("lib.rmeta".into(),Arc::new(archive::wrapper(b".rmeta",encoded.metadata_stub.as_deref().unwrap_or(&encoded.metadata))?));
+            let metadata_hash = hash(&encoded.metadata);
+            files.insert(format!("{}.rmeta",self.context.crate_name),Arc::new(encoded.metadata));
             let member_names:Vec<_>=objects.iter().map(|o|o.member.as_str()).collect();
             let link = if snapshot.functions.is_empty() && snapshot.types.is_some() {
                 metadata::encode_projection_link()
@@ -600,7 +601,6 @@ impl Service {
                 metadata::encode_rlib_link(&member_names)?
             };
             files.insert("lib.rmeta-link".into(),Arc::new(archive::wrapper(b".rmeta-link",&link)?));
-            let mut wrote_map = false;
             let mut object_records=Vec::new();
             let mut rename_keys=BTreeSet::new();
             let llvm=self.sysroot.join("lib/rustlib/x86_64-unknown-linux-gnu/bin");
@@ -622,21 +622,15 @@ impl Service {
                     put(&stage.join(&member), &renamed.bytes)?;
                     renamed.clone()
                 } else {
-                    if !wrote_map {
-                        put(&stage.join("symbols.map"), rename_text.as_bytes())?;
-                        wrote_map = true;
-                    }
-                    put(&stage.join(&original_name), &object.bytes)?;
-                    command(step,&format!("objcopy-{:016x}",object.definition.hash.0),std::process::Command::new(llvm.join("llvm-objcopy"))
-                        .current_dir(&stage).args(["--redefine-syms=symbols.map",&original_name,&member]),report)?;
-                    let bytes=read(&stage.join(&member))?;
-                    let old=unit_object::symbols(&object.bytes)?;let new=unit_object::symbols(&bytes)?;
+                    let (old,bytes)=unit_object::rebind(&object.bytes,&mapping)?;
+                    let new=unit_object::symbols(&bytes)?;
                     let expected=|names:&BTreeSet<Vec<u8>>|names.iter().map(|name|mapping.get(String::from_utf8_lossy(name).as_ref())
                         .map_or_else(||name.clone(),|name|name.as_bytes().to_vec())).collect::<BTreeSet<_>>();
                     if new.defined!=expected(&old.defined) || new.functions!=expected(&old.functions) || new.undefined!=expected(&old.undefined)
                         || object_contents(&object.bytes,&mapping)?!=object_contents(&bytes,&BTreeMap::new())? {
                         return Err("renamed per-function object changed native bytes, relocations or ownership".into());
                     }
+                    put(&stage.join(&member), &bytes)?;
                     let renamed=Renamed{hash:hash(&bytes),bytes:Arc::new(bytes)};
                     self.renamed.insert(key,renamed.clone());renamed
                 };
@@ -665,7 +659,7 @@ impl Service {
             command(step,"archive",&mut cmd,report)?;
             let bytes=read(&stage.join(self.context.archive_name()))?;verify_members(&bytes,&files,&members)?;
             let fields=json!({"objects":object_records,"archive_members":members,"rlib_sha256":hash(&bytes),
-                "source_sha256":hash(snapshot.source.as_bytes()),"metadata_sha256":hash(&encoded.metadata),"backend_helpers":helpers,
+                "source_sha256":hash(snapshot.source.as_bytes()),"metadata_sha256":metadata_hash,"backend_helpers":helpers,
                 "embed_metadata":embed_metadata,"metadata_is_stub":encoded.metadata_stub.is_some(),
                 "stable_crate_id":format!("{:016x}",encoded.stable_crate_id),
                 "crate_hash_le_hex":encoded.crate_hash.iter().map(|b|format!("{b:02x}")).collect::<String>(),

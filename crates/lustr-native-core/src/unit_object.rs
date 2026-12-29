@@ -22,6 +22,64 @@ pub(crate) struct Symbols {
 pub(crate) enum SymbolKind { Unknown, Function, Data, ThreadLocal }
 
 pub(crate) fn symbols(bytes: &[u8]) -> Result<Symbols, String> {
+    inspect_symbols(bytes, |_, _, _| Ok(()))
+}
+
+/// Rebind compiler-owned nonlocal symbols in one fully validated ELF64
+/// relocatable object. Keep every index, section payload and relocation in
+/// place. A string can be shared by local symbols or section names, or be
+/// the suffix of a longer string. Never overwrite it in place.
+pub(crate) fn rebind(
+    bytes: &[u8], mapping: &BTreeMap<String, String>,
+) -> Result<(Symbols, Vec<u8>), String> {
+    const LIMIT: usize = 64 * 1024 * 1024;
+    let mut result = Vec::new();
+    let mut table = None;
+    let old = inspect_symbols(bytes, |header, symbol, name| {
+        let Ok(key) = std::str::from_utf8(name) else { return Ok(()); };
+        let Some(replacement) = mapping.get(key) else { return Ok(()); };
+        if replacement.is_empty() || replacement.as_bytes().contains(&0) {
+            return Err("invalid native linkage name".into());
+        }
+        let (stored, start) = if let Some(t) = table { t } else {
+            // Preserve the old offsets, including those used by LLVM objects
+            // sharing the string table with section headers.
+            let at = number(bytes, header + 24, 8)?;
+            let size = number(bytes, header + 32, 8)?;
+            let names = part(bytes, at, size)?;
+            if word(bytes, header + 8, 8)? != 0 || word(bytes, header + 48, 8)? > 1
+                || names.first() != Some(&0) || names.last() != Some(&0)
+            {
+                return Err("unsupported ELF linkage string table".into());
+            }
+            let append = at + size != bytes.len();
+            let start = if append { bytes.len() } else { at };
+            if start + size > LIMIT { return Err("relocated ELF string table exceeds object bound".into()); }
+            result.reserve(start + size + 128);
+            result.extend_from_slice(bytes);
+            if append { result.extend_from_slice(names); }
+            table = Some((header, start));
+            (header, start)
+        };
+        if stored != header || replacement.len() >= LIMIT - result.len() {
+            return Err("ELF linkage exceeds the single bounded string table".into());
+        }
+        let offset = (result.len() - start) as u32;
+        result[symbol..symbol + 4].copy_from_slice(&offset.to_le_bytes());
+        result.extend_from_slice(replacement.as_bytes());
+        result.push(0);
+        Ok(())
+    })?;
+    let (header, start) = table.ok_or("no emitted native linkage to rebind")?;
+    let size = (result.len() - start) as u64;
+    result[header + 24..header + 32].copy_from_slice(&(start as u64).to_le_bytes());
+    result[header + 32..header + 40].copy_from_slice(&size.to_le_bytes());
+    Ok((old, result))
+}
+
+fn inspect_symbols(
+    bytes: &[u8], mut visit: impl FnMut(usize, usize, &[u8]) -> Result<(), String>,
+) -> Result<Symbols, String> {
     if bytes.len() > 64 * 1024 * 1024 || part(bytes, 0, 7)? != b"\x7fELF\x02\x01\x01"
         || word(bytes, 16, 2)? != 1 || word(bytes, 18, 2)? != 62
         || word(bytes, 20, 4)? != 1 || word(bytes, 52, 2)? != 64
@@ -57,6 +115,7 @@ pub(crate) fn symbols(bytes: &[u8]) -> Result<Symbols, String> {
             let end = tail.iter().position(|b| *b == 0).ok_or("unterminated ELF symbol name")?;
             if end == 0 { return Err("unnamed nonlocal ELF symbol".into()); }
             let kind=match info&15{0=>SymbolKind::Unknown,1=>SymbolKind::Data,2=>SymbolKind::Function,6=>SymbolKind::ThreadLocal,_=>return Err("unqualified ELF symbol kind".into())};
+            visit(strings, sym, &tail[..end])?;
             let key=tail[..end].to_vec();
             if let Some(old)=out.kinds.get_mut(&key){if *old==SymbolKind::Unknown{*old=kind;}else if kind!=SymbolKind::Unknown&&*old!=kind{return Err("contradictory ELF symbol kinds".into());}}
             else{out.kinds.insert(key,kind);}
@@ -119,4 +178,68 @@ pub(crate) fn dependency_uses(bytes:&[u8])->Result<BTreeMap<Vec<u8>,SymbolKind>,
         }
     }
     if uses.keys().cloned().collect::<BTreeSet<_>>()!=symbols.undefined{return Err("native dependency lacks actual use evidence".into());}Ok(uses)
+}
+
+#[cfg(all(test, feature = "exclusive-native"))]
+mod linkage_tests {
+    use super::*;
+    use object::write::{Object, Relocation, StandardSection, Symbol, SymbolSection};
+    use object::{Architecture, BinaryFormat, Endianness, Object as _, ObjectSection as _,
+        ObjectSymbol as _, RelocationFlags, SymbolFlags, SymbolScope};
+
+    fn fixture() -> Vec<u8> {
+        let mut elf = Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+        let text = elf.section_id(StandardSection::Text);
+        elf.append_section_data(text, &[0xe8, 0, 0, 0, 0, 0xc3], 1);
+        let symbol = |name: &str, section, scope, size| Symbol {
+            name: name.as_bytes().to_vec(), section, scope, size, value: 0,
+            kind: object::SymbolKind::Text, weak: false, flags: SymbolFlags::None,
+        };
+        elf.add_symbol(symbol("local_call", SymbolSection::Section(text), SymbolScope::Compilation, 6));
+        elf.add_symbol(symbol("call", SymbolSection::Section(text), SymbolScope::Linkage, 6));
+        let callee = elf.add_symbol(symbol("target", SymbolSection::Undefined, SymbolScope::Unknown, 0));
+        elf.add_relocation(text, Relocation {
+            offset: 1, symbol: callee, addend: -4,
+            flags: RelocationFlags::Elf { r_type: object::elf::R_X86_64_PLT32 },
+        }).unwrap();
+        elf.write().unwrap()
+    }
+
+    #[test]
+    fn rebinding_preserves_local_names_code_and_relocations() {
+        let bytes = fixture();
+        let mapping = BTreeMap::from([
+            ("call".into(), "longer_caller".into()), ("target".into(), "t".into()),
+            ("local_call".into(), "unreachable".into()),
+        ]);
+        let (before, output) = rebind(&bytes, &mapping).unwrap();
+        assert_eq!(rebind(&bytes, &mapping).unwrap().1, output);
+        let after = symbols(&output).unwrap();
+        assert_eq!(before.defined, BTreeSet::from([b"call".to_vec()]));
+        assert_eq!(after.defined, BTreeSet::from([b"longer_caller".to_vec()]));
+        assert_eq!(after.undefined, BTreeSet::from([b"t".to_vec()]));
+        let old = object::File::parse(bytes.as_slice()).unwrap();
+        let new = object::File::parse(output.as_slice()).unwrap();
+        let section = |file: &object::File<'_>| {
+            let s = file.section_by_name(".text").unwrap();
+            let relocs: Vec<_> = s.relocations().map(|(offset, r)| (offset, r.target(), r.addend(), r.flags())).collect();
+            (s.data().unwrap().to_vec(), relocs)
+        };
+        assert_eq!(section(&old), section(&new));
+        assert!(new.symbols().any(|s| s.is_local() && s.name() == Ok("local_call")));
+        assert_eq!(dependency_uses(&output).unwrap().get(b"t".as_slice()), Some(&SymbolKind::Function));
+    }
+
+    #[test]
+    fn rebinding_refuses_missing_linkage_and_invalid_tables() {
+        let bytes = fixture();
+        for (old, new) in [("absent", "new"), ("target", ""), ("call", "cut\0short")] {
+            assert!(rebind(&bytes, &BTreeMap::from([(old.into(), new.into())])).is_err());
+        }
+        let mapping = BTreeMap::from([("call".into(), "renamed".into())]);
+        assert!(rebind(&bytes[..bytes.len() - 1], &mapping).is_err());
+        let mut malformed = bytes;
+        malformed[40..48].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(rebind(&malformed, &mapping).is_err());
+    }
 }
