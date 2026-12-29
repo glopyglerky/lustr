@@ -17,8 +17,8 @@ imports a generic record, suspends twice and calls methods with the same
 name on two different receiver types.
 A [two-provider test](docs/compiler-set/native-verification.md#checked-constants-across-library-boundaries)
 now checks both compile-time decisions and linked calls in development
-and release builds. The [unchanged policy library](docs/compiler-set/evidence/native-verification-20261229/policy-20afff3f.json)
-passed 23 tests in its native test harness. Separate Cargo check and build
+and release builds. The [unchanged policy library at `498a1fea`](docs/compiler-set/evidence/native-verification-20261229/transitive-75d26e68.json)
+passed 24 tests in its native test harness. Separate Cargo check and build
 requests still fail on the provider's generic and generated declarations.
 
 **Native compile-time verification is available for scalar Cargo programs.**
@@ -162,6 +162,30 @@ from verification or [overall performance](docs/compiler-set/exclusive-coverage-
 See the [verification comparison](docs/compiler-set/evidence/native-verification-20261227/compare-89c0f9e8.json)
 and [raw requests](docs/compiler-set/evidence/native-verification-20261227/compare-89c0f9e8.jsonl.gz).
 
+### Cross-crate Cargo builds with verification
+
+On the two-crate blueFe proof workload, **fresh builds were slower than
+stock Rust**. The client calls a policy function. The sole edit changes
+the provider's limit from 80 to 81. Times include Cargo, compilation,
+artifact publication and, for verified builds, the pure checks and proof
+log. All three lanes ran the resulting executable outside the timer.
+
+| Build | Lustr | Verified Lustr | Native `rustc` |
+| --- | ---: | ---: | ---: |
+| Fresh | 1,228.72 ms | 1,386.53 ms | 545.16 ms |
+| Edited provider | 308.25 ms | 295.45 ms | 283.60 ms |
+| Unchanged | 27.66 ms | 41.07 ms | 31.48 ms |
+
+Each cell is the median of six runs, one per compiler order, on a shared
+Linux x86-64 host with other builds running. Fresh runs start with empty
+targets and separate workers. Only verified Lustr checks the pure contract.
+An unchanged Cargo build can reuse artifacts without invoking the compiler.
+This sample cannot establish an edited-build verification advantage.
+The [54 observations](docs/compiler-set/evidence/native-verification-20261229/verified-cargo-20afff3f.json)
+and [runner](docs/compiler-set/evidence/native-verification-20261229/verified-cargo.py)
+cover the optimized native package at `20afff3f`. Stock Lust has no
+equivalent Cargo measurement here.
+
 ## Current status
 
 **The installed toolchain compiles native and mixed Rust workloads through Cargo.
@@ -176,7 +200,10 @@ and one returned early** because the optional macro host was absent.
 The performance table measures this same package. Later
 [development tests at `a3eee013`](docs/compiler-set/evidence/native-verification-20261229/aliases-a3eee013.json)
 check both readers against local aliases for functions, constants and
-generic named records. The performance numbers do not cover those edits.
+generic named records. At [`75d26e68`](docs/compiler-set/evidence/native-verification-20261229/transitive-75d26e68.json),
+both readers also followed an edited constant through an intermediate
+library and executed a wide wrapper calling a signed 16-bit function.
+The performance numbers do not cover those edits.
 
 | Capability | Implemented and exercised scope |
 | --- | --- |

@@ -25,6 +25,15 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 29, `75d26e68`. P1/P2/P6 resolve foreign constants by crate and
+definition, retain the original lookup route and invalidate generated reads
+on dependency changes. The [two readers](evidence/native-verification-20261229/transitive-75d26e68.json)
+agree through all four builds, including a leaf-only edit. The native
+core passed 480 tests. P9 now streams receipt verification for archive
+tools. The [verified Cargo comparison](../../README.md#cross-crate-cargo-builds-with-verification)
+records a substantial fresh-build regression on the earlier optimized
+package. Measure the entire path again after the changes.
+
 December 29, `20afff3f` with blueFe `2b3f347a`, then `b2e8c51b` and `a3eee013`.
 P1/P2 join the scanner and collector by definition, retain the distinction
 between templates and generated instances, publish checked constants and
@@ -456,6 +465,13 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 29, `75d26e68`. Omnidia `498a1fea` passes 24 library tests, with
+check and build still blocked on the same 26-file publication boundary.
+Keep the 48 source templates, 14 closures and four build instances distinct
+when joining generated definitions. Extend the same metadata identity graph
+through intermediate library consumers. Continue checking the independent
+SDK with the matching metadata sidecar when an archive carries a stub.
 
 December 29, `a3eee013`. The [installed run](evidence/native-verification-20261229/installed-20afff3f.json)
 on `20afff3f` reports 92 exercised passes, 22 failures and one early

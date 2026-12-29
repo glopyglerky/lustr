@@ -1,0 +1,57 @@
+{
+  "commit": "75d26e68a6930e161ed707e03a57971dfc75fbc4",
+  "host": "x86_64-unknown-linux-gnu",
+  "kit": "development exclusive-native, source-native-runtime",
+  "sha256": {
+    "lustr": "73e7851a00a221cf8244362cc5060c436265baba83cba34e7095801399599c92",
+    "lust": "2dde3f0cf17c050b08b39b44d4b45a62fea45222f16bb6d7db7edfb8efa010e5",
+    "lust-core": "cdc35176656b7fd6229d21dc9ca14d0c901c280a756df6f21ea0e660d0e48e60"
+  },
+  "release_qualified": false,
+  "performance_qualified": false,
+  "scope": "Native dependency edits and rejection, independent SDK consumers of matching rmeta and rlib. The SDK is an oracle only. No proof of general backend correctness.",
+  "tests": [
+    "cargo_native_constant_reads_invalidate_unedited_callers",
+    "cargo_native_library_calls_narrow_imports_from_wide_functions",
+    "cargo_native_public_aliases_keep_generic_record_identity",
+    "cargo_native_public_aliases_share_definitions_and_track_rebinding",
+    "cargo_native_reexport_follows_original_constant_across_three_crates"
+  ],
+  "native_core_tests_passed": 480,
+  "native_core_tests_ignored": 0,
+  "constant_results": {
+    "cold": {
+      "native": 52,
+      "sdk": 52
+    },
+    "edit": {
+      "native": 53,
+      "sdk": 53
+    },
+    "dependency": {
+      "native": 54,
+      "sdk": 54
+    },
+    "second": {
+      "native": 55,
+      "sdk": 55
+    }
+  },
+  "wide_caller_of_i16": {
+    "native": 42,
+    "sdk": 42
+  },
+  "unchanged_policy": {
+    "commit": "498a1fea9aaaf87602d4383ff5181ec4380c820d",
+    "tree": "3b98bd7d7d9e8f2f266b972ecbbbb642c804c35b",
+    "lib_tests_passed": 24,
+    "check_exit": 101,
+    "build_exit": 101,
+    "check": "native library completion: UnintegratedInventory { reason: \"provider requires generic, nested or generated metadata\", files: 26, scanned: 1197, collected: 1330, inventory: Inventory { provider: Functions { plain: 95, templates: 48, stubs: 0, instances: 0, closures: 14, unclassified: 0 }, shipped: Functions { plain: 784, templates: 289, stubs: 73, instances: 27, closures: 0, unclassified: 0 }, provider_scanned: 143, shipped_scanned: 1054, trait_defaults: 19, provider_structs: 53, provider_enums: 26, provider_impls: 53, provider_traits: 0, provider_const_fns: 22, provider_declarations: 231 } }",
+    "build": "native library completion: UnintegratedInventory { reason: \"provider requires generic, nested or generated metadata\", files: 26, scanned: 1197, collected: 1400, inventory: Inventory { provider: Functions { plain: 95, templates: 48, stubs: 0, instances: 4, closures: 14, unclassified: 0 }, shipped: Functions { plain: 784, templates: 289, stubs: 73, instances: 81, closures: 12, unclassified: 0 }, provider_scanned: 143, shipped_scanned: 1054, trait_defaults: 19, provider_structs: 53, provider_enums: 26, provider_impls: 53, provider_traits: 0, provider_const_fns: 22, provider_declarations: 231 } }"
+  },
+  "guards": {
+    "inventory_mutations_rejected": 10,
+    "package_mutations_rejected": 41
+  }
+}
