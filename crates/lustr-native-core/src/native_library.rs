@@ -305,7 +305,7 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
     // Capture the request while visiting the actual checked resolutions.
     // An ordinary library need not walk the IR again to discover arithmetic.
     let mut needs_totality = p.fns[id.0 as usize].is_const;
-    let expressions = checked.expr_res.iter().enumerate().map(|(offset, resolution)| match resolution {
+    let mut expressions: Vec<_> = checked.expr_res.iter().enumerate().map(|(offset, resolution)| match resolution {
         check::Res::None if p.fns[id.0 as usize].is_const
             && matches!(p.ast.exprs.get(checked.expr_base as usize + offset), Some(ast::Expr::Int(..))) =>
         {
@@ -377,6 +377,9 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
         }
         _ => Resolution::Other,
     }).collect();
+    for &(call, template) in &checked.linear_calls {
+        expressions[(call.0 - checked.expr_base) as usize] = Resolution::LinearCall(p.disk_id(template));
+    }
     let bindings = checked.pat_res.iter().zip(&checked.pat_ty).map(|(resolution, ty)| match resolution {
         check::PatRes::Binding { local, mode: check::BindMode::Move }
             if matches!(checked.tys.kind(*ty), crate::ty::TyKind::Int(int) if int.bits() <= 64)

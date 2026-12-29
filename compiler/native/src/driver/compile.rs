@@ -4236,8 +4236,13 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     // Template check errors from the kept program are collect's errors
     // (`gen_reuse.template_errors` counts them).
     let collect = |front: &mut Front, caches: &mut Caches| {
-        if let Some(imports) = imports {
-            let mut definitions = |program: &mut collect::Program| imports.install(program);
+        let provider = caches.library.is_some();
+        if imports.is_some() || provider {
+            let mut definitions = |program: &mut collect::Program| {
+                program.native_provider = provider;
+                if let Some(imports) = imports { imports.install(program)?; }
+                Ok(())
+            };
             return collect::collect_reuse_with_definitions(
                 front.ast.clone(), front.interner.clone(), front.known.clone(), crate_ids,
                 req.cmd == Cmd::Build, &mut front.def_order, resolved_tables.clone(),

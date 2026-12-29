@@ -9334,3 +9334,59 @@ fn main() {
         }
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_local_transfer_calls_share_the_published_move_and_proof() {
+    let f = Fixture::new("local-linear-transfer");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let lib = r#"#![no_std]
+pub fn carry<T>(input: T) -> T { input }
+pub fn relay(n: u64) -> u64 { carry(n) }
+pub fn signed(n: i32) -> i32 { carry::<i32>(n) }
+"#;
+    let main = f.source("src/main.rs", r#"fn main() {
+    println!("{} {} {}", model::carry(42u32), model::relay(7), model::signed(-8));
+}
+"#);
+    let exe = f.root.join("target/debug/calls");
+    let log = f.root.join("proofs.jsonl");
+    let proof = |op: &str| {
+        let mut cmd = f.native_cargo();
+        cmd.args([op, "--manifest-path", "model/Cargo.toml", "--lib", "--offline"])
+            .env("CARGO_TARGET_DIR", f.root.join("verified"))
+            .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+            .env("LUSTR_PROOF_PATH", &log);
+        cmd
+    };
+    for (label, source, expected) in [
+        ("initial", lib.to_owned(), b"42 7 -8\n".as_slice()),
+        ("nested", lib.replace("carry(n)", "carry(carry(n ^ 1))"), b"42 6 -8\n".as_slice()),
+    ] {
+        f.source("model/src/lib.rs", &source);
+        f.compare_library_readers(label, "model", "model", &main, &exe, expected);
+        for op in ["check", "build"] {
+            f.succeeds(&format!("{label}-proof-{op}"), &mut proof(op));
+            let rows = std::fs::read_to_string(&log).unwrap();
+            let last: serde_json::Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+            assert_eq!(last["mode"], op);
+            assert_eq!(last["scope"], "scalar-ir-and-linear-transfers");
+            assert_eq!(last["backend_verified"], false);
+            assert_eq!(last["functions"], 3);
+            assert_eq!(last["linear_transfers"], serde_json::json!([
+                {"name":"carry", "inputs":1, "moves":[0]}
+            ]));
+        }
+    }
+    let prior = std::fs::read(&log).unwrap();
+    f.source("model/src/lib.rs", &lib.replace("{ input }", "{ unsafe { input } }"));
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("unsafe-{op}"), &mut proof(op));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{err}");
+        assert!(err.contains("verification failed"), "{err}");
+        assert_eq!(std::fs::read(&log).unwrap(), prior);
+    }
+}

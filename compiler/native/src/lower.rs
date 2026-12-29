@@ -2467,6 +2467,12 @@ impl<'p> Lower<'p> {
                             self.call_into(CallTarget::NativeFn(def), ops, d, span);
                         }
                     }
+                    Res::Fn(f) if self.ck.linear_calls.contains(&(e, f)) => {
+                        // Use the normal call operands so every argument is
+                        // evaluated once, including borrows and side effects.
+                        let arg = ops.into_iter().next().expect("checked unary move");
+                        self.set_or_temp(dest, Rvalue::Use(arg), ty, span);
+                    }
                     Res::Fn(f) => {
                         let f = self.resolve_generic_fn(e, f);
                         let d = self.call_dest(dest, ty);

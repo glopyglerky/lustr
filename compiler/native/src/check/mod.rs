@@ -1716,6 +1716,9 @@ pub struct Checked<'g> {
     /// one site (last write), but a `for` head holds two (its
     /// own call and the loop's `next`), distinguished here.
     pub generic_site_args: Vec<(usize, LocalDefId, Vec<GenericArg>)>,
+    /// Calls completed by a checked linear move, with no residual instance.
+    /// Keep the selected template identity for metadata reconciliation.
+    pub linear_calls: Vec<(ExprId, LocalDefId)>,
     /// Instance requests found while checking: (template,
     /// zonked args in this body's store). Mono lifts and
     /// materializes them; the driver never reads this.
@@ -2571,6 +2574,7 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode, 
             pat_derefs: vec![0; n_pats],
             generic_args: vec![Vec::new(); n_exprs],
             generic_site_args: Vec::new(),
+            linear_calls: Vec::new(),
             inst_requests: Vec::new(),
             trait_picks: Vec::new(),
             vtable_requests: Vec::new(),
@@ -25378,7 +25382,29 @@ impl<'p> Ctx<'p> {
                 self.out.generic_args[ei] = zargs.clone();
             }
             self.out.generic_site_args.push((ei, template, zargs.clone()));
-            self.out.inst_requests.push((template, zargs));
+            // A checked T -> T transfer has exactly one move and consumes
+            // its only input. No destructor, dispatch or code body remains
+            // for a scalar substitution. A function value, a trait call or
+            // a different template still takes the ordinary mono path.
+            let e = ExprId(self.out.expr_base + ei as u32);
+            if self.p.native_provider
+                && let [GenericArg::Ty(arg)] = zargs.as_slice()
+                && matches!(self.tys.kind(*arg), TyKind::Int(_) | TyKind::Bool | TyKind::Char)
+                && matches!(self.out.expr_res.get(ei), Some(Res::Fn(f)) if *f == template)
+                && let Expr::Call { callee, args } = self.p.ast.expr(e)
+                && args.len() == 1 && matches!(self.p.ast.expr(*callee), Expr::Path(_))
+                && matches!(self.p.fn_info(template).loc, FnLoc::Item(_))
+                && self.p.fn_shipped_crate(template).is_none()
+                && self.p.gx.fn_templates[template.0 as usize].as_ref().is_some_and(|t|
+                    matches!(t.transfer.as_deref(), Some(generics::Transfer::Argument(0))))
+                && let info = self.p.fn_info(template)
+                && info.params.as_slice() == [info.ret]
+                && matches!(self.p.tys.kind(info.ret), TyKind::Param(ParamId(0)))
+            {
+                self.out.linear_calls.push((e, template));
+            } else {
+                self.out.inst_requests.push((template, zargs));
+            }
         }
         self.hidden_fn_uses();
         // A generic Adt constructor names the template Adt; the

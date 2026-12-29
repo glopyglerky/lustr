@@ -1199,6 +1199,7 @@ pub(crate) enum ExpressionResolution {
     Local(u32),
     Function(def::DiskDefId),
     ImportedFunction(def::DiskDefId),
+    LinearCall(def::DiskDefId),
     ReferenceLoad,
     FirstField,
     PrimitiveOperands,
@@ -1479,6 +1480,15 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         };
         if trait_method.is_some_and(|method| result != method.result || parameters.len() != 1) {
             return Err(Error::Failed("checked method signature differs from its trait"));
+        }
+        for transfer in reads.transfers {
+            let Some(Types::Items { templates, .. }) = types else {
+                return Err(Error::Failed("linear call has no template inventory"));
+            };
+            if !templates.iter().any(|t| t.id == transfer && t.inputs.len() == 1
+                && t.moves == [0] && t.inputs[0].2 == t.output) {
+                return Err(Error::Unintegrated("linear call does not match the published template"));
+            }
         }
         let calls = reads.calls;
         if body.lowered_calls() != Some(&calls) {
@@ -1800,6 +1810,7 @@ pub(crate) fn llvm_scalar_bodies(p: &check::collect::Program, functions: &[Funct
 
 #[derive(Default)]
 struct BodyReads {
+    transfers: BTreeSet<def::DiskDefId>,
     overflow: BTreeSet<&'static str>,
     expressions: BTreeSet<u32>,
     parameters: BTreeSet<usize>,
@@ -1982,6 +1993,15 @@ fn expression(
         ast::Expr::Call { callee, args } => {
             if !reads.expressions.insert(callee.0) {
                 return Err(Error::Failed("native callee expression ownership is duplicated"));
+            }
+            if let Resolution::LinearCall(template) = actual {
+                if args.len() != 1 || p.ast.is_parenthesized(*callee)
+                    || !matches!(p.ast.expr(*callee), ast::Expr::Path(path) if path.len() == 1)
+                    || !matches!(body.expression(*callee), Some(Resolution::Function(id)) if id == template) {
+                    return Err(Error::Unintegrated("linear call lacks the checked template binding"));
+                }
+                reads.transfers.insert(template);
+                return expression(p, body, args[0], depth + 1, Position::Value, reads);
             }
             if p.ast.is_parenthesized(*callee)
                 || !matches!(p.ast.exprs.get(callee.0 as usize), Some(ast::Expr::Path(path)) if path.len() == 1 && !path[0].has_args())
