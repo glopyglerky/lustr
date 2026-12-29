@@ -2428,8 +2428,25 @@ impl<'p> Lower<'p> {
                 };
                 match res {
                     Res::NativeFn(def) => {
-                        let d = self.call_dest(dest, ty);
-                        self.call_into(CallTarget::NativeFn(def), ops, d, span);
+                        if let Some((_, _, _, transfer)) = self.p.native_template(def) {
+                            use crate::check::generics::Transfer;
+                            // Argument evaluation already ran in call order.
+                            // Only the by-value moves are permuted here.
+                            let mut args: Vec<_> = ops.into_iter().map(Some).collect();
+                            let mut take = |slot: u32| args[slot as usize].take().expect("checked linear transfer");
+                            let value = match transfer {
+                                Transfer::Argument(slot) => Rvalue::Use(take(*slot)),
+                                Transfer::Record(_, slots) => {
+                                    let adt = self.body.tys.local_adt(ty)
+                                        .expect("checked concrete record result");
+                                    Rvalue::Aggregate(adt, 0, slots.iter().copied().map(&mut take).collect())
+                                }
+                            };
+                            self.set_or_temp(dest, value, ty, span);
+                        } else {
+                            let d = self.call_dest(dest, ty);
+                            self.call_into(CallTarget::NativeFn(def), ops, d, span);
+                        }
                     }
                     Res::Fn(f) => {
                         let f = self.resolve_generic_fn(e, f);

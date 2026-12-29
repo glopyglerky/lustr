@@ -7035,12 +7035,19 @@ fn main() {
     let run = ["run", "--offline", "--quiet"];
     assert_eq!(f.succeeds("run", f.native_cargo().args(run)).stdout, b"42 true\n");
     let binary = f.root.join("target/debug/reader");
+    // The previous refusal witness is now representable. Preserve the
+    // exact library and require both publication and consumption.
+    f.source("model/src/lib.rs", &format!("{provider}pub enum Decision {{ Yes, No }}\n"));
+    f.succeeds("unit-check", f.native_cargo().args(["check", "--offline"]));
+    assert_eq!(f.succeeds("unit-run", f.native_cargo().args(run)).stdout, b"42 true\n");
+    f.source("src/main.rs", &reader.replace("x.fits()", "x.fits() && (model::Decision::No as u8 == 1)"));
+    assert_eq!(f.succeeds("unit-consumer", f.native_cargo().args(run)).stdout, b"42 true\n");
     let previous = std::fs::read(&binary).unwrap();
     for (label, new_provider, new_reader, expected) in [
         ("consumer", provider.to_string(), reader.replace("ok: bool", "ok: u8"), "L0110"),
         ("provider", provider.replace("-> u64 { n }", "-> u64 { true }"), reader.to_string(), "L0110"),
         ("generic", format!("{provider}impl Offer {{ pub fn id<T>(x: T) -> T {{ x }} }}\n"), reader.to_string(), "UnintegratedInventory"),
-        ("unrepresented", format!("{provider}pub enum Decision {{ Yes, No }}\n"), reader.to_string(), "complete declaration set"),
+        ("unrepresented", format!("{provider}pub enum Decision {{ Yes(u64), No }}\n"), reader.to_string(), "payloads"),
     ] {
         f.source("model/src/lib.rs", &new_provider);
         f.source("src/main.rs", &new_reader);
@@ -8465,4 +8472,120 @@ fn cargo_native_module_methods_retain_their_owner_and_impl_order() {
     f.source("src/main.rs", app);
     f.source(storage, &format!("{grant}{amount}{low}{free}"));
     f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 43 40 true 44\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_transfers_specialize_checked_moves_in_both_readers() {
+    let f = Fixture::new("generic-transfers");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let source = r#"#![no_std]
+pub struct Entry<T> { pub left: T, pub right: T }
+pub fn place<V>(first: V, second: V) -> Entry<V> { Entry { right: second, left: first } }
+pub fn forward<U>(arg: U) -> U { arg }
+pub fn mask(value: u64) -> u64 { value ^ 19 }
+"#;
+    let provider = "policy/src/lib.rs";
+    f.source(provider, source);
+    let client = r#"fn main() {
+    let a = model::place(57_u64, 2);
+    let b = model::place::<bool>(false, true);
+    let n = model::mask(a.left);
+    let flag = model::forward(b.right);
+    println!("{n} {flag}");
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 true\n");
+    // This invocation carries its full metadata inside the archive.
+    // Supply no sidecar to the independent compiler.
+    let archive = f.root.join("libpolicy.rlib");
+    let mut publish = f.command("rustc");
+    publish.env("LUSTR_DENY_RUST_DRIVER", "1").args([
+        "--crate-name", "policy", "--crate-type=rlib", "--edition=2024",
+        "-Zembed-metadata=yes", "-Cembed-bitcode=no", "--emit=link", provider, "-o",
+    ]).arg(&archive);
+    f.succeeds("embedded", &mut publish);
+    assert!(!archive.with_extension("rmeta").exists());
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    let sdk_exe = f.root.join("sdk-embedded");
+    f.succeeds("sdk-embedded", Command::new(sdk).current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+        .args(["--edition=2024", "-O", "--extern"]).arg(format!("model={}", archive.display()))
+        .arg(&main).arg("-o").arg(&sdk_exe));
+    assert_eq!(f.succeeds("sdk-embedded-run", &mut Command::new(sdk_exe)).stdout, b"42 true\n");
+    f.source(provider, &source.replace("right: second, left: first", "left: second, right: first"));
+    f.compare_library_readers("moves-only", "policy", "model", &main, &exe, b"17 false\n");
+    f.source("src/main.rs", &client.replace("57_u64, 2", "57_u64, false"));
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("invalid-client-{op}"), f.native_cargo().args([op, "--offline"]));
+        assert_eq!(out.status.code(), Some(101));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("E0308") && err.contains("main.rs"), "{err}");
+    }
+    f.source("src/main.rs", client);
+    f.source(provider, &source.replace("left: first", "left: second"));
+    let out = f.invoke("reuse-moved", f.native_cargo().args(["check", "--offline"]));
+    assert_eq!(out.status.code(), Some(101));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("E0382") && err.contains("lib.rs"), "{err}");
+    f.source(provider, source);
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 true\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_generic_move_proofs_change_with_the_checked_body() {
+    let f = Fixture::new("transfer-proof");
+    f.source("Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n[workspace]\n");
+    let provider = r#"#![no_std]
+pub struct Pair<T> { pub first: T, pub second: T }
+pub fn place<V>(a: V, b: V) -> Pair<V> { Pair { first: b, second: a } }
+pub fn direct<T>(a: T) -> T { a }
+"#;
+    let log = f.root.join("proofs.jsonl");
+    let build = |op: &str| {
+        let mut c = f.native_cargo();
+        c.args([op, "--lib", "--offline"]).env("LUST_DAEMON_IDLE", "120")
+            .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure").env("LUSTR_PROOF_PATH", &log);
+        c
+    };
+    for (label, body, order) in [
+        ("initial", provider.to_owned(), [1, 0]),
+        ("changed", provider.replace("first: b, second: a", "first: a, second: b"), [0, 1]),
+    ] {
+        f.source("src/lib.rs", &body);
+        for op in ["check", "build"] {
+            f.succeeds(&format!("{label}-{op}"), &mut build(op));
+            let rows = std::fs::read_to_string(&log).unwrap();
+            let last: serde_json::Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+            assert_eq!(last["mode"], op);
+            assert_eq!(last["schema"], "lustr-purity-v2");
+            assert_eq!(last["scope"], "scalar-ir-and-linear-transfers");
+            assert_eq!(last["backend_verified"], false);
+            assert_eq!(last["functions"], 2);
+            assert_eq!(last["linear_transfers"], serde_json::json!([
+                {"name":"place", "inputs":2, "moves":order},
+                {"name":"direct", "inputs":1, "moves":[0]},
+            ]));
+        }
+    }
+    let prior = std::fs::read(&log).unwrap();
+    for (label, rejected) in [
+        ("double-use", provider.replace("second: a", "second: b")),
+        ("unsafe", provider.replace("-> T { a }", "-> T { unsafe { a } }")),
+        ("may-loop", provider.replace("-> T { a }", "-> T { loop {} }")),
+    ] {
+        f.source("src/lib.rs", &rejected);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), &mut build(op));
+            assert_eq!(out.status.code(), Some(101));
+            let errors = String::from_utf8_lossy(&out.stderr);
+            assert!(errors.contains(if label == "double-use" { "E0382" } else { "verification failed" }), "{errors}");
+            assert_eq!(std::fs::read(&log).unwrap(), prior);
+        }
+    }
 }

@@ -101,6 +101,61 @@ impl Record {
     }
 }
 
+/// A checked, effect-free generic transfer. Moves map destination
+/// fields to argument positions, independently of the argument names.
+#[derive(Clone, Debug)]
+pub struct Template {
+    pub id: NativeId,
+    pub definition: NamedDefinition,
+    pub docs: Vec<DocComment>,
+    pub parameters: Vec<NamedDefinition>,
+    pub inputs: Vec<(String, Span, FieldType)>,
+    pub output: FieldType,
+    pub result_span: Span,
+    pub moves: Vec<u32>,
+}
+
+/// Check substitution and linearity both before serialization and after
+/// independent decoding. Compare by reference so nested substitutions
+/// cannot expand into unbounded cloned type trees.
+fn valid_transfer(
+    arity: usize, inputs: &[&FieldType], output: &FieldType, moves: &[u32],
+    records: &[(usize, Option<Vec<&FieldType>>)],
+) -> bool {
+    use FieldType::*;
+    fn fits(t: &FieldType, arity: usize, records: &[(usize, Option<Vec<&FieldType>>)], depth: usize) -> bool {
+        if depth > 64 { return false; }
+        match t {
+            Scalar(_) => true,
+            Parameter(slot) => (*slot as usize) < arity,
+            Record(slot, args) => records.get(*slot as usize).is_some_and(|r| r.0 == args.len())
+                && args.iter().all(|t| fits(t, arity, records, depth + 1)),
+            Array(t, _) => fits(t, arity, records, depth + 1),
+            Tuple(ts) => ts.iter().all(|t| fits(t, arity, records, depth + 1)),
+        }
+    }
+    fn same(field: &FieldType, input: &FieldType, args: &[FieldType]) -> bool {
+        match (field, input) {
+            (Parameter(n), ty) => args.get(*n as usize) == Some(ty),
+            (Scalar(a), Scalar(b)) => a == b,
+            (Array(a, n), Array(b, m)) => n == m && same(a, b, args),
+            (Record(i, _), Record(j, _)) if i != j => false,
+            (Tuple(a), Tuple(b)) | (Record(_, a), Record(_, b)) =>
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b, args)),
+            _ => false,
+        }
+    }
+    if !(1..=16).contains(&arity) || !field_type::linear_transfer(moves, inputs.len())
+        || !fits(output, arity, records, 0) || !inputs.iter().all(|t| fits(t, arity, records, 0)) {
+        return false;
+    }
+    if moves == [0] && inputs[0] == output { return true; }
+    let Record(owner, args) = output else { return false; };
+    let Some(fields) = &records[*owner as usize].1 else { return false; };
+    fields.len() == moves.len() && fields.iter().zip(moves).all(|(field, &slot)|
+        same(field, inputs[slot as usize], args))
+}
+
 /// A public nominal definition. Some(variants) is a fieldless enum,
 /// including an empty enum. None denotes a named struct.
 #[derive(Clone, Debug)]
@@ -456,6 +511,7 @@ pub struct Input<'a> {
     pub root_span: Span,
     pub profile: Profile,
     pub functions: &'a [Function],
+    pub templates: &'a [Template],
     pub records: &'a [Record],
     pub constants: &'a [Constant],
     pub reexports: &'a [Reexport],
@@ -602,7 +658,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     if let Some(family) = projection {
         let lifetime = |name: &str, span: Span| span.file == 0 && name.strip_prefix('\'').is_some_and(identifier)
             && input.source.get(span.lo as usize..span.hi as usize) == Some(name);
-        if !input.records.is_empty() || sdk.standard || sdk.dependencies.len() != 2 || sdk.core_size_traits.is_none()
+        if !input.templates.is_empty() || !input.records.is_empty() || sdk.standard || sdk.dependencies.len() != 2 || sdk.core_size_traits.is_none()
             || family.receiver.name == family.family.name
             || ![&family.receiver, &family.family, &family.item].into_iter().all(named)
             || !lifetime(&family.lifetime, family.lifetime_span)
@@ -702,11 +758,47 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         *end = item.span.hi;
     }
+    for t in input.templates { count = count.saturating_add(1 + t.parameters.len()); }
     if count > 65_535 || count == 0 && projection.is_none() {
         return Err(failure("a bounded completed declaration inventory is required"));
     }
     let mut definitions = BTreeMap::new();
     let mut names = BTreeSet::new();
+    let mut template_ids = BTreeSet::new();
+    if !input.templates.is_empty() {
+        let shapes = input.records.iter().map(|r| (r.parameters.len(), r.variants.is_none().then(||
+            r.fields.iter().map(|f| &f.ty).collect()))).collect::<Vec<_>>();
+        for t in input.templates {
+            let d = &t.definition;
+            let mut params = BTreeSet::new();
+            let mut args = BTreeSet::new();
+            let mut end = d.name_span.hi;
+            check_docs(&t.docs, 0, d.name_span.lo, 0)?;
+            if !named(d) || d.span.file != 0 || sdk.core_size_traits.is_none() || sdk.core_ordinal().is_none()
+                || !names.insert((None, &d.name)) || !template_ids.insert(t.id)
+                || !valid_transfer(t.parameters.len(), &t.inputs.iter().map(|arg| &arg.2).collect::<Vec<_>>(),
+                    &t.output, &t.moves, &shapes) {
+                return Err(failure("invalid checked template identity, signature or move sequence"));
+            }
+            for param in &t.parameters {
+                if !named(param) || param.span.lo < end || !params.insert(&param.name) {
+                    return Err(failure("invalid template parameter"));
+                }
+                end = param.span.hi;
+            }
+            for (name, span, _) in &t.inputs {
+                if span.file != 0 || span.lo < end || !args.insert(name) ||
+                    input.source.get(span.lo as usize..span.hi as usize) != Some(name) {
+                    return Err(failure("invalid template argument"));
+                }
+                end = span.hi;
+            }
+            if t.result_span.file != 0 || t.result_span.lo < end || t.result_span.lo >= t.result_span.hi
+                || t.result_span.hi >= d.span.hi {
+                return Err(failure("invalid template result interval"));
+            }
+        }
+    }
     let mut previous = 0;
     for export in input.reexports {
         let item = &export.definition;
@@ -745,7 +837,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     let mut last_file = 0;
     for function in input.functions {
         let file = function.span.file;
-        if file < last_file || file.checked_sub(1) != function.module {
+        if template_ids.contains(&function.definition) || file < last_file || file.checked_sub(1) != function.module {
             return Err(failure("wrong function module or source order"));
         }
         if file != last_file { last_span_end = 0; last_file = file; implementation = None; }
@@ -879,6 +971,30 @@ fn validate_emission(input: &Input<'_>, definitions: &BTreeMap<NativeId, &Functi
 #[cfg(test)]
 mod field_graph_tests {
     use super::{FieldType::*, ScalarType, MAX_FIELD_NODES, valid_fields};
+
+    #[test]
+    fn checked_transfers_respect_substitution_arity_and_linearity() {
+        use super::valid_transfer;
+        let t = Parameter(0);
+        let u = Parameter(1);
+        let pair = Record(0, vec![u.clone(), t.clone()]);
+        let nested = Tuple(vec![t.clone()]);
+        let wrapped = Tuple(vec![u.clone()]);
+        let shapes = [(2, Some(vec![&nested, &u])), (2, None)];
+        let check = |order: &[u32]| valid_transfer(2, &[&t, &wrapped], &pair, order, &shapes);
+        assert!(check(&[1, 0]));
+        for order in [&[0, 1][..], &[0, 0], &[1, 1], &[1, 2], &[1], &[1, 0, 0]] {
+            assert!(!check(order));
+        }
+        let homogeneous = [(1, Some(vec![&t, &t]))];
+        let same = Record(0, vec![t.clone()]);
+        assert!(valid_transfer(1, &[&t, &t], &same, &[0, 1], &homogeneous));
+        assert!(!valid_transfer(1, &[&t, &t], &same, &[0, 0], &homogeneous));
+        assert!(!valid_transfer(1, &[&t, &t], &pair, &[0, 1], &shapes));
+        assert!(!valid_transfer(2, &[&t, &wrapped], &Record(1, vec![u.clone(), t.clone()]), &[1, 0], &shapes));
+        assert!(valid_transfer(1, &[&t], &t, &[0], &[]));
+        assert!(!valid_transfer(1, &[&t], &t, &[1], &[]));
+    }
 
     #[test]
     fn forward_uses_and_substitution_are_checked_per_owner() {

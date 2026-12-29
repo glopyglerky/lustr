@@ -49,6 +49,7 @@ pub(crate) struct Inventory {
     provider_traits: usize,
     provider_const_fns: usize,
     provider_declarations: usize,
+    transfers: Vec<def::LocalDefId>,
 }
 
 impl Inventory {
@@ -103,6 +104,10 @@ impl Inventory {
                 } else {
                     counts.provider_scanned += 1;
                     if super::source_function(p, id) { provider.push(id); }
+                    else if class == FnClass::Template && matches!(function.loc, FnLoc::Item(_))
+                        && p.gx.fn_templates[i].as_ref().is_some_and(|t| t.transfer.is_some()) {
+                        counts.transfers.push(id);
+                    }
                 }
             } else {
                 match class {
@@ -141,13 +146,16 @@ impl Inventory {
         Ok((counts, provider))
     }
 
+    pub(super) fn transfers(&self) -> &[def::LocalDefId] { &self.transfers }
+
     /// Only unused, compiler-owned Option/Result templates and their
     /// signature stubs can be absent from the provider's Rust metadata.
     /// Actual dispatch, generated code and other splices still need support.
     pub(super) fn unsupported(&self, p: &check::collect::Program, source: &str, providers: usize)
         -> Option<&'static str>
     {
-        if self.provider_scanned != providers || self.provider.templates != 0
+        let providers = providers + self.transfers.len();
+        if self.provider_scanned != providers || self.provider.templates != self.transfers.len()
             || self.provider.stubs != 0 || self.provider.instances != 0 || self.provider.closures != 0 {
             return Some("provider requires generic, nested or generated metadata");
         }
@@ -191,7 +199,7 @@ pub(crate) struct NamedDefinition {
 /// Type declarations whose metadata is fully represented for this generation.
 pub(crate) enum Types {
     Family(Family),
-    Items { modules: Modules, records: Vec<Record>, constants: Vec<Constant>, reexports: Vec<Reexport> },
+    Items { modules: Modules, records: Vec<Record>, templates: Vec<Template>, constants: Vec<Constant>, reexports: Vec<Reexport> },
 }
 
 /// Original resolver identities and source snapshots. No second scan, path
@@ -210,9 +218,76 @@ impl Types {
     fn item_count(&self) -> usize {
         match self {
             Self::Family(family) => 2 + usize::from(family.implementation.is_some()),
-            Self::Items { records, constants, .. } => records.len() + constants.len(),
+            Self::Items { records, constants, templates, .. } => records.len() + constants.len() + templates.len(),
         }
     }
+}
+
+/// The signature and transfer come from the same checked template. No
+/// AST body or lowered local number crosses the crate boundary.
+pub(crate) struct Template {
+    pub id: def::DiskDefId,
+    pub definition: NamedDefinition,
+    pub docs: Vec<DocComment>,
+    pub parameters: Vec<NamedDefinition>,
+    pub inputs: Vec<(String, diag::Span, FieldType)>,
+    pub output: FieldType,
+    pub result_span: diag::Span,
+    pub moves: Vec<u32>,
+}
+
+fn complete_template(
+    p: &check::collect::Program, map: &diag::SourceMap, id: def::LocalDefId,
+    slots: &BTreeMap<def::DefId, u32>,
+) -> Result<Template, Error> {
+    use check::generics::Transfer;
+    let unsupported = Error::Unintegrated("unrepresented generic callable signature or transfer");
+    let mismatch = || Error::Failed("generic function identity differs from its checked body");
+    let info = p.fn_info(id);
+    let check::collect::FnLoc::Item(i) = info.loc else { return Err(mismatch()); };
+    let item = &p.ast.items[i as usize];
+    let ast::ItemKind::Fn(f) = &item.kind else { return Err(mismatch()); };
+    let checked = p.gx.fn_templates[id.0 as usize].as_ref().ok_or_else(mismatch)?;
+    let name = p.interner.get(f.name);
+    if item.span.file.0 != 0 || item.vis != ast::Vis::Public || f.vis != item.vis || !snake_case(name)
+        || f.qual != Default::default() || f.is_test || f.variadic || f.self_param.is_some() || f.body.is_none()
+        || !f.where_clause.preds.is_empty() || !(1..=16).contains(&f.generics.params.len())
+        || !p.imported_crates.is_empty() {
+        return Err(unsupported);
+    }
+    if p.def_id(id).krate != p.krate || p.fn_info(id).name != f.name
+        || p.def_id(id).hash != def::item_hash(p.stable_crate, &[], def::DefKind::Fn, name, 0)
+        || checked.generics.params.len() != f.generics.params.len() || f.params.len() != info.params.len() {
+        return Err(mismatch());
+    }
+    let docs = item.attrs.iter().map(|attr| doc_comment(p, map, item.span.file, attr)).collect::<Result<_, _>>()?;
+    let parameters = type_parameters(p, &f.generics, &checked.generics)?;
+    let mut used = BTreeSet::new();
+    let mut inputs = Vec::new();
+    for (arg, &t) in f.params.iter().zip(&info.params) {
+        let ident = p.interner.get(arg.name);
+        if arg.mutable || arg.pat.is_some() || !arg.attrs.is_empty() || !snake_case(ident) {
+            return Err(unsupported);
+        }
+        let span = diag::Span { hi: arg.span.lo + ident.len() as u32, ..arg.span };
+        if span.hi > arg.span.hi || map.text(span.file).and_then(|s| s.get(span.lo as usize..span.hi as usize)) != Some(ident) {
+            return Err(mismatch());
+        }
+        let ty = record_field(p, t, slots, parameters.len(), &mut used, 0)?;
+        inputs.push((ident.into(), span, ty));
+    }
+    let output = record_field(p, info.ret, slots, parameters.len(), &mut used, 0)?;
+    let moves = match (checked.transfer.as_deref(), &output) {
+        (Some(Transfer::Argument(0)), _) if inputs.len() == 1 && inputs[0].2 == output => vec![0],
+        (Some(Transfer::Record(owner, args)), FieldType::Record(slot, _))
+            if slots.get(owner) == Some(slot) && args.len() == inputs.len() => args.clone(),
+        _ => return Err(mismatch()),
+    };
+    if used.len() != parameters.len() { return Err(unsupported); }
+    Ok(Template {
+        id: p.disk_id(id), definition: NamedDefinition { name: name.into(), name_span: f.name_span, span: item.span },
+        docs, parameters, inputs, output, result_span: p.ast.ty_span(f.ret.ok_or(unsupported)?), moves,
+    })
 }
 
 /// The collector has already type-checked and evaluated the initializer.
@@ -342,7 +417,7 @@ pub(crate) fn constant_inputs(p: &check::collect::Program) -> Option<(usize, usi
 }
 
 pub(crate) fn complete_types(
-    p: &check::collect::Program, map: &diag::SourceMap, source: &str,
+    inventory: &Inventory, p: &check::collect::Program, map: &diag::SourceMap, source: &str,
 ) -> Result<Option<Types>, Error> {
     if !p.gx.generic_associated.is_empty() {
         return complete_family(p, map, source).map(Types::Family).map(Some);
@@ -368,6 +443,8 @@ pub(crate) fn complete_types(
         ast::ItemKind::Enum(enumeration) => complete_enum(p, map, item, enumeration),
         _ => unreachable!(),
     }).collect::<Result<Vec<_>, _>>()?;
+    let templates = inventory.transfers.iter().map(|&id| complete_template(p, map, id, &slots))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut constants = Vec::new();
     let mut constant_slots = BTreeMap::new();
     let unsupported = Error::Unintegrated("unrepresented constant declaration or initializer");
@@ -539,9 +616,9 @@ pub(crate) fn complete_types(
         }
     }
     if !origins.is_empty() { return Err(UNSUPPORTED); }
-    if modules.declarations.is_empty() && records.is_empty() && constants.is_empty() && reexports.is_empty() { return Ok(None); }
+    if templates.is_empty() && modules.declarations.is_empty() && records.is_empty() && constants.is_empty() && reexports.is_empty() { return Ok(None); }
     reexports.sort_by_key(|item| item.definition.span.lo);
-    Ok(Some(Types::Items { modules, records, constants, reexports }))
+    Ok(Some(Types::Items { modules, records, templates, constants, reexports }))
 }
 
 /// Join the original field tokens and visibility to the exact resolved ADT.
@@ -599,6 +676,28 @@ fn complete_enum(
     })
 }
 
+fn type_parameters(p: &check::collect::Program, written: &ast::Generics, collected: &ty::Generics)
+    -> Result<Vec<NamedDefinition>, Error>
+{
+    let unsupported = Error::Unintegrated("unrepresented generic type parameters");
+    let mismatch = || Error::Failed("generic type parameter count differs from checked declaration");
+    let mut parameters = Vec::new();
+    if collected.params.len() != written.params.len() { return Err(mismatch()); }
+    for (param, checked) in written.params.iter().zip(&collected.params) {
+        let ast::GenericParam::Type { name, span, bounds, default: None, attrs } = param else {
+            return Err(unsupported);
+        };
+        let ident = p.interner.get(*name);
+        if !bounds.is_empty() || !attrs.is_empty() || checked.name != *name || !matches!(checked.kind, ty::ParamKind::Type)
+            || !ident.starts_with(|c: char| c.is_ascii_uppercase()) || !ident.bytes().all(|c| c.is_ascii_alphanumeric())
+        {
+            return Err(unsupported);
+        }
+        parameters.push(NamedDefinition { name: ident.into(), name_span: *span, span: *span });
+    }
+    Ok(parameters)
+}
+
 fn complete_record(
     p: &check::collect::Program, map: &diag::SourceMap, item: &ast::Item, record: &ast::StructDef,
     slots: &BTreeMap<def::DefId, u32>,
@@ -644,21 +743,7 @@ fn complete_record(
     {
         return Err(mismatch());
     }
-    let mut parameters = Vec::new();
-    let collected = &p.gx.adt_generics[id.0 as usize];
-    if collected.params.len() != record.generics.params.len() { return Err(mismatch()); }
-    for (param, checked) in record.generics.params.iter().zip(&collected.params) {
-        let ast::GenericParam::Type { name, span, bounds, default: None, attrs } = param else {
-            return Err(unsupported);
-        };
-        let ident = p.interner.get(*name);
-        if !bounds.is_empty() || !attrs.is_empty() || checked.name != *name || !matches!(checked.kind, ty::ParamKind::Type)
-            || !ident.starts_with(|c: char| c.is_ascii_uppercase()) || !ident.bytes().all(|c| c.is_ascii_alphanumeric())
-        {
-            return Err(unsupported);
-        }
-        parameters.push(NamedDefinition { name: ident.into(), name_span: *span, span: *span });
-    }
+    let parameters = type_parameters(p, &record.generics, &p.gx.adt_generics[id.0 as usize])?;
     let mut used = BTreeSet::new();
     let mut fields = Vec::with_capacity(written.len());
     for (field, checked) in written.iter().zip(&variant.fields) {
@@ -1012,7 +1097,8 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         Some(facts) => (facts.provider_declarations, facts.provider_scanned),
         None => (syntax.items.iter().map(declaration_width).sum(), p.fns.len()),
     };
-    if declarations != bodies + type_items || functions != bodies {
+    let templates = match types { Some(Types::Items { templates, .. }) => templates.len(), _ => 0 };
+    if declarations != bodies + type_items || functions != bodies + templates {
         return Err(Error::Unintegrated("the checked functions and type declarations do not cover the complete declaration set"));
     }
     let mut functions = Vec::new();

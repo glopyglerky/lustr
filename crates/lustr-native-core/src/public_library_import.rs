@@ -144,7 +144,7 @@ impl Import {
             }
             let facts = Arc::new(CargoDefinitions {
                 alias: request.alias.clone(), crate_name: interface.name.clone(), stable: interface.stable,
-                index, functions: interface.functions, constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), transitive: false, records: Vec::new(), projection: None,
+                index, functions: interface.functions, constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), transitive: false, templates: Vec::new(), records: Vec::new(), projection: None,
             });
             return Ok(Self {
                 facts, stamp: observed,
@@ -222,6 +222,23 @@ impl Import {
             parameters: record.parameters.iter().map(|name| (*name).into()).collect(),
             fields: record.fields.iter().map(|(name, ty, public)| ((*name).into(), native_field(ty), *public)).collect(),
         }).collect();
+        let templates = leaf.templates.iter().map(|t| {
+            use crate::check::generics::Transfer;
+            let transfer = if t.inputs.len() == 1 && t.inputs[0] == t.output {
+                Transfer::Argument(0)
+            } else {
+                let lustr_metadata_encoder::FieldType::Record(slot, _) = &t.output else {
+                    return Err("invalid transfer result type");
+                };
+                let owner = leaf.records.get(*slot as usize).ok_or("missing transfer record")?;
+                Transfer::Record(def::DefId { krate: index, hash: def::DefPathHash(owner.path_hash) }, t.moves.clone())
+            };
+            Ok(driver::imports::TransferDefinition {
+                name: t.name.into(), hash: def::DefPathHash(t.path_hash),
+                parameters: t.parameters.iter().map(|name| (*name).into()).collect(),
+                inputs: t.inputs.iter().map(native_field).collect(), output: native_field(&t.output), transfer,
+            })
+        }).collect::<Result<Vec<_>, &'static str>>()?;
         let projection = projection.map(|item| {
             let definition = |(name, hash): (&str, u64)| (name.into(), def::DefPathHash(hash));
             ProjectionDefinition {
@@ -250,7 +267,7 @@ impl Import {
                 name: c.name.into(), hash: def::DefPathHash(c.path_hash),
                 ty: native_scalar_type(c.ty), bits: c.bits,
             }).collect(),
-            records,
+            templates, records,
             projection,
         });
         Ok(Self {
@@ -363,6 +380,25 @@ impl Import {
         }
     }
 
+    fn type_parameters(program: &mut Program, parameters: &[String]) -> ty::Generics {
+        let mut generics = ty::Generics::default();
+        for (slot, name) in parameters.iter().enumerate() {
+            generics.params.push(ty::ParamDef {
+                name: program.interner.intern(name), kind: ty::ParamKind::Type, span: Span::default(),
+            });
+            let param = program.tys.intern(ty::TyKind::Param(ty::ParamId(slot as u32)));
+            let args = program.tys.intern_args(&[ty::GenericArg::Ty(param)]);
+            generics.predicates.push(ty::Predicate::Trait(ty::Binder::plain(ty::TraitRef {
+                def: program.gx.lang.sized, args, bindings: ty::EMPTY_BINDINGS,
+            })));
+        }
+        if !generics.params.is_empty() {
+            program.gx.has_generics = true;
+            program.gx.user_generics = true;
+        }
+        generics
+    }
+
     fn install_record(&self, program: &mut Program, record: &RecordDefinition) -> Result<(), &'static str> {
         let def = def::DefId { krate: self.facts.index, hash: record.hash };
         let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&def))
@@ -394,21 +430,8 @@ impl Import {
         program.adts.push(collect::AdtDef::new(
             info.flat, record.variants.is_some(), variants, Default::default(), Span::default(), Default::default(), false,
         ));
-        let mut generics = ty::Generics::default();
-        for (slot, name) in record.parameters.iter().enumerate() {
-            generics.params.push(ty::ParamDef {
-                name: program.interner.intern(name), kind: ty::ParamKind::Type, span: Span::default(),
-            });
-            let param = program.tys.intern(ty::TyKind::Param(ty::ParamId(slot as u32)));
-            let args = program.tys.intern_args(&[ty::GenericArg::Ty(param)]);
-            generics.predicates.push(ty::Predicate::Trait(ty::Binder::plain(ty::TraitRef {
-                def: program.gx.lang.sized, args, bindings: ty::EMPTY_BINDINGS,
-            })));
-        }
-        if !generics.params.is_empty() {
-            program.gx.has_generics = true;
-            program.gx.user_generics = true;
-        }
+        let (flat, module) = (info.flat, info.module);
+        let generics = Self::type_parameters(program, &record.parameters);
         let env = crate::check::generics::elaborate_env(&mut program.tys, &program.gx.index, &generics.predicates);
         program.gx.adt_info.push((def, generics.params.len()));
         program.gx.adt_generics.push(generics.clone());
@@ -417,9 +440,9 @@ impl Import {
         program.gx.adt_instance_of.push(None);
         let mut data = ty::defs::DefData::skeleton(
             if record.variants.is_some() { ty::defs::DefKind::Enum } else { ty::defs::DefKind::Struct },
-            None, info.flat, ty::defs::Vis::Pub, Span::default(),
+            None, flat, ty::defs::Vis::Pub, Span::default(),
         );
-        data.module = info.module;
+        data.module = module;
         data.generics = generics;
         program.defs.insert_adt(def, id, data);
         program.tys.register_adt(def, id);
@@ -508,6 +531,9 @@ impl Import {
         for c in &self.facts.constants {
             let module = c.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);
             bind(module, &c.name, c.hash, ResKind::Const, Namespace::Value, 1)?;
+        }
+        for t in &self.facts.templates {
+            bind(root, &t.name, t.hash, ResKind::Fn, Namespace::Value, 1)?;
         }
         for function in &self.facts.functions {
             let module = function.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);
@@ -635,6 +661,24 @@ impl driver::imports::Definitions for Import {
         for record in &self.facts.records {
             self.install_record(program, record).map_err(|message| vec![Self::failure(message)])?;
         }
+        for t in &self.facts.templates {
+            let id = def::DefId { krate: self.facts.index, hash: t.hash };
+            let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&id))
+                .ok_or_else(|| vec![Self::failure("template binding missing")])?;
+            if info.kind != ResKind::Fn || program.defs.get(id).is_some() {
+                return Err(vec![Self::failure("conflicting template identity")]);
+            }
+            let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::ForeignFn, None,
+                info.flat, ty::defs::Vis::Pub, Span::default());
+            data.module = info.module;
+            data.generics = Self::type_parameters(program, &t.parameters);
+            data.sig = ty::SigData::Fn {
+                params: t.inputs.iter().map(|ty| self.field_ty(&mut program.tys, ty)).collect(),
+                ret: self.field_ty(&mut program.tys, &t.output),
+            };
+            data.transfer = Some(Box::new(t.transfer.clone()));
+            program.defs.insert(id, data);
+        }
         if let Some(projection) = &self.facts.projection {
             let (family, fact) = self.projection_fact(&program.interner, projection);
             program.gx.imported_projections.get_or_insert_with(Default::default).entry(family).or_default().push(fact);
@@ -655,6 +699,16 @@ impl driver::imports::Definitions for Import {
                 || program.tys.kind(value.ty) != c.ty.kind() || c.value().as_ref() != Some(&value.value)
                 || value.qualif != ty::constqual::Qualif::NONE {
                 return Err("checked imported constant changed".into());
+            }
+        }
+        for t in &self.facts.templates {
+            let id = def::DefId { krate: self.facts.index, hash: t.hash };
+            let (inputs, output, generic, transfer) = program.native_template(id).ok_or("extern generic signature missing")?;
+            if transfer != &t.transfer || inputs.len() != t.inputs.len()
+                || generic.params.iter().map(|p| program.interner.get(p.name)).ne(t.parameters.iter().map(String::as_str))
+                || inputs.iter().zip(&t.inputs).any(|(&ty, input)| !self.matches_field(&program.tys, ty, input))
+                || !self.matches_field(&program.tys, output, &t.output) {
+                return Err("extern template differs from its metadata".into());
             }
         }
         for (owner, function) in self.callables() {

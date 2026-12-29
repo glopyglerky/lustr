@@ -16,6 +16,7 @@ NONZERO = RANKING.with_name("nonzero.rs")
 PURITY = RANKING.with_name("purity.rs")
 AST = RANKING.parents[1] / "ast.rs"
 BATCH = RANKING.with_name("test_batch.rs")
+TRANSFER = RANKING.with_name("field_type.rs")
 FUTURE = RANKING.parents[2] / "library/core/src/future.rs"
 TOOLCHAIN = "1.100.1"
 SPEC = {
@@ -229,6 +230,35 @@ def batch_proof(source):
     return annotate(source, annotations, "batch")
 
 
+def transfer_proof(source):
+    start = source.index("pub fn linear_transfer(")
+    source = source[start:]
+    if re.search(r'\b(assume|admit|external_body|axiom|uninterp|unsafe)\b|#!?\[', source):
+        raise ValueError("unexpected transfer proof escape")
+    annotations = {
+        "-> bool\n// proof: linear_transfer": """-> (result: bool)
+        ensures result ==> (
+            0 < arity <= 64 && moves.len() == arity &&
+            (forall|i:int| 0 <= i < arity ==> #[trigger] moves[i] < arity) &&
+            (forall|i:int, j:int| 0 <= i < j < arity ==> moves[i] != moves[j]) &&
+            (forall|k:int| 0 <= k < arity ==> #[trigger] moves@.contains(k as u32))),""",
+        "// proof: inverse": """invariant
+            0 < arity <= 64, moves.len() == arity, i <= arity,
+            forall|k:int| 0 <= k < i ==> #[trigger] moves[k] < arity && inverse[moves[k] as int] == k + 1,
+            forall|k:int| 0 <= k < arity && #[trigger] inverse[k] != 0 ==>
+                0 < inverse[k] <= i && moves[inverse[k] - 1] == k,
+        decreases arity - i,""",
+        "// proof: image": """invariant
+            0 < arity <= 64, moves.len() == arity, j <= arity,
+            forall|k:int| 0 <= k < arity ==> #[trigger] moves[k] < arity && inverse[moves[k] as int] == k + 1,
+            forall|k:int| 0 <= k < arity && #[trigger] inverse[k] != 0 ==>
+                0 < inverse[k] <= arity && moves[inverse[k] - 1] == k,
+            forall|k:int| 0 <= k < j ==> #[trigger] moves@.contains(k as u32),
+        decreases arity - j,""",
+    }
+    return annotate(source, annotations, "linear")
+
+
 def annotate(source, annotations, name):
     for marker, spec in annotations.items():
         if source.count(marker) != 1:
@@ -251,10 +281,17 @@ def prove(root, output):
     nonzero = NONZERO.read_text()
     purity = PURITY.read_text()
     batch = BATCH.read_text()
+    transfer = TRANSFER.read_text()
     future = FUTURE.read_text()
     task = FUTURE.with_name("task.rs").read_text()
     proof = (generate(source) + ranking_proof(ranking) + nonzero_proof(nonzero)
-             + countdown_proof(purity) + batch_proof(batch) + frame_proof(future, task))
+             + countdown_proof(purity) + batch_proof(batch) + frame_proof(future, task)
+             + transfer_proof(transfer))
+    guard = "slot >= arity || inverse[slot] != 0"
+    if proof.count(guard) != 1 or proof.count("inverse[slot] = i + 1;") != 1:
+        raise ValueError("linear transfer controls missing")
+    duplicate_move = proof.replace(guard, "slot >= arity")
+    foreign_move = proof.replace(guard, "inverse[slot] != 0")
     pending = "Poll::Pending => Poll::Pending,"
     if proof.count(pending) != 2 or proof.count("*child = None;") != 1:
         raise ValueError("frame retention controls missing")
@@ -322,7 +359,9 @@ def prove(root, output):
     env.update(RUSTUP_TOOLCHAIN=TOOLCHAIN, VERUS_Z3_PATH=str(root / "z3"))
     with tempfile.TemporaryDirectory(prefix="publication-proof-") as tmp:
         for name, text, expected, phrase in [
-            ("order", proof, 0, "32 verified, 0 errors"),
+            ("order", proof, 0, "35 verified, 0 errors"),
+            ("duplicate_move", duplicate_move, 1, "invariant not satisfied"),
+            ("foreign_move", foreign_move, 1, "precondition not met"),
             ("stale_room", stale_room, 1, "postcondition not satisfied"),
             ("round_down", round_down, 1, "postcondition not satisfied"),
             ("wrong_balance", wrong_balance, 1, "postcondition not satisfied"),
@@ -363,7 +402,9 @@ def prove(root, output):
                                                   "target", "ordered_zero", "covers", "no_failure_path", "countdown_bound", "insufficient_edge", "bounded_sum", "guarded_partition", "descends",
                                                   "keeps_value", "countdown_descent", "contracted_path_bound",
                                                   "advance_segment", "segment_progress",
-                                                  "test_batch::push", "test_batch::finish", "frame::release_child", "frame::take_action"],
+                                                  "test_batch::push", "test_batch::finish", "frame::release_child", "frame::take_action",
+                                                  "linear::linear_transfer"],
+                  transfer_source_sha256=digest(transfer.encode()), duplicate_move_rejected=True, foreign_move_rejected=True,
                   future_source_sha256=digest(future.encode()), task_source_sha256=digest(task.encode()),
                   early_drop_rejected=True, leaked_child_rejected=True, lost_action_rejected=True,
                   batch_source_sha256=digest(batch.encode()), reversed_group_rejected=True,

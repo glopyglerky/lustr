@@ -118,13 +118,16 @@ pub struct DefData {
     pub span: Span,
     pub sig: SigData,
     pub native_linkage: Option<Box<NativeLinkage>>,
+    /// Generic moves are specialized directly in the caller. They have
+    /// no external machine-code symbol or local function index.
+    pub transfer: Option<Box<crate::check::generics::Transfer>>,
 }
 
 impl DefData {
     /// A record with empty generics and no payload, in the root module. Collect
     /// fills the payload compat tables separately today.
     pub fn skeleton(kind: DefKind, parent: Option<DefId>, name: Sym, vis: Vis, span: Span) -> DefData {
-        DefData { kind, parent, name, module: ROOT_MODULE, vis, generics: Generics::default(), span, sig: SigData::Empty, native_linkage: None }
+        DefData { kind, parent, name, module: ROOT_MODULE, vis, generics: Generics::default(), span, sig: SigData::Empty, native_linkage: None, transfer: None }
     }
 }
 

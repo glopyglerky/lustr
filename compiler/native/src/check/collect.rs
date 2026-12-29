@@ -566,6 +566,16 @@ impl Program {
     pub fn local_def(&self, hash: DefPathHash) -> Option<LocalDefId> {
         self.def_by_hash.get(&hash).copied()
     }
+    pub fn native_template(&self, def: DefId) -> Option<(&[Ty], Ty, &Generics, &generics::Transfer)> {
+        if def.krate == self.krate { return None; }
+        let data = self.defs.get(def)?;
+        let transfer = data.transfer.as_deref()?;
+        if data.kind != DefsKind::ForeignFn || data.native_linkage.is_some() { return None; }
+        match &data.sig {
+            SigData::Fn { params, ret } => Some((params, *ret, &data.generics, transfer)),
+            _ => None,
+        }
+    }
     /// An installed independent native signature, never a local FnInfo.
     pub fn native_fn(&self, def: DefId) -> Option<(&[Ty], Ty, &crate::ty::defs::NativeLinkage)> {
         if def.krate == self.krate { return None; }
@@ -6128,7 +6138,7 @@ pub(crate) fn install_fn(p: &mut Program, rec: FnRecord, mode: Install) -> Local
         }
     }
     let def_id = DefId { krate: p.krate, hash: site.hash };
-    let template = if is_template { Some(generics::FnTemplate { generics: generics.clone(), env: env.clone() }) } else { None };
+    let template = if is_template { Some(generics::FnTemplate { transfer: None, generics: generics.clone(), env: env.clone() }) } else { None };
     let class = if is_template { generics::FnClass::Template } else { generics::FnClass::Plain };
     let scope = generics::FnScope { env, scope: body_scope };
     if let Install::Replace(f) = mode {

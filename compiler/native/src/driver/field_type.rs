@@ -13,3 +13,35 @@ pub enum FieldType {
     Parameter(u32),
     Record(u32, Vec<FieldType>),
 }
+
+/// Validate a move from each argument into exactly one destination.
+/// The inverse stores destination + 1 so zero means unassigned.
+pub fn linear_transfer(moves: &[u32], arity: usize) -> bool
+// proof: linear_transfer
+{
+    if arity == 0 || arity > 64 || moves.len() != arity {
+        return false;
+    }
+    let mut inverse = [0usize; 64];
+    let mut i = 0usize;
+    while i < arity
+    // proof: inverse
+    {
+        let slot = moves[i] as usize;
+        if slot >= arity || inverse[slot] != 0 {
+            return false;
+        }
+        inverse[slot] = i + 1;
+        i += 1;
+    }
+    let mut j = 0usize;
+    while j < arity
+    // proof: image
+    {
+        if inverse[j] == 0 {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}

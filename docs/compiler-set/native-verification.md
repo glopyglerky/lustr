@@ -1291,3 +1291,40 @@ public and private modules and root reexports. Nested trees and general
 generic templates remain open. Input digests permit a separate comparison
 with the observed Cargo dependencies. They do not authenticate the log or
 authorize imports in a new compiler process.
+
+## Generic transfers
+
+Lustr can retain a checked free function that returns its input or moves
+all inputs into a named record. The template checker runs with rigid type
+parameters. After borrow checking, it follows the lowered moves through
+temporaries to their final fields. A live drop, branch, call, copy, missing
+input or unmodeled operation prevents this representation. A cleanup edge
+on an empty destination or a moved-out local has no destructor to run.
+Replayed checks carry the same transfer under the template's existing
+source and read validation.
+
+The writer emits generic parameter definitions, the implicit Sized
+predicates, the signature and optimized Rust MIR. The native reader
+checks them together before specializing the moves in the calling
+function. The transfer order participates in the caller's dependency
+fingerprint. Arguments are evaluated in source order before moves are
+assigned to fields. The installed test
+`cargo_native_generic_transfers_specialize_checked_moves_in_both_readers`
+exercises separate and embedded metadata, the independent SDK, a
+body-only edit, rejected programs and repair.
+
+For a library containing such definitions, `--lustr-verify=pure`
+requires the linear transfer checker and emits `lustr-purity-v2` with
+scope `scalar-ir-and-linear-transfers`. Each witness names a function,
+the input count and the argument slot for each destination, in field
+order. A normalized transfer counts as one block. Scalar-only providers
+continue to emit v1. The ordinary checked-body count excludes template
+replay. A log alone grants no permission to import an artifact.
+
+The [Verus harness](../../tools/verification/publication/check.py) checks
+the production inverse-map validator. Acceptance implies that all slots
+are in range, no two destinations share an input and every input is
+used. Separate controls remove the duplicate and range checks. This
+proof assumes the input move sequence. The IR extraction, substitution,
+serialization, backend and arbitrary generic Rust remain outside its
+scope. The record keeps `backend_verified` false.

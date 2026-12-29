@@ -707,7 +707,7 @@ fn install(p: &mut Program, site: Site) -> Option<LocalDefId> {
     p.defs.insert(def, data);
     p.fn_defs.push(def);
     p.fns.push(FnInfo { name, loc, owner, self_kind: None, params: Vec::new(), ret, ret_borrows_from: None, is_const: false });
-    p.gx.fn_templates.push(is_template.then(|| FnTemplate { generics, env: env.clone() }));
+    p.gx.fn_templates.push(is_template.then(|| FnTemplate { transfer: None, generics, env: env.clone() }));
     p.gx.fn_scopes.push(FnScope { env, scope: body_scope });
     p.gx.fn_class.push(if is_template { FnClass::Template } else { FnClass::Plain });
     let sig = crate::borrowck::RegionSig::const_value(regioned);

@@ -1,0 +1,6 @@
+mod linear {
+use vstd::prelude::*;
+verus! {
+    /* production */
+}
+}

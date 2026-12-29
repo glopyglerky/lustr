@@ -6718,7 +6718,9 @@ impl<'p> Ctx<'p> {
         } else {
             format!("Change the value to type `{e}`, or change the expected type.")
         };
-        self.err("L0110", span, format!("mismatched types: expected `{e}`, found `{f}`"), fix);
+        let mut diagnostic = Diag::new("L0110", span, format!("mismatched types: expected `{e}`, found `{f}`"), fix);
+        diagnostic.rust_error = Some("E0308");
+        self.errs.push(diagnostic);
     }
     /// Checks `found` against `expected` at a coercion site. Records the coercion on `e`.
     fn coerce_at(&mut self, found: Ty, expected: Ty, span: Span, e: Option<ExprId>) -> bool {
@@ -8822,21 +8824,11 @@ impl<'p> Ctx<'p> {
         }
     }
 
-    /// Instantiates one fn template at a call site: fresh
-    /// variables for its parameters (explicit turbofish types
-    /// where written), the substituted signature, bound
-    /// obligations queued, and the site recorded for mono.
-    /// Returns (params, ret, args).
-    fn instantiate_template(
-        &mut self,
-        e: ExprId,
-        template: LocalDefId,
-        generics: &Generics,
-        explicit: &[Option<GenericArg>],
-        span: Span,
-    ) -> (Vec<Ty>, Ty, Vec<GenericArg>) {
-        let p = self.p;
-        let info = p.fn_info(template);
+    /// Local and imported templates share argument inference, kind
+    /// checking and explicit const validation.
+    fn template_args(&mut self, e: ExprId, generics: &Generics, explicit: &[Option<GenericArg>], span: Span)
+        -> Vec<GenericArg>
+    {
         // More written generic arguments than the item has
         // parameters is an arity error (rustc E0107); `explicit`
         // is aligned to `generics.params` at every call site. The
@@ -8877,6 +8869,25 @@ impl<'p> Ctx<'p> {
         if self.check_const_args(generics, &args, span) {
             self.check_written_const_tys(e, generics, explicit, span);
         }
+        args
+    }
+
+    /// Instantiates one fn template at a call site: fresh
+    /// variables for its parameters (explicit turbofish types
+    /// where written), the substituted signature, bound
+    /// obligations queued, and the site recorded for mono.
+    /// Returns (params, ret, args).
+    fn instantiate_template(
+        &mut self,
+        e: ExprId,
+        template: LocalDefId,
+        generics: &Generics,
+        explicit: &[Option<GenericArg>],
+        span: Span,
+    ) -> (Vec<Ty>, Ty, Vec<GenericArg>) {
+        let p = self.p;
+        let info = p.fn_info(template);
+        let args = self.template_args(e, generics, explicit, span);
         let params: Vec<Ty> = info.params.iter().map(|&t| subst(&mut self.tys, t, &args)).collect();
         let ret = subst(&mut self.tys, info.ret, &args);
         let ret = self.callee_ret(ret);
@@ -14570,6 +14581,26 @@ impl<'p> Ctx<'p> {
         // The resolver has already rewritten independent imports to their
         // actual binding. The provider installed the checked signature before
         // body checks; do not search a local function by its hash.
+        if let Expr::Path(segs) = p.ast.expr(callee)
+            && segs.len() == 1 && self.body_item_of(segs[0].name).is_none()
+            && let BindingRes::Def(def) = self.binding(Namespace::Value, segs[0].name)
+            && let Some((params, ret, generics, _)) = p.native_template(def)
+        {
+            let _ = p.sig_of(&mut self.out.reads, def);
+            let explicit = self.explicit_call_args(callee);
+            self.check_turbofish_min(generics, 0, self.path_supplied(callee), span);
+            let actual = self.template_args(e, generics, &explicit, span);
+            let mut params: Vec<_> = params.iter().map(|&ty| subst(&mut self.tys, ty, &actual)).collect();
+            let ret = subst(&mut self.tys, ret, &actual);
+            let ret = self.callee_ret(ret);
+            self.push_predicates_with(&generics.predicates, &actual, span, &[]);
+            self.normalize_params(&mut params, span);
+            self.expected_output_first(ret, expected, args);
+            self.set_res(e, Res::NativeFn(def));
+            self.check_args(&params, args, span);
+            self.check_native_const_call(Res::NativeFn(def), span);
+            return self.normalize_use(ret, span);
+        }
         if let Expr::Path(segs) = p.ast.expr(callee)
             && segs.len() == 1 && self.body_item_of(segs[0].name).is_none()
             && let BindingRes::Def(def) = self.binding(Namespace::Value, segs[0].name)

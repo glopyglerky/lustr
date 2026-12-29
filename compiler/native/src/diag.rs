@@ -115,11 +115,15 @@ pub struct Diag {
     pub labels: Vec<Label>,
     pub edits: Vec<Edit>,
     pub(crate) rust_complement: bool,
+    /// Optional Rust error-index cross-reference for the same condition.
+    /// Keep the native diagnostic identity for tooling.
+    pub(crate) rust_error: Option<&'static str>,
 }
 
 impl Diag {
     pub fn new(code: &'static str, span: Span, message: impl Into<String>, fix: impl Into<String>) -> Diag {
-        Diag { code, severity: "error", message: message.into(), span, fix: fix.into(), labels: Vec::new(), edits: Vec::new(), rust_complement: false }
+        Diag { code, severity: "error", message: message.into(), span, fix: fix.into(), labels: Vec::new(), edits: Vec::new(), rust_complement: false,
+            rust_error: (code == "L0301").then_some("E0382") }
     }
     pub(crate) fn requiring_rust_complement(mut self) -> Diag {
         self.rust_complement = true;
@@ -1097,7 +1101,10 @@ pub(crate) fn render_cargo(diags:&mut [Diag],map:&SourceMap,src:&str,max_errors:
         }
         let children=if d.fix.is_empty(){Vec::new()}else{vec![json!({"message":d.fix,"code":null,"level":"help",
             "spans":suggestions,"children":[],"rendered":null})]};
-        let rendered=render(&mut [d.clone()],map,src,false,0);
+        let mut rendered=render(&mut [d.clone()],map,src,false,0);
+        if let Some(error) = d.rust_error {
+            rendered.push_str(&format!("   = see https://doc.rust-lang.org/error_codes/{error}.html\n"));
+        }
         output.push_str(&json!({"$message_type":"diagnostic","message":d.message,
             "code":{"code":d.code,"explanation":null},"level":d.severity,
             "spans":spans,"children":children,"rendered":rendered}).to_string());

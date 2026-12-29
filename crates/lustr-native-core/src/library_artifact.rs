@@ -316,6 +316,16 @@ fn mapped_docs(docs: &[crate::driver::library::completion::DocComment]) -> Vec<m
     }).collect()
 }
 
+fn mapped_templates(types: Option<&Types>) -> Vec<metadata::Template> {
+    let Some(Types::Items { templates, .. }) = types else { return Vec::new(); };
+    templates.iter().map(|t| metadata::Template {
+        id: native_id(t.id), definition: definition(&t.definition), docs: mapped_docs(&t.docs),
+        parameters: t.parameters.iter().map(definition).collect(),
+        inputs: t.inputs.iter().map(|(name, token, ty)| (name.clone(), span(*token), mapped_field(ty))).collect(),
+        output: mapped_field(&t.output), result_span: span(t.result_span), moves: t.moves.clone(),
+    }).collect()
+}
+
 fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
     let Some(Types::Items { records, .. }) = types else { return Vec::new(); };
     records.iter().map(|record| metadata::Record {
@@ -489,6 +499,7 @@ impl Service {
             root_span: metadata::Span { file: 0, lo: 0, hi: source.len() as u32 },
             profile: self.context.profile,
             functions: &mapped_functions(functions),
+            templates: &mapped_templates(types),
             records: &mapped_records(types),
             constants: &mapped_constants(types),
             reexports: &mapped_reexports(types),
@@ -550,6 +561,7 @@ impl Service {
                 source_path:self.context.source.to_str().ok_or("source path is not Unicode")?,working_directory:&self.context.cwd,
                 modules:&mapped_modules(snapshot.types.as_deref()),
                 source:&snapshot.source,root_span:metadata::Span{file:0,lo:0,hi:snapshot.source.len() as u32},
+                templates:&mapped_templates(snapshot.types.as_deref()),
                 records:&mapped_records(snapshot.types.as_deref()),
                 constants:&mapped_constants(snapshot.types.as_deref()),
                 reexports:&mapped_reexports(snapshot.types.as_deref()),

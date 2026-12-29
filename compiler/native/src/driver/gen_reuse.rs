@@ -51,6 +51,7 @@ use std::sync::Arc;
 /// the template body's first expression (`ExprId`s move when the merged
 /// Ast is rebuilt; offsets inside one body do not).
 struct TemplateEntry {
+    transfer: Option<std::sync::Arc<crate::check::generics::Transfer>>,
     src: u64,
     /// The item-level environment the entry last held under.
     env: u64,
@@ -783,7 +784,9 @@ impl GenReuse {
     /// The stored picks and closure call kinds of template `t`, rebased
     /// onto its current body, if its stored check still holds.
     #[allow(clippy::type_complexity)]
-    pub fn template(&mut self, p: &Program, t: LocalDefId) -> Option<(Vec<(ExprId, TraitPick)>, Vec<(ExprId, ClosureKind)>)> {
+    pub fn template(&mut self, p: &Program, t: LocalDefId) -> Option<(
+        Vec<(ExprId, TraitPick)>, Vec<(ExprId, ClosureKind)>, Option<std::sync::Arc<crate::check::generics::Transfer>>,
+    )> {
         if !self.on {
             return None;
         }
@@ -800,7 +803,7 @@ impl GenReuse {
         self.templates_reused += 1;
         let picks = e.picks.iter().map(|&(off, pick)| (ExprId(lo + off), pick)).collect();
         let calls = e.calls.iter().map(|&(off, k)| (ExprId(lo + off), k)).collect();
-        Some((picks, calls))
+        Some((picks, calls, e.transfer.clone()))
     }
 
     /// Stores one passing template check (the caller passes only bodies
@@ -817,7 +820,8 @@ impl GenReuse {
         }
         let picks = picks.iter().map(|&(e, pick)| (e.0 - lo, pick)).collect();
         let calls = calls.iter().map(|&(e, k)| (e.0 - lo, k)).collect();
-        let entry = TemplateEntry { src, env: self.env, stamp: next_stamp(), reads: with_own_sig(p, t, reads, &mut self.keys), n_exprs: hi - lo, picks, calls };
+        let transfer = p.gx.fn_templates[t.0 as usize].as_ref().and_then(|t| t.transfer.clone());
+        let entry = TemplateEntry { transfer, src, env: self.env, stamp: next_stamp(), reads: with_own_sig(p, t, reads, &mut self.keys), n_exprs: hi - lo, picks, calls };
         self.index_reads(p, p.def_id(t), &entry.reads);
         self.templates.insert(p.def_id(t), entry);
     }

@@ -230,6 +230,7 @@ fn compile(source: &Path, root: &Path, receipt: &Path, sysroot: &Path, report: &
             profile: metadata::Profile { overflow_checks: prepared.overflow_checks(),
                 debug_assertions: prepared.debug_assertions(), panic_abort: true },
             functions: &functions,
+            templates: &[],
             records: &[],
             constants: &[],
             reexports: &[],

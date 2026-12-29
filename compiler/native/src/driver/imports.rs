@@ -31,6 +31,7 @@ pub struct CargoDefinitions {
     /// The original owner is resolved before retaining a declaration generation.
     pub imported_exports: Vec<(String, def::DefId)>,
     pub transitive: bool,
+    pub templates: Vec<TransferDefinition>,
     pub records: Vec<RecordDefinition>,
     pub projection: Option<ProjectionDefinition>,
 }
@@ -59,6 +60,18 @@ impl ScalarConstant {
     }
 }
 
+/// The independently decoded runtime MIR participates in retained
+/// generation equality even when its entire signature is unchanged.
+#[derive(PartialEq, Eq)]
+pub struct TransferDefinition {
+    pub name: String,
+    pub hash: def::DefPathHash,
+    pub parameters: Vec<String>,
+    pub inputs: Vec<FieldType>,
+    pub output: FieldType,
+    pub transfer: crate::check::generics::Transfer,
+}
+
 /// A nominal type with default representation. Order, names and exact
 /// scalar identities all participate in the retained declaration generation.
 #[derive(PartialEq, Eq)]
@@ -77,7 +90,7 @@ pub struct RecordDefinition {
 
 #[path = "field_type.rs"]
 mod field_type;
-pub use field_type::FieldType;
+pub use field_type::{FieldType, linear_transfer};
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a
 /// shared reference. A missing implementation is itself a fact.

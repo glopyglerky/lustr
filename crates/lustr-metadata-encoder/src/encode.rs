@@ -172,6 +172,11 @@ pub(crate) fn encode(
         owners.insert((record.definition.span.file, &record.definition.name), (next_id, record));
         next_id += record.width() as u32;
     }
+    let mut templates = Vec::with_capacity(input.templates.len());
+    for t in input.templates {
+        templates.push((t, next_id));
+        next_id += 1 + t.parameters.len() as u32;
+    }
     let mut inherent = BTreeMap::new();
     let mut impl_counts = alloc::vec![0u32; input.modules.len() + 1];
     let mut owner_impls = BTreeMap::<u32, Vec<u32>>::new();
@@ -271,9 +276,9 @@ pub(crate) fn encode(
     } else {
         (Array::EMPTY, Array::EMPTY)
     };
-    if !input.records.is_empty() {
+    if !input.records.is_empty() || !templates.is_empty() {
         projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children,
-            first_record, input.records, sdk, first_module, input.modules, &mut members)?;
+            first_record, input.records, sdk, first_module, input.modules, &mut members, &templates)?;
     }
     // Constants use the original value namespace and a zero-argument
     // CTFE body. They have no runtime symbol, codegen unit or archive member.
@@ -330,7 +335,8 @@ pub(crate) fn encode(
     if !input.reexports.is_empty() {
         let public: BTreeMap<_, _> = input.functions.iter().zip(&definitions)
             .filter(|(f, _)| f.public && f.receiver.is_none())
-            .map(|(f, &(index, _))| (f.definition, index)).collect();
+            .map(|(f, &(index, _))| (f.definition, index))
+            .chain(templates.iter().map(|&(t, index)| (t.id, index))).collect();
         let first_const = next_id + inherent.len() as u32;
         let first_use = first_const + input.constants.len() as u32;
         let mut exports = Vec::with_capacity(input.reexports.len());

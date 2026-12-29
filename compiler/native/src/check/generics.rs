@@ -5566,9 +5566,77 @@ pub struct FnScope {
 #[derive(Clone, Debug)]
 pub struct FnTemplate {
     pub generics: Generics,
+    /// Destination field order from the checked, borrow-checked body.
+    /// Arguments are zero-based and never refer to a transient IR local.
+    pub transfer: Option<std::sync::Arc<Transfer>>,
     /// The same env as the template's `FnScope`; bodies read that one.
     #[allow(dead_code)]
     pub env: Vec<Predicate>,
+}
+
+/// A total linear move of arguments to the return value. This has no
+/// residual effects, unwind edges or destruction of unconsumed inputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Transfer {
+    Argument(u32),
+    Record(DefId, Vec<u32>),
+}
+
+impl Transfer {
+    fn checked(p: &Program, body: &crate::ir::Body<'_>) -> Option<std::sync::Arc<Self>> {
+        use crate::ir::{Operand, Place, Rvalue, StmtKind, Terminator};
+        if body.arg_count == 0 || body.arg_count > 64 || !body.lower_errs.is_empty()
+            || !body.false_edges.is_empty() {
+            return None;
+        }
+        let mut locals = vec![None; body.locals.len()];
+        for (i, slot) in locals.get_mut(1..=body.arg_count)?.iter_mut().enumerate() {
+            *slot = Some(Self::Argument(i as u32));
+        }
+        fn take(locals: &mut [Option<Transfer>], op: &Operand) -> Option<Transfer> {
+            let Operand::Move(Place { local, proj }) = op else { return None; };
+            if !proj.is_empty() { return None; }
+            locals.get_mut(*local as usize)?.take()
+        }
+        // Retained checks can run with panic=unwind already set. Lowering
+        // attaches conservative cleanup edges to potentially dropping
+        // assignments and drops. A move into an empty local and a drop
+        // of a moved-out local cannot invoke a destructor. Establish
+        // exactly those preconditions before ignoring such edges.
+        // Traversal is bounded even on a cycle.
+        let mut index = 0;
+        for _ in 0..body.blocks.len() {
+            let block = body.blocks.get(index)?;
+            for stmt in &block.stmts {
+                match &stmt.kind {
+                    StmtKind::Assign(dest, rhs) if dest.proj.is_empty() => {
+                        let value = match rhs {
+                            Rvalue::Use(op) => take(&mut locals, op)?,
+                            Rvalue::Aggregate(owner, 0, ops) if ops.len() == body.arg_count => {
+                                let mut fields = Vec::with_capacity(ops.len());
+                                for op in ops {
+                                    let Self::Argument(slot) = take(&mut locals, op)? else { return None; };
+                                    fields.push(slot);
+                                }
+                                Self::Record(p.def_of_adt(*owner), fields)
+                            }
+                            _ => return None,
+                        };
+                        if locals.get_mut(dest.local as usize)?.replace(value).is_some() { return None; }
+                    }
+                    StmtKind::Drop(id) | StmtKind::StorageDead(id) if locals.get(*id as usize)?.is_none() => {}
+                    _ => return None,
+                }
+            }
+            match block.term {
+                Terminator::Goto(next) => index = next.0 as usize,
+                Terminator::Return if locals[1..].iter().all(Option::is_none) =>
+                    return locals[0].take().map(std::sync::Arc::new),
+                _ => return None,
+            }
+        }
+        None
+    }
 }
 
 /// One trait method in template form. Trait methods are not AST
@@ -11164,7 +11232,7 @@ fn add_trait_method_stubs(p: &mut Program) {
             ret_borrows_from,
             is_const: false,
         });
-        p.gx.fn_templates.push(Some(FnTemplate { generics, env: Vec::new() }));
+        p.gx.fn_templates.push(Some(FnTemplate { transfer: None, generics, env: Vec::new() }));
         p.gx.fn_scopes.push(FnScope::default());
         p.gx.fn_class.push(FnClass::Stub);
         p.gx.trait_method_stubs.insert(method_def, id);
@@ -11244,7 +11312,8 @@ pub(crate) fn check_template(p: &mut Program, t: LocalDefId, reuse: &mut crate::
     // definer always rechecks: its check sets the hidden types.
     crate::driver::graph::FpMemo::sync(p);
     let defines_opaque = p.gx.opaques.contains_key(&opaque_def(p.def_id(t)));
-    if !defines_opaque && let Some((picks, calls)) = reuse.template(p, t) {
+    if !defines_opaque && let Some((picks, calls, transfer)) = reuse.template(p, t) {
+        if let Some(template) = &mut p.gx.fn_templates[t.0 as usize] { template.transfer = transfer; }
         reuse.note_template_out(p, t, &picks, &calls, &[]);
         p.gx.trait_picks.extend(picks);
         record_template_closures(p, t, Vec::new(), calls);
@@ -11305,6 +11374,7 @@ pub(crate) fn check_template(p: &mut Program, t: LocalDefId, reuse: &mut crate::
 /// `closure_fns`. The derive delta runs several at once
 /// (driver/kept_derive.rs); `finish_template` writes the result.
 pub(crate) struct TemplateBody {
+    transfer: Option<std::sync::Arc<Transfer>>,
     errs: Vec<Diag>,
     picks: Vec<(ast::ExprId, crate::check::picks::TraitPick)>,
     calls: Vec<(ast::ExprId, crate::check::closure::ClosureKind)>,
@@ -11324,6 +11394,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
     // Lowering, borrowck and check_fn's tail passes read derive lists too
     // (Copy operands, moves): their notes join the stored reads, as in the
     // compile tail, so a derive toggle checks the template again.
+    let mut transfer = None;
     let ((errs, picks, calls, mut reads, hidden), noted) = crate::check::derive_delta::scoped(p.record_reads, || {
         let (c, mut e) = crate::check::check_fn(p, t);
         let picks = c.trait_picks.clone();
@@ -11334,6 +11405,10 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
         if e.is_empty() {
             let body = crate::lower::lower(p, t, c);
             e.extend(crate::borrowck::borrowck(p, &body));
+            if e.is_empty() && closure_fns.is_empty() && matches!(p.fn_info(t).loc, crate::check::collect::FnLoc::Item(_))
+                && p.fn_def(t).vis == ast::Vis::Public && p.fn_shipped_crate(t).is_none() {
+                transfer = Transfer::checked(p, &body);
+            }
             for &cf in closure_fns {
                 let (cc, _) = crate::check::check_fn(p, cf);
                 cc.reads.iter(crate::driver::graph::ReadKeys::none()).for_each(|(k, r)| reads.record(*k, r.fingerprint, r.failed));
@@ -11344,7 +11419,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
         (e, picks, calls, reads, hidden)
     });
     crate::check::derive_delta::record(p, &mut reads, &noted);
-    TemplateBody { errs, picks, calls, reads, hidden }
+    TemplateBody { errs, picks, calls, reads, hidden, transfer }
 }
 
 /// Writes one template body check into the program and the reuse cache
@@ -11358,7 +11433,8 @@ pub(crate) fn finish_template(
     closure_fns: &[LocalDefId],
     template_shapes: &ClosureShapes,
 ) -> Vec<Diag> {
-    let TemplateBody { errs: body_errs, picks, calls, reads, hidden } = body;
+    let TemplateBody { errs: body_errs, picks, calls, reads, hidden, transfer } = body;
+    if let Some(template) = &mut p.gx.fn_templates[t.0 as usize] { template.transfer = transfer; }
     for (od, owned) in hidden {
         let h = build_owned_ty(p, &owned);
         p.gx.opaque_hidden.insert(od, h);
@@ -13839,7 +13915,7 @@ pub fn append_trait_default_templates(p: &mut Program) {
             env.push(own);
             env = body_env(&mut p.tys, &p.gx.index, &env);
         }
-        p.gx.fn_templates.push(Some(FnTemplate { generics: tmpl.generics.clone(), env: env.clone() }));
+        p.gx.fn_templates.push(Some(FnTemplate { transfer: None, generics: tmpl.generics.clone(), env: env.clone() }));
         p.gx.fn_scopes.push(FnScope { env, scope: tmpl.scope.clone() });
         p.gx.fn_class.push(FnClass::Template);
     }

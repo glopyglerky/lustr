@@ -468,6 +468,8 @@ pub(super) struct Declarations {
 }
 
 impl Declarations {
+    pub(super) fn transfers(&self) -> &[def::LocalDefId] { self.inventory.transfers() }
+
     pub(super) fn needs_totality(&self, state: &State) -> bool {
         self.unsupported.is_none() && self.providers.iter().any(|f| {
             state.bodies.get(&f.definition).is_some_and(|stored| {
@@ -576,7 +578,7 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
     if let Some((_, definitions)) = cached {
         return Ok(definitions.clone());
     }
-    let types = completion::complete_types(p, map, source)?.map(Arc::new);
+    let types = completion::complete_types(&inventory, p, map, source)?.map(Arc::new);
     // An exported dependency is live even in a code-free library.
     if let Some(completion::Types::Items { reexports, .. }) = types.as_deref() {
         for export in reexports {

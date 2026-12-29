@@ -171,6 +171,14 @@ impl ProofRecord {
             "artifact_sha256": digests,
             "scope": "scalar-ir-total-pure", "backend_verified": false,
         });
+        // v1 consumers must fail closed on mixed scalar and generic
+        // certificates. The move witness is part of the admitted record.
+        if !proof.transfers.is_empty() {
+            record["schema"] = json!("lustr-purity-v2");
+            record["scope"] = json!("scalar-ir-and-linear-transfers");
+            record["linear_transfers"] = json!(proof.transfers.iter().map(|(name, arity, slots)|
+                json!({"name":name, "inputs":arity, "moves":slots})).collect::<Vec<_>>());
+        }
         // Bind the source snapshots actually checked, not a late reread of
         // whatever is on disk when a worker finishes linking.
         if let Some(modules) = modules.filter(|map| map.file_count() > 1) {

@@ -37,6 +37,9 @@ pub(crate) struct Checked {
 // before it may certify this generation's exact output bytes.
 pub(crate) struct Certificate {
     pub(crate) functions: usize,
+    /// Fully moved inputs of each checked generic definition. Each
+    /// transfer is a single normalized block, with no calls or live drops.
+    pub(crate) transfers: Vec<(String, usize, Vec<u32>)>,
     pub(crate) scalar_inputs: (usize, usize),
     pub(crate) blocks: usize,
     pub(crate) checked: usize,
@@ -767,8 +770,31 @@ impl Checked {
         if let Some(reason) = declarations.unsupported {
             return Err(format!("unproved declaration inventory: {reason}"));
         }
+        let mut transfers = Vec::with_capacity(declarations.transfers().len());
+        for &id in declarations.transfers() {
+            use crate::check::generics::Transfer;
+            let f = p.fn_def(id);
+            if f.qual.is_unsafe || p.ast.exprs[f.exprs.0 as usize..f.exprs.1 as usize]
+                .iter().any(|expr| matches!(expr, crate::ast::Expr::UnsafeBlock(_))) {
+                return Err("unsafe generic body requires a memory and effect contract".into());
+            }
+            // Only a successful rigid-parameter check and borrow check
+            // can retain a transfer. It contains no operation on the type
+            // itself. Validate its inverse for all possible argument values.
+            let t = p.gx.fn_templates[id.0 as usize].as_ref().and_then(|t| t.transfer.as_deref())
+                .ok_or("missing checked generic transfer")?;
+            let slots = match t {
+                Transfer::Argument(i) => std::slice::from_ref(i),
+                Transfer::Record(_, slots) => slots.as_slice(),
+            };
+            let arity = p.fn_info(id).params.len();
+            if !super::imports::linear_transfer(slots, arity) {
+                return Err("unbalanced generic transfer".into());
+            }
+            transfers.push((p.name(f.name).to_owned(), arity, slots.to_vec()));
+        }
         let count = declarations.providers.len();
-        if count == 0 || !p.statics.is_empty() || !p.body_consts.is_empty() {
+        if (count == 0 && transfers.is_empty()) || !p.statics.is_empty() || !p.body_consts.is_empty() {
             return Err("storage, body constants or missing function bodies".into());
         }
         let scalar_inputs = super::library::completion::constant_inputs(p)
@@ -793,7 +819,9 @@ impl Checked {
         }
         if !ranked(&graph) { return Err("recursive call graph requires a termination proof".into()); }
         p.totality.set(Totality(())).map_err(|_| "stale totality proof in retained program")?;
-        self.certificate = Some(Certificate { functions: count, scalar_inputs, blocks, checked });
+        let functions = count + transfers.len();
+        let blocks = blocks + transfers.len();
+        self.certificate = Some(Certificate { functions, transfers, scalar_inputs, blocks, checked });
         Ok(())
     }
 }
