@@ -9453,3 +9453,58 @@ pub fn carry<T>(x: T, y: T) -> Pair<T> { Pair { first: x, second: y } }
         f.compare_library_readers(label, "model", "model", &main, &exe, expected);
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_trait_loans_preserve_adjustments_lifetimes_and_scope() {
+    let f = Fixture::new("trait-loans");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let lib = r#"#![no_std]
+pub struct Counter(pub u64);
+pub trait Value { fn value(&self) -> u64; }
+pub trait Reserve { fn reserve(&mut self) -> u64; }
+impl Value for Counter { fn value(&self) -> u64 { self.0 } }
+impl Value for u64 { fn value(&self) -> u64 { *self } }
+impl Reserve for Counter { fn reserve(&mut self) -> u64 { self.0 } }
+"#;
+    f.source("model/src/lib.rs", lib);
+    let app = r#"use model::{Counter, Value, Reserve};
+struct Local(u64);
+impl Value for Local { fn value(&self) -> u64 { self.0 } }
+fn through_bound<T: Value>(c: &T) -> u64 { c.value() }
+fn main() {
+    let mut c = Counter(42);
+    let a = c.value();
+    let b = c.reserve();
+    let loan = &c;
+    let d = loan.value();
+    let e = <Counter as Value>::value(loan);
+    let f = through_bound(&c);
+    let g = through_bound(&Local(42));
+    let h = 42u64.value();
+    println!("{a} {b} {d} {e} {f} {g} {h}");
+}
+"#;
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/calls");
+    f.compare_library_readers("loan", "model", "model", &main, &exe, b"42 42 42 42 42 42 42\n");
+    for (label, client) in [
+        ("immutable", app.replace("let mut c =", "let c =")),
+        ("conflicting", app.replace("let a = c.value();", "let r = &c;")
+            .replace("let loan = &c;", "let a = r.value(); let loan = &c;")),
+        ("wrong-impl", app.replace("fn value(&self)", "fn value(self)")),
+        ("missing-trait", "fn main() { let _ = model::Counter(42).value(); }".into()),
+    ] {
+        f.source("src/main.rs", &client);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{err}");
+            assert!(err.contains("main.rs") && !err.contains("panicked"), "{err}");
+        }
+    }
+    f.source("src/main.rs", "fn main() { let c = model::Counter(42); println!(\"{}\", model::Value::value(&c)); }\n");
+    f.compare_library_readers("qualified", "model", "model", &main, &exe, b"42\n");
+}

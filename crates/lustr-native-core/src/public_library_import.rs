@@ -320,8 +320,13 @@ impl Import {
             traits: leaf.traits.iter().map(|t| driver::imports::TraitDefinition {
                 name: t.name.into(),
                 hash: def::DefPathHash(t.path_hash),
-                methods: t.methods.iter().map(|&(name, hash, ty)|
-                    (name.into(), def::DefPathHash(hash), native_scalar_type(ty))).collect(),
+                methods: t.methods.iter().map(|&(name, hash, input, ty)| {
+                    let input = match input {
+                        lustr_metadata_encoder::InputType::Value(()) => InputType::Value(()),
+                        lustr_metadata_encoder::InputType::Borrow { mutable, .. } => InputType::Borrow { referent: (), mutable },
+                    };
+                    (name.into(), def::DefPathHash(hash), input, native_scalar_type(ty))
+                }).collect(),
                 implementations: t.implementations.iter().map(|imp| {
                     let subject = match imp.subject {
                         lustr_metadata_encoder::TraitSubject::Record(slot) => TraitSubject::Record(slot),
@@ -381,8 +386,14 @@ impl Import {
     fn callables(&self) -> impl Iterator<Item = (Option<def::DefPathHash>, Option<def::DefPathHash>, &ScalarFunction)> {
         let free = self.facts.functions.iter().map(|f| (None, None, f));
         let inherent = self.facts.records.iter().flat_map(|r| r.methods.iter().map(move |f| (Some(r.hash), None, f)));
-        let implementations = self.facts.traits.iter().flat_map(|t| t.implementations.iter()
-            .flat_map(move |imp| imp.methods.iter().map(move |f| (None, Some(t.hash), f))));
+        let implementations = self.facts.traits.iter().flat_map(move |t| t.implementations.iter()
+            .flat_map(move |imp| {
+                let owner = match imp.subject {
+                    TraitSubject::Record(slot) => Some(self.facts.records[slot as usize].hash),
+                    TraitSubject::Scalar(_) => None,
+                };
+                imp.methods.iter().map(move |f| (owner, Some(t.hash), f))
+            }));
         free.chain(inherent).chain(implementations)
     }
 
@@ -742,12 +753,15 @@ impl driver::imports::Definitions for Import {
             let id = def::DefId { krate: self.facts.index, hash: function.hash };
             let foreign = |hash| def::DefId { krate: self.facts.index, hash };
             let owner = owner.map(foreign);
-            let parent = owner.or_else(|| family.map(foreign));
+            // A trait impl's nominal receiver supplies its loan type.
+            // Its associated function remains attached to the trait and
+            // must never be added to the inherent method lookup table.
+            let parent = family.map(foreign).or(owner);
             let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&parent.unwrap_or(id)))
                 .ok_or_else(|| vec![Self::failure("extern signature has no original binding")])?;
             let name = if parent.is_some() {
                 let name = program.interner.intern(&function.name);
-                if program.defs.get(id).is_some() || owner.is_some_and(|owner|
+                if program.defs.get(id).is_some() || family.is_none() && owner.is_some_and(|owner|
                     program.imported_methods.insert((owner, name), id).is_some()) {
                     return Err(vec![Self::failure("duplicate extern method identity")]);
                 }
@@ -828,20 +842,27 @@ impl driver::imports::Definitions for Import {
                 program.gx.user_generics = true;
             }
             let mut methods = Vec::with_capacity(t.methods.len());
-            for (name, hash, result) in &t.methods {
+            for (name, hash, input, result) in &t.methods {
                 let method = foreign(*hash);
                 let name = program.interner.intern(name);
                 if program.defs.get(method).is_some() { return Err(vec![Self::failure("duplicate extern trait item")]); }
                 let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::AssocFn, Some(id), name, ty::defs::Vis::Pub, span);
                 data.generics = record.generics.clone();
                 data.module = info.module;
-                let param = program.tys.intern(ty::TyKind::Param(ty::ParamId(0)));
+                let base = program.tys.intern(ty::TyKind::Param(ty::ParamId(0)));
+                let (param, kind) = match *input {
+                    InputType::Value(()) => (base, crate::ast::SelfKind::Value),
+                    InputType::Borrow { mutable, .. } => {
+                        let ty = program.tys.intern(ty::TyKind::Ref(ty::Region::Erased, ty::Mut::from_bool(mutable), base));
+                        (ty, if mutable { crate::ast::SelfKind::RefMut } else { crate::ast::SelfKind::Ref })
+                    }
+                };
                 let ret = program.tys.intern(result.kind());
                 data.sig = ty::SigData::Fn { params: vec![param], ret };
                 // Use the existing AST-free signature path for checking local
                 // implementations and calls through a parameter bound.
                 program.gx.lang_method_sigs.insert(method, crate::check::generics::LangMethodSig {
-                    self_kind: Some(crate::ast::SelfKind::Value), params: vec![param], ret, ret_borrows_from: None,
+                    self_kind: Some(kind), params: vec![param], ret, ret_borrows_from: None,
                 });
                 program.defs.insert(method, data);
                 program.gx.traits_by_method.entry(name).or_default().push(id);
@@ -908,7 +929,7 @@ impl driver::imports::Definitions for Import {
             if checked.local || program.gx.trait_names.get(&checked.name) != Some(&id) {
                 return Err("imported trait binding changed".into());
             }
-            if checked.methods.iter().copied().ne(t.methods.iter().map(|(name, hash, _)| (foreign(*hash), program.interner.intern(name)))) {
+            if checked.methods.iter().copied().ne(t.methods.iter().map(|(name, hash, _, _)| (foreign(*hash), program.interner.intern(name)))) {
                 return Err("imported trait requirements changed".into());
             }
             for entry in &t.implementations {
@@ -954,7 +975,7 @@ impl driver::imports::Definitions for Import {
                 != Some(def::DefId { krate: self.facts.index, hash: family }) {
                 return Err("extern trait method identity changed".into());
             }
-            if let Some(hash) = owner {
+            if let Some(hash) = owner && family.is_none() {
                 let owner = def::DefId { krate: self.facts.index, hash };
                 if program.imported_methods.get(&(owner, program.interner.intern(&function.name))) != Some(&id) {
                     return Err("extern method receiver changed".into());

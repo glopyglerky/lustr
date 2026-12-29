@@ -434,6 +434,7 @@ pub(crate) fn constant_inputs(p: &check::collect::Program) -> Option<(usize, usi
 
 /// Required method over the trait's checked Self parameter.
 pub(crate) struct TraitMethod {
+    pub input: InputType<()>,
     pub definition: NamedDefinition,
     pub receiver: diag::Span,
     pub result: ScalarType,
@@ -475,19 +476,28 @@ fn complete_traits(p: &check::collect::Program, slots: &BTreeMap<def::DefId, u32
             let template = p.gx.trait_methods.get(&def).ok_or_else(invalid)?;
             let this = written.self_param.as_ref().ok_or_else(unsupported)?;
             if template.def(&p.ast).name_span != written.name_span || template.name != written.name
-                || template.self_kind != Some(ast::SelfKind::Value) || template.params.len() != 1
-                || !matches!(p.tys.kind(template.params[0]), ty::TyKind::Param(ty::ParamId(0)))
+                || template.self_kind != Some(this.kind) || template.params.len() != 1
+                || this.span.hi.saturating_sub(this.span.lo) < 4
                 || this.mutable || this.lifetime.is_some() || this.ty.is_some() || !this.attrs.is_empty()
                 || written.qual != ast::FnQual::default() || written.body.is_some() || written.variadic
                 || !written.attrs.is_empty() || !written.generics.params.is_empty() || !written.params.is_empty()
                 || !written.where_clause.preds.is_empty() || written.vis != ast::Vis::Private {
                 return Err(unsupported());
             }
+            let (base, input) = match (this.kind, p.tys.kind(template.params[0])) {
+                (ast::SelfKind::Value, kind) => (kind, InputType::Value(())),
+                (kind @ (ast::SelfKind::Ref | ast::SelfKind::RefMut), ty::TyKind::Ref(_, m, inner))
+                    if m.is_mut() == (kind == ast::SelfKind::RefMut) =>
+                    (p.tys.kind(inner), InputType::Borrow { referent: (), mutable: m.is_mut() }),
+                _ => return Err(unsupported()),
+            };
+            if !matches!(base, ty::TyKind::Param(ty::ParamId(0))) { return Err(invalid()); }
             let end = p.ast.ty_span(written.ret.ok_or_else(unsupported)?);
             methods.push(TraitMethod {
+                input,
                 definition: NamedDefinition { name: p.interner.get(written.name).into(), name_span: written.name_span,
                     span: diag::Span { hi: end.hi, ..written.name_span } },
-                receiver: this.span, result: scalar_type(p.tys.kind(template.ret))?,
+                receiver: diag::Span { lo: this.span.hi - 4, ..this.span }, result: scalar_type(p.tys.kind(template.ret))?,
             });
         }
         let mut implementations = Vec::new();
@@ -1328,7 +1338,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                     .find(|(_, at)| *at == item.span).map(|&(subject, _)| (tr, subject))).ok_or_else(unsupported)?;
                 let method = tr.methods.iter().find(|m| m.definition.name == p.interner.get(function.name))
                     .ok_or(Error::Failed("trait method has no checked declaration"))?;
-                if function.vis != ast::Vis::Private || this.kind != ast::SelfKind::Value {
+                if function.vis != ast::Vis::Private {
                     return Err(unsupported());
                 }
                 trait_method = Some(method);
@@ -1371,7 +1381,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                     (inner, InputType::Borrow { referent: scalar, mutable: m.is_mut() }),
                 _ => return Err(unsupported()),
             };
-            if p.tys.kind(base) != subject
+            if p.tys.kind(base) != subject || trait_method.is_some_and(|m| m.input != ty.map(|_| ()))
                 || this.span.hi.saturating_sub(this.span.lo) < 4 {
                 return Err(Error::Failed("method receiver identity changed"));
             }
@@ -1914,7 +1924,8 @@ fn expression(
             expression(p, body, *expr, depth + 1, Position::Operand, reads)?;
         }
         ast::Expr::SelfValue if actual == Resolution::Parameter(0) => { reads.parameters.insert(0); }
-        ast::Expr::Field { base, .. } if actual == Resolution::FirstField
+        ast::Expr::Field { base, .. } | ast::Expr::TupleField { base, index: 0 }
+            if actual == Resolution::FirstField
             && body.expression(*base) == Some(Resolution::Parameter(0))
             && p.fn_def(body.local()).self_param.is_some() =>
         {

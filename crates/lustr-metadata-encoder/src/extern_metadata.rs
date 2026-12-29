@@ -294,7 +294,7 @@ impl PublicKind {
 pub struct TraitDefinition<'a> {
     pub name: &'a str,
     pub path_hash: u64,
-    pub methods: Vec<(&'a str, u64, crate::ScalarType)>,
+    pub methods: Vec<(&'a str, u64, crate::InputType<()>, crate::ScalarType)>,
     pub implementations: Vec<TraitImplementation<'a>>,
 }
 
@@ -1212,17 +1212,25 @@ fn read_traits<'a>(
                 && krate.value::<1>("constness", method)? == [1]
                 && krate.array("attributes", method)?.1 == 0
                 && generics.byte()? == 1 && generics.local_def()? == id
-                && generics.take(6)? == [1, 0, 0, 1, 0, 0]
+                && generics.take(5)? == [1, 0, 0, 1, 0]
                 && clauses.byte()? == 1 && clauses.local_def()? == id && clauses.byte()? == 0
                 && arity == 1 && names.byte()? == 1 && names.symbol()? == "self"
-                && item.byte()? == 13 && item.local_def()? == method && item.take(3)? == [0, 1, 1]
-                && sig.take(2)? == [0, 2]).then_some(())?;
+                && item.byte()? == 13 && item.local_def()? == method).then_some(())?;
+            let binders = sig.leb()?;
+            (binders <= 1 && generics.byte()? as usize == binders && item.leb()? == binders).then_some(())?;
+            if binders != 0 { (sig.take(2)? == [1, 0] && item.take(2)? == [1, 0]).then_some(())?; }
+            (item.take(2)? == [1, 1] && sig.leb()? == 2).then_some(())?;
             item.parameter(0, "Self")?;
+            if binders != 0 { (sig.take(6)? == [12, 1, 0, 0, 0, 0]).then_some(())?; }
             sig.parameter(0, "Self")?;
+            let input = if binders == 0 { crate::InputType::Value(()) } else {
+                let mutable = match sig.byte()? { 0 => false, 1 => true, _ => return None };
+                crate::InputType::Borrow { referent: (), mutable }
+            };
             let result = sig.scalar_type()?;
             (sig.take(2)? == [66, 255]).then_some(())?;
-            requirements.insert(method, (id, name, result));
-            methods.push((name, hash, result));
+            requirements.insert(method, (id, name, input, result));
+            methods.push((name, hash, input, result));
         }
         by_id.insert(id, traits.len());
         traits.push(TraitDefinition { name, path_hash, methods, implementations: Vec::new() });
@@ -1280,7 +1288,7 @@ fn read_traits<'a>(
                 let mut container = krate.record("assoc_container", method)?;
                 (method != 0 && indices.insert(method) && krate.value::<1>("def_kind", method)? == [15]
                     && container.take(2)? == [2, 0]).then_some(())?;
-                let &(family, name, result) = requirements.get(&container.local_def()?)?;
+                let &(family, name, input, result) = requirements.get(&container.local_def()?)?;
                 (id == family && seen.insert(name)).then_some(())?;
                 let scalar = match subject {
                     TraitSubject::Record(slot) => {
@@ -1291,7 +1299,7 @@ fn read_traits<'a>(
                 };
                 let mut receiver = |r: &mut Read<'a>| (fields.read(r, &[], 0)? == ty).then_some(());
                 let function = read_callable(krate, method, Some((index, ordinal, scalar, &mut receiver)), None)??;
-                (function.name == name && function.parameters.as_slice() == [crate::InputType::Value(scalar)]
+                (function.name == name && function.parameters.as_slice() == [input.map(|_| scalar)]
                     && function.result == result).then_some(())?;
                 methods.push(function);
             }

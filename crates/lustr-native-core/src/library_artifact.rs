@@ -351,6 +351,11 @@ fn mapped_traits(types: Option<&Types>) -> Vec<metadata::Trait> {
         definition: definition(&t.definition),
         methods: t.methods.iter().map(|method| metadata::TraitMethod {
             definition: definition(&method.definition), receiver: span(method.receiver),
+            input: match method.input {
+                crate::driver::imports::InputType::Value(()) => metadata::InputType::Value(()),
+                crate::driver::imports::InputType::Borrow { mutable, .. } =>
+                    metadata::InputType::Borrow { referent: (), mutable },
+            },
             result: metadata::ScalarType::from_rust_name(method.result.name()).expect("checked trait result"),
         }).collect(),
         implementations: t.implementations.iter().map(|&(owner, at)| {

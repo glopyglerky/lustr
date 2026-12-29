@@ -65,6 +65,7 @@ pub struct Parameter {
 }
 
 pub struct TraitMethod {
+    pub input: InputType<()>,
     pub definition: NamedDefinition,
     pub receiver: Span,
     pub result: ScalarType,
@@ -958,7 +959,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             };
             if !function.public || !seen.insert(&function.name) || method.result != function.result
                 || span.lo > function.span.lo || span.hi < function.span.hi || text(*span).is_none()
-                || !matches!(function.parameters.as_slice(), [param] if param.name == "self" && param.ty == InputType::Value(scalar))
+                || !matches!(function.parameters.as_slice(), [param] if param.name == "self" && param.ty == method.input.map(|_| scalar))
             { return Err(failure("trait implementation signature or identity changed")); }
             true
         } else { false };

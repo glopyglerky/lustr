@@ -10379,7 +10379,7 @@ index 0544ba342bdc147bba19d765d8d24117a89aa03f..2d741d645ee2d520fc8cb20ee4c29d18
                  (if n == "min_by_key" { B::IterMinByKey } else { B::IterMaxByKey }, vec![f], o)
              }
 diff --git a/src/check/method.rs b/src/check/method.rs
-index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..adaa2f56790b2c53babf48dd387df3bd297aa0ec 100644
+index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..c409302f8c709ec18a3cee890f2ac2aa6fb28334 100644
 --- a/src/check/method.rs
 +++ b/src/check/method.rs
 @@ -132,6 +132,7 @@ fn trait_in_scope(cx: &mut Ctx, trait_def: DefId) -> bool {
@@ -10426,7 +10426,7 @@ index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..adaa2f56790b2c53babf48dd387df3bd
      for trait_def in traits {
          // A trait out of scope here may still come in through a bound,
          // but only at a probe whose Self is that bound's param.
-@@ -791,6 +796,20 @@ pub(super) fn trait_probe_for(
+@@ -791,6 +796,22 @@ pub(super) fn trait_probe_for(
                  cx.obl_truncate(obl_len);
                  continue;
              }
@@ -10437,17 +10437,19 @@ index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..adaa2f56790b2c53babf48dd387df3bd
 +                && let selected = p.gx.index.get(*id)
 +                && let Some(def) = p.native_impl_method(selected, name)
 +            {
-+                let exact = form == ReceiverForm::Value && derefs == 0
++                let exact = (form != ReceiverForm::Value || derefs == 0 && probe.extra_derefs == 0)
 +                    && cx.deep(step) == selected.self_ty(&p.tys);
 +                cx.rollback_vars(snap);
 +                cx.obl_truncate(obl_len);
-+                if exact && !native_hits.contains(&def) { native_hits.push(def); }
++                if exact && !native_hits.iter().any(|(id, _)| *id == def) {
++                    native_hits.push((def, probe));
++                }
 +                continue;
 +            }
              let ambiguous = matches!(sel, Selection::Ambiguous);
              // A structural answer (`usize::MAX`: tuples, arrays, refs,
              // dyn objects) has no impl record, like a synthetic impl:
-@@ -1049,7 +1068,8 @@ pub(super) fn trait_probe_for(
+@@ -1049,7 +1070,8 @@ pub(super) fn trait_probe_for(
      // with a real hit or a deferred call (rustc E0034).
      let lang_only: Vec<DefId> =
          lang_hits.iter().copied().filter(|d| !hits.iter().any(|h| h.0 == *d) && !deferred.iter().any(|h| h.0 == *d)).collect();
@@ -10457,18 +10459,22 @@ index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..adaa2f56790b2c53babf48dd387df3bd
          cx.err(
              "L0720",
              name_span,
-@@ -1061,6 +1081,17 @@ pub(super) fn trait_probe_for(
+@@ -1061,6 +1083,21 @@ pub(super) fn trait_probe_for(
          }
          return Probe::Failed;
      }
-+    if let [def] = native_hits.as_slice() {
++    if let [(def, probe)] = native_hits.as_slice() {
 +        let Some(([_receiver, params @ ..], ret, _)) = p.native_fn(*def) else { return Probe::Miss; };
 +        if !explicit.is_empty() {
 +            cx.err("L0105", name_span, "this method has no generic arguments", "Remove the generic arguments.");
 +        }
 +        let _ = p.sig_of(&mut cx.out.reads, *def);
 +        cx.check_args(params, args, name_span);
-+        cx.set_res(e, Res::NativeFn(*def));
++        let resolution = match probe.autoref {
++            Autoref::None => Res::NativeFn(*def),
++            autoref => Res::NativeMethod { def: *def, derefs: derefs + probe.extra_derefs, autoref },
++        };
++        cx.set_res(e, resolution);
 +        cx.check_native_const_call(Res::NativeFn(*def), name_span);
 +        return Probe::Hit(ret);
 +    }
@@ -17402,7 +17408,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..7a0b81907838c893db5c38b1445cc1c6
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..135c9825b4bc28f13cb865ef59cea32c9c82881a
+index 0000000000000000000000000000000000000000..f5e0f712e47b63d3dcff71bb7047d1e73e588ae1
 --- /dev/null
 +++ b/src/driver/imports.rs
 @@ -0,0 +1,290 @@
@@ -17580,7 +17586,7 @@ index 0000000000000000000000000000000000000000..135c9825b4bc28f13cb865ef59cea32c
 +pub struct TraitDefinition {
 +    pub name: String,
 +    pub hash: def::DefPathHash,
-+    pub methods: Vec<(String, def::DefPathHash, ScalarType)>,
++    pub methods: Vec<(String, def::DefPathHash, InputType<()>, ScalarType)>,
 +    pub implementations: Vec<TraitImplementation>,
 +}
 +

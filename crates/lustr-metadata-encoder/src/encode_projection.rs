@@ -611,23 +611,35 @@ pub(super) fn encode_records(
             cx.fact("generics_of", index, |cx| {
                 cx.opaque.emit_u8(1);
                 cx.def(id);
-                cx.opaque.emit_raw_bytes(&[1, 0, 0, 1, 0, 0]); // inherited Self
+                cx.opaque.emit_raw_bytes(&[1, 0, 0, 1, 0]); // inherited Self
+                cx.opaque.emit_bool(method.input.borrowed());
+                if method.input.borrowed() { cx.span(method.receiver); }
             });
             cx.fact("explicit_clauses_of", index, |cx| {
                 cx.opaque.emit_u8(1);
                 cx.def(id);
                 cx.opaque.emit_u8(0);
             });
+            // The implicit receiver lifetime is bound by both FnSig and
+            // FnDef. Only the former applies the reference to Self.
+            let binder = |cx: &mut Context| {
+                cx.opaque.emit_bool(method.input.borrowed());
+                if method.input.borrowed() { cx.opaque.emit_raw_bytes(&[1, 0]); }
+            };
             cx.fact("fn_sig", index, |cx| {
-                cx.opaque.emit_raw_bytes(&[0, 2]);
+                binder(cx);
+                cx.opaque.emit_u8(2);
+                if method.input.borrowed() { cx.opaque.emit_raw_bytes(&[12, 1, 0, 0, 0, 0]); }
                 self_type(cx);
+                if let crate::InputType::Borrow { mutable, .. } = method.input { cx.opaque.emit_bool(mutable); }
                 cx.opaque.emit_raw_bytes(method.result.metadata_tags());
                 cx.opaque.emit_raw_bytes(&[66, 255]);
             });
             cx.fact("type_of", index, |cx| {
                 cx.opaque.emit_u8(13);
                 cx.def(def);
-                cx.opaque.emit_raw_bytes(&[0, 1, 1]);
+                binder(cx);
+                cx.opaque.emit_raw_bytes(&[1, 1]);
                 self_type(cx);
             });
             cx.array_fact("fn_arg_idents", index, &[method.receiver], |cx, &at| {

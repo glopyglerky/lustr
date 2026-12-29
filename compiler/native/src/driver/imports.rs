@@ -172,7 +172,7 @@ impl ScalarType {
 pub struct TraitDefinition {
     pub name: String,
     pub hash: def::DefPathHash,
-    pub methods: Vec<(String, def::DefPathHash, ScalarType)>,
+    pub methods: Vec<(String, def::DefPathHash, InputType<()>, ScalarType)>,
     pub implementations: Vec<TraitImplementation>,
 }
 

@@ -803,11 +803,13 @@ pub(super) fn trait_probe_for(
                 && let selected = p.gx.index.get(*id)
                 && let Some(def) = p.native_impl_method(selected, name)
             {
-                let exact = form == ReceiverForm::Value && derefs == 0
+                let exact = (form != ReceiverForm::Value || derefs == 0 && probe.extra_derefs == 0)
                     && cx.deep(step) == selected.self_ty(&p.tys);
                 cx.rollback_vars(snap);
                 cx.obl_truncate(obl_len);
-                if exact && !native_hits.contains(&def) { native_hits.push(def); }
+                if exact && !native_hits.iter().any(|(id, _)| *id == def) {
+                    native_hits.push((def, probe));
+                }
                 continue;
             }
             let ambiguous = matches!(sel, Selection::Ambiguous);
@@ -1081,14 +1083,18 @@ pub(super) fn trait_probe_for(
         }
         return Probe::Failed;
     }
-    if let [def] = native_hits.as_slice() {
+    if let [(def, probe)] = native_hits.as_slice() {
         let Some(([_receiver, params @ ..], ret, _)) = p.native_fn(*def) else { return Probe::Miss; };
         if !explicit.is_empty() {
             cx.err("L0105", name_span, "this method has no generic arguments", "Remove the generic arguments.");
         }
         let _ = p.sig_of(&mut cx.out.reads, *def);
         cx.check_args(params, args, name_span);
-        cx.set_res(e, Res::NativeFn(*def));
+        let resolution = match probe.autoref {
+            Autoref::None => Res::NativeFn(*def),
+            autoref => Res::NativeMethod { def: *def, derefs: derefs + probe.extra_derefs, autoref },
+        };
+        cx.set_res(e, resolution);
         cx.check_native_const_call(Res::NativeFn(*def), name_span);
         return Probe::Hit(ret);
     }
