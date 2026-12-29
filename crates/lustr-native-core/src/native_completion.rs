@@ -734,6 +734,8 @@ pub(crate) struct AcceptedBody {
     pub(crate) expressions: std::sync::Arc<Vec<ExpressionResolution>>,
     pub(crate) pat_base: u32,
     pub(crate) bindings: std::sync::Arc<[Option<u32>]>,
+    // A request for arithmetic analysis, never an authorization to emit.
+    pub(crate) needs_totality: bool,
     pub(crate) lowered_calls: Option<BTreeSet<def::DiskDefId>>,
     pub(crate) generated_uses: Option<BTreeSet<def::DiskDefId>>,
 }

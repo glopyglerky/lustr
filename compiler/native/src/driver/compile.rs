@@ -5140,7 +5140,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     // Check effect obligations in the same generation as native body
     // checking. Record a refusal as well, so retrying the same body cannot
     // turn a missing proof into a cache hit.
-    // Const providers may require totality for their metadata even when no
+    // Guarded arithmetic and const providers may require totality even when no
     // proof was requested. Keep the same IR ownership and body hashes as the
     // explicit contract. An unsuccessful inference grants no extra operations.
     // Reconcile exactly once, after collection has finished generating
@@ -5156,16 +5156,27 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
             }),
         }
     } else { None };
-    let infer_const = library && program.imported_crates.is_empty()
-        && declarations.as_ref().is_some_and(|d| d.unsupported.is_none()
-            && d.providers.iter().any(|f| program.fns[f.local.0 as usize].is_const));
-    if req.library_options.verify_pure || infer_const {
+    let infer_totality = !req.library_options.verify_pure && program.imported_crates.is_empty()
+        && declarations.as_deref().zip(caches.library.as_ref())
+            .is_some_and(|(d, state)| d.needs_totality(state));
+    if req.library_options.verify_pure || infer_totality {
         caches.purity.certificate = None;
         for (&i, (body, _)) in work.iter().zip(&results) {
             if i < fn_count {
                 let s = slot(i);
                 caches.purity.record(&program, LocalDefId(i as u32),
                     front.slot_head[s], front.slot_hash[s], body.as_ref());
+            }
+        }
+        if infer_totality && let Some(declarations) = declarations.as_deref() {
+            // The first edit that introduces checked arithmetic may leave
+            // previously checked siblings outside the worklist. Read only
+            // their validated structural IR. A failed reconstruction leaves
+            // an explicit missing-proof result, never a frontend retry.
+            for f in &declarations.providers {
+                if caches.purity.has_result(f) { continue; }
+                let ir = super::library::rebuild(&program, f.local, front, caches, &map, fn_lines_all[f.local.0 as usize]);
+                caches.purity.record(&program, f.local, f.head, f.body, ir.as_ref());
             }
         }
         if diags.is_empty() {
@@ -5183,6 +5194,10 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
                 });
             }
         }
+    } else if library && !work.is_empty() {
+        // A checked edit can change resolutions without changing a
+        // sibling's text. Never revive facts across an untracked generation.
+        caches.purity = Default::default();
     }
     let leak_at_exit = caches.leak_at_exit;
     if !diags.is_empty() {

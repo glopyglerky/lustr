@@ -747,6 +747,10 @@ fn prove(program: &Program, body: &Body<'_>) -> Result<BodyProof, &'static str> 
 }
 
 impl Checked {
+    pub(super) fn has_result(&self, f: &super::library::ProviderBody) -> bool {
+        self.facts.get(&f.definition).is_some_and(|fact| fact.head == f.head && fact.body == f.body)
+    }
+
     pub(super) fn record(&mut self, p: &Program, id: LocalDefId, head: u64, body: u64, ir: Option<&Body<'_>>) {
         let result = ir.ok_or("missing checked IR").and_then(|ir| prove(p, ir));
         self.facts.insert(p.disk_id(id), Fact { head, body, result });

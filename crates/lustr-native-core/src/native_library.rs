@@ -302,6 +302,9 @@ pub(super) fn source_function(p: &check::collect::Program, id: def::LocalDefId) 
 }
 
 pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked: &check::Checked<'_>) -> AcceptedBody {
+    // Capture the request while visiting the actual checked resolutions.
+    // An ordinary library need not walk the IR again to discover arithmetic.
+    let mut needs_totality = p.fns[id.0 as usize].is_const;
     let expressions = checked.expr_res.iter().enumerate().map(|(offset, resolution)| match resolution {
         check::Res::None if p.fns[id.0 as usize].is_const
             && matches!(p.ast.exprs.get(checked.expr_base as usize + offset), Some(ast::Expr::Int(..))) =>
@@ -336,7 +339,10 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
                 _ => false,
             };
             match p.ast.exprs.get(checked.expr_base as usize + offset) {
-                Some(ast::Expr::Binary { lhs, rhs, .. }) if scalar(*lhs) && scalar(*rhs) => Resolution::PrimitiveOperands,
+                Some(ast::Expr::Binary { op, lhs, rhs }) if scalar(*lhs) && scalar(*rhs) => {
+                    needs_totality |= matches!(op, ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Div | ast::BinOp::Rem);
+                    Resolution::PrimitiveOperands
+                }
                 Some(ast::Expr::Unary { expr, .. }) if scalar(*expr) => Resolution::PrimitiveOperands,
                 _ => Resolution::Other,
             }
@@ -346,7 +352,10 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
                 Some(ast::Expr::MethodCall { recv, args, .. })
                     if checked.tys.kind(checked.ty(*recv)) == crate::ty::TyKind::Int(crate::ty::IntTy::U64)
                         && matches!(args.as_slice(), [arg] if matches!(p.ast.expr(*arg), ast::Expr::Int(2, _)))
-                    => Resolution::CeilingHalf,
+                    => {
+                        needs_totality = true;
+                        Resolution::CeilingHalf
+                    }
                 _ => Resolution::Other,
             }
         }
@@ -368,7 +377,7 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
                 || matches!(checked.tys.kind(*ty), crate::ty::TyKind::Bool | crate::ty::TyKind::Char) => Some(*local),
         _ => None,
     }).collect();
-    AcceptedBody { local:id,definition:p.disk_id(id),body:p.fn_def(id).body.unwrap(),expr_base:checked.expr_base,
+    AcceptedBody { local:id,definition:p.disk_id(id),body:p.fn_def(id).body.unwrap(),needs_totality,expr_base:checked.expr_base,
         expressions:Arc::new(expressions),pat_base:checked.pat_base,bindings,lowered_calls:None,generated_uses:None }
 }
 pub(super) fn lowered(p: &check::collect::Program, facts: &mut AcceptedBody, body: &ir::Body<'_>) {
@@ -456,6 +465,16 @@ pub(super) struct Declarations {
     pub unsupported: Option<&'static str>,
     inventory: Box<completion::Inventory>,
     scanned: usize,
+}
+
+impl Declarations {
+    pub(super) fn needs_totality(&self, state: &State) -> bool {
+        self.unsupported.is_none() && self.providers.iter().any(|f| {
+            state.bodies.get(&f.definition).is_some_and(|stored| {
+                stored.head_hash == f.head && stored.body_hash == f.body && stored.facts.needs_totality
+            })
+        })
+    }
 }
 
 pub(super) fn declarations(p: &check::collect::Program, front: &Front, source: &str, scanned: usize)

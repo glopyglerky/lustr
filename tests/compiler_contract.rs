@@ -7964,3 +7964,77 @@ fn main() {
     f.source("src/main.rs", &longer.replace("u32", "u64").replace("43u64", "4294967297u64"));
     f.compare_library_readers("element-repair", "provider", "model", &main, &exe, b"4294967297\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_infers_guarded_library_arithmetic_without_granting_a_proof() {
+    let f = Fixture::new("inferred-budget");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='budget',path='budget'}\n");
+    f.source("budget/Cargo.toml", "[package]\nname='budget'\nversion='0.1.0'\nedition='2024'\n");
+    let lib = "budget/src/lib.rs";
+    let initial = "#![no_std]\npub fn identity(value: u64) -> u64 { value }\n";
+    f.source(lib, initial);
+    let main = f.source("src/main.rs", "fn main() { println!(\"{}\", model::identity(7)); }\n");
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("plain", "budget", "model", &main, &exe, b"7\n");
+
+    let provider = format!("{initial}{}", r#"pub fn allocate(limit: u64, used: u64, charge: u64) -> u64 {
+    if used > limit { return identity(used); }
+    if charge <= limit - used { used + charge } else { used }
+}
+pub fn share(n: u64, d: u64) -> u64 { if d == 0 { 0 } else { n / d } }
+"#);
+    f.source(lib, &provider);
+    f.source("src/main.rs", r#"fn main() {
+    println!("{}", model::allocate(42, 21, 21));
+    println!("{}", model::allocate(42, 43, 1));
+    println!("{}", model::share(9, 0));
+    println!("{}", model::share(9, 3));
+}
+"#);
+    let expected = b"42\n43\n0\n3\n";
+    f.compare_library_readers("inferred", "budget", "model", &main, &exe, expected);
+    for (label, invalid) in [
+        ("wrong-guard", provider.replace("charge <=", "charge >")),
+        ("unsafe-divisor", provider.replace("d == 0", "d != 0")),
+    ] {
+        f.source(lib, &invalid);
+        for op in ["check", "build"] {
+            let result = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(101), "{err}");
+            assert!(err.contains("body operation or applicable lint completion"), "{err}");
+        }
+        f.source(lib, &provider);
+        f.compare_library_readers(&format!("{label}-repair"), "budget", "model", &main, &exe, expected);
+    }
+
+    // Even when both ordinary and explicit builds use the same IR proof
+    // rules, only an explicitly verified provider may grant import authority.
+    let proof = f.root.join("proofs");
+    let metadata = f.root.join("libbudget.rmeta");
+    let direct = || {
+        let mut cmd = f.command("rustc");
+        cmd.env("LUSTR_DENY_RUST_DRIVER", "1").env("LUSTR_PROOF_PATH", &proof)
+            .env("LUST_DAEMON_IDLE", "120")
+            .args(["--edition=2024", "--crate-type=rlib", "--emit=metadata"]);
+        cmd
+    };
+    f.succeeds("ordinary", direct().args(["--crate-name=budget", "budget/src/lib.rs", "-o"]).arg(&metadata));
+    assert!(!proof.exists());
+    f.source("relay.rs", "#![no_std]\npub fn relay(n: u64) -> u64 { budget::share(n, 2) }\n");
+    let consumer = || {
+        let mut cmd = direct();
+        cmd.args(["--lustr-verify=pure", "relay.rs", "--extern"]).arg(format!("budget={}", metadata.display()));
+        cmd
+    };
+    let denied = f.invoke("missing-grant", &mut consumer());
+    let err = String::from_utf8_lossy(&denied.stderr);
+    assert!(!denied.status.success() && err.contains("requires a current proof"), "{err}");
+    assert!(!f.root.join("librelay.rmeta").exists() && !proof.exists());
+    f.succeeds("explicit", direct().args(["--lustr-verify=pure", "--crate-name=budget", "budget/src/lib.rs", "-o"]).arg(&metadata));
+    f.succeeds("admitted", &mut consumer());
+    assert!(f.root.join("librelay.rmeta").is_file());
+    assert_eq!(std::fs::read_to_string(proof).unwrap().lines().count(), 2);
+}

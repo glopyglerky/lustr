@@ -491,7 +491,7 @@ fn prepare_request(r: Request, artifact: bool, capture: bool, items: Option<Item
                 ((slot as usize) < p.fns.len()).then(|| p.disk_id(def::LocalDefId(slot)))
             }).collect();
             accepted.push(AcceptedBody { local: body.fn_id, definition: p.disk_id(body.fn_id), body: f.def(&p.ast).body.unwrap(), expr_base,
-                expressions: std::sync::Arc::new(expressions), pat_base: 0, bindings: Default::default(), lowered_calls, generated_uses });
+                expressions: std::sync::Arc::new(expressions), pat_base: 0, bindings: Default::default(), needs_totality: false, lowered_calls, generated_uses });
         }
         out.push(generated);
     }
