@@ -181,6 +181,22 @@ pub(crate) fn encode(
     next_id += input.aliases.len() as u32;
     let mut inherent = BTreeMap::new();
     let mut impl_counts = alloc::vec![0u32; input.modules.len() + 1];
+    // Allocate trait declarations, requirements and impl blocks before
+    // assigning method paths. The serializer consumes these same IDs.
+    let mut traits = Vec::with_capacity(input.traits.len());
+    let mut trait_impls = BTreeMap::new();
+    for t in input.traits {
+        let id = next_id;
+        next_id += 1 + t.methods.len() as u32;
+        traits.push((id, t));
+        for &(subject, span) in &t.implementations {
+            let ordinal = impl_counts[0];
+            impl_counts[0] += 1;
+            trait_impls.insert(span, projection::TraitImpl { id: next_id, ordinal, subject, declaration: id,
+                family: t, methods: Vec::with_capacity(t.methods.len()) });
+            next_id += 1;
+        }
+    }
     let mut owner_impls = BTreeMap::<u32, Vec<u32>>::new();
     let mut children = Vec::new();
     let mut members = alloc::vec![Vec::new(); input.modules.len()];
@@ -191,7 +207,19 @@ pub(crate) fn encode(
         let mut receiver = None;
         let module = function.module.map(|slot| input.modules[slot as usize].definition.name.as_str());
         let scope = module.map_or(stable_id, |name| crate::identity::type_path_hash(stable_id, name));
-        let parent = if let Some((name, span)) = &function.receiver {
+        let mut trait_symbol = None;
+        let parent = if let Some((name, span)) = &function.receiver && let Some(imp) = trait_impls.get_mut(span) {
+            imp.methods.push(index);
+            if link {
+                let primitive = match imp.subject {
+                    crate::TraitSubject::Scalar(kind) => Some(kind),
+                    crate::TraitSubject::Record(_) => None,
+                };
+                trait_symbol = Some(crate::identity::trait_symbol(&function.name, input.crate_name, stable_id,
+                    &imp.family.definition.name, name, imp.ordinal, primitive));
+            }
+            impl_path_hash(scope, imp.ordinal)
+        } else if let Some((name, span)) = &function.receiver {
             let &(owner, record) = owners.get(&(span.file, name)).ok_or("missing inherent impl record")?;
             let id = next_id + inherent.len() as u32;
             let implementation = inherent.entry((span.file, span.lo)).or_insert_with(|| {
@@ -216,7 +244,7 @@ pub(crate) fn encode(
         if link {
             mappings.push(SymbolMapping { definition: function.definition, rust_def_index: index,
                 rust_def_path_hash: hash, native_symbol: emitted[&function.definition].clone(),
-                rust_symbol: crate::identity::nested_value_symbol(&function.name, input.crate_name, stable_id, receiver, module), public: function.public });
+                rust_symbol: trait_symbol.unwrap_or_else(|| crate::identity::nested_value_symbol(&function.name, input.crate_name, stable_id, receiver, module)), public: function.public });
         }
     }
 
@@ -261,7 +289,8 @@ pub(crate) fn encode(
         cx.fact("def_keys", index, |cx| {
             cx.opaque.emit_u8(1);
             cx.local_def(function.receiver.as_ref().map_or_else(
-                || function.module.map_or(0, |slot| first_module + slot), |(_, span)| inherent[&(span.file, span.lo)].id));
+                || function.module.map_or(0, |slot| first_module + slot), |(_, span)| trait_impls.get(span)
+                    .map_or_else(|| inherent[&(span.file, span.lo)].id, |imp| imp.id)));
             cx.opaque.emit_u8(6); // Original DefPathData::ValueNs
             cx.symbol(&function.name);
             cx.opaque.emit_u32(0);
@@ -278,7 +307,7 @@ pub(crate) fn encode(
     } else if !input.records.is_empty() || !templates.is_empty() || !input.traits.is_empty() {
         projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children,
             first_record, input.records, sdk, first_module, input.modules, &mut members, &templates,
-            input.traits, impl_counts[0])?
+            &traits, &trait_impls)?
     } else {
         (Array::EMPTY, Array::EMPTY)
     };
@@ -460,12 +489,21 @@ pub(crate) fn encode(
 
     for (function, &(def_index, _)) in input.functions.iter().zip(&definitions) {
         let index = def_index as usize;
-        let implementation = function.receiver.as_ref().map(|(_, span)| &inherent[&(span.file, span.lo)]);
-        if implementation.is_some() {
+        let implementation = function.receiver.as_ref().and_then(|(_, span)| inherent.get(&(span.file, span.lo)));
+        let trait_impl = function.receiver.as_ref().and_then(|(_, span)| trait_impls.get(span));
+        let parent = implementation.map(|i| i.id).or_else(|| trait_impl.map(|i| i.id));
+        if let Some(imp) = trait_impl {
+            let slot = imp.family.methods.iter().position(|m| m.definition.name == function.name)
+                .ok_or("trait method declaration absent")?;
+            cx.fact("assoc_container", index, |cx| {
+                cx.opaque.emit_raw_bytes(&[2, 0]); // TraitImpl(Ok(item))
+                cx.def(imp.declaration + 1 + slot as u32);
+            });
+        } else if implementation.is_some() {
             cx.fact("assoc_container", index, |cx| cx.opaque.emit_u8(1)); // InherentImpl
             cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
         }
-        cx.table("def_kind").set(index, &[if implementation.is_some() { 15 } else { 12 }]);
+        cx.table("def_kind").set(index, &[if parent.is_some() { 15 } else { 12 }]);
         cx.fact("def_span", index, |cx| cx.span(function.span));
         cx.fact("def_ident_span", index, |cx| cx.span(function.name_span));
         // Rust retains source doc comments for downstream exported definitions.
@@ -498,6 +536,11 @@ pub(crate) fn encode(
                 }
                 if let Some(owner) = implementation.filter(|_| slot == 0) {
                     owner.self_type(cx, stable_id, first_module);
+                } else if slot == 0 && let Some(imp) = trait_impl
+                    && let crate::TraitSubject::Record(record) = imp.subject {
+                    let record = &input.records[record as usize];
+                    let (owner, _) = owners[&(0, &record.definition.name)];
+                    projection::root_record_type(cx, stable_id, owner, record);
                 } else {
                     cx.opaque.emit_raw_bytes(param.ty.scalar().metadata_tags());
                 }
@@ -510,8 +553,8 @@ pub(crate) fn encode(
             cx.opaque.emit_u8(u8::MAX); // No splatted argument.
         });
         cx.fact("generics_of", index, |cx| {
-            cx.opaque.emit_u8(u8::from(implementation.is_some()));
-            if let Some(implementation) = implementation { cx.def(implementation.id); }
+            cx.opaque.emit_u8(u8::from(parent.is_some()));
+            if let Some(parent) = parent { cx.def(parent); }
             cx.opaque.emit_usize(0); // parent_count
             cx.opaque.emit_usize(0); // own_params
             cx.opaque.emit_usize(0); // param_def_id_to_index
@@ -523,8 +566,8 @@ pub(crate) fn encode(
             }
         });
         cx.fact("explicit_clauses_of", index, |cx| {
-            cx.opaque.emit_u8(u8::from(implementation.is_some()));
-            if let Some(implementation) = implementation { cx.def(implementation.id); }
+            cx.opaque.emit_u8(u8::from(parent.is_some()));
+            if let Some(parent) = parent { cx.def(parent); }
             cx.opaque.emit_usize(0); // actually no clauses
         });
         cx.fact("type_of", index, |cx| {

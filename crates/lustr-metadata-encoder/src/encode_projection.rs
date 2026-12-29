@@ -188,6 +188,20 @@ fn record_type(cx: &mut Context, id: u32, record: &Record, seed: u64, parent: u3
     }
 }
 
+pub(super) struct TraitImpl<'a> {
+    pub id: u32,
+    pub ordinal: u32,
+    pub subject: crate::TraitSubject<crate::ScalarType>,
+    pub declaration: u32,
+    pub family: &'a crate::Trait,
+    pub methods: Vec<u32>,
+}
+
+pub(super) fn root_record_type(cx: &mut Context, root: u64, owner: u32, record: &Record) {
+    let hash = type_path_hash(root, &record.definition.name);
+    record_type(cx, owner, record, root.wrapping_mul(3).wrapping_add(hash), 0);
+}
+
 pub(super) struct Inherent<'a> {
     pub id: u32,
     pub owner: u32,
@@ -334,7 +348,7 @@ pub(super) fn encode_records(
     cx: &mut Context, root: u64, path_map: &mut HashTableOwned, children: &mut Vec<u32>,
     mut id: u32, records: &[Record], sdk: &Sdk,
     first_module: u32, modules: &[crate::Module<'_>], members: &mut [Vec<u32>],
-    templates: &[(&crate::Template, u32)], traits: &[crate::Trait], mut ordinal: u32,
+    templates: &[(&crate::Template, u32)], traits: &[(u32, &crate::Trait)], trait_impls: &alloc::collections::BTreeMap<Span, TraitImpl<'_>>,
 ) -> Result<(Array, Array), String> {
     let path = |record: &Record| {
         let owner = record.definition.span.file.checked_sub(1).map_or(root, |i|
@@ -548,10 +562,7 @@ pub(super) fn encode_records(
     let mut groups = Vec::new();
     // Share the record slots, DefIndex allocation and impl disambiguators
     // with the other declarations of this same crate.
-    let mut next = first_module + modules.len() as u32;
-    for t in traits {
-        let id = next;
-        next += 1;
+    for &(id, t) in traits {
         let hash = type_path_hash(root, &t.definition.name);
         if path_map.insert(&hash, &id).is_some() { return Err("duplicate trait identity".into()); }
         named(id, 0, 6, hash, &t.definition).write(cx);
@@ -560,19 +571,63 @@ pub(super) fn encode_records(
         ids.push(id);
         public(cx, id);
         trait_header(cx, id, t.definition.name_span, core, meta_sized);
-        for table in ["associated_item_or_field_def_ids", "module_children_non_reexports"] {
-            cx.array_fact::<()>(table, id as usize, &[], |_, _| unreachable!());
+        let mut requirements = Vec::with_capacity(t.methods.len());
+        for (slot, method) in t.methods.iter().enumerate() {
+            let def = id + 1 + slot as u32;
+            let index = def as usize;
+            let hash = function_path_hash(hash, &method.definition.name);
+            if path_map.insert(&hash, &def).is_some() { return Err("duplicate trait item identity".into()); }
+            requirements.push(def);
+            let mut key = named(def, id, 15, hash, &method.definition);
+            key.key = 6;
+            key.write(cx);
+            public(cx, def);
+            cx.fact("assoc_container", index, |cx| cx.opaque.emit_u8(0)); // Trait
+            // An associated function inherits the invariant Self parameter.
+            cx.array_fact("variances_of", index, &[2u8], |cx, &v| cx.opaque.emit_u8(v));
+            cx.table("defaultness").set(index, &[1]); // Default without a body
+            cx.table("constness").set(index, &[1]);
+            cx.fact("codegen_fn_attrs", index, |cx| super::codegen_attrs(cx, false));
+            cx.fact("generics_of", index, |cx| {
+                cx.opaque.emit_u8(1);
+                cx.def(id);
+                cx.opaque.emit_raw_bytes(&[1, 0, 0, 1, 0, 0]); // inherited Self
+            });
+            cx.fact("explicit_clauses_of", index, |cx| {
+                cx.opaque.emit_u8(1);
+                cx.def(id);
+                cx.opaque.emit_u8(0);
+            });
+            cx.fact("fn_sig", index, |cx| {
+                cx.opaque.emit_raw_bytes(&[0, 2]);
+                self_type(cx);
+                cx.opaque.emit_raw_bytes(method.result.metadata_tags());
+                cx.opaque.emit_raw_bytes(&[66, 255]);
+            });
+            cx.fact("type_of", index, |cx| {
+                cx.opaque.emit_u8(13);
+                cx.def(def);
+                cx.opaque.emit_raw_bytes(&[0, 1, 1]);
+                self_type(cx);
+            });
+            cx.array_fact("fn_arg_idents", index, &[method.receiver], |cx, &at| {
+                cx.opaque.emit_u8(1);
+                cx.symbol("self");
+                cx.span(at);
+            });
         }
+        cx.array_fact("associated_item_or_field_def_ids", id as usize, &requirements, |cx, &def| cx.local_def(def));
+        cx.array_fact("module_children_non_reexports", id as usize, &requirements, |cx, &def| cx.local_def(def));
         let mut candidates = Vec::new();
         use crate::TraitSubject;
         for &(subject, span) in &t.implementations {
-            let implementation = next;
-            next += 1;
+            let imp = &trait_impls[&span];
+            let implementation = imp.id;
+            let ordinal = imp.ordinal;
             let hash = crate::identity::impl_path_hash(root, ordinal);
             if path_map.insert(&hash, &implementation).is_some() { return Err("duplicate trait implementation identity".into()); }
             Definition { index: implementation, parent: 0, key: 1, kind: 26, hash, name: None, span, ident_span: None }
                 .write_key(cx, ordinal, &[]);
-            ordinal += 1;
             let index = implementation as usize;
             let self_type = |cx: &mut Context| match subject {
                 TraitSubject::Record(slot) => {
@@ -592,7 +647,7 @@ pub(super) fn encode_records(
                 self_type(cx);
                 cx.opaque.emit_raw_bytes(&[0, 1, 1]); // positive, safe, non-const
             });
-            cx.array_fact::<()>("associated_item_or_field_def_ids", index, &[], |_, _| unreachable!());
+            cx.array_fact("associated_item_or_field_def_ids", index, &imp.methods, |cx, &def| cx.local_def(def));
         }
         if !candidates.is_empty() {
             groups.push((id, cx.array(&candidates, |cx, &(implementation, subject)| {

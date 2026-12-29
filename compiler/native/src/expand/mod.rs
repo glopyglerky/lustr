@@ -2929,7 +2929,7 @@ impl<'a> Expander<'a> {
             call_hi: call.span.hi,
             call_ctxt: call.span.ctxt.0,
             cfg_hash: self.ctx.cfg.hash(),
-            edition: 2024,
+            edition: if self.ctx.interner.rust_2021 { 2021 } else { 2024 },
             deps_hash: 0,
             layout: if def.pos_sensitive { span_layout_hash(&call.inner) } else { 0 },
         };

@@ -3156,9 +3156,10 @@ pub(crate) fn prepare_library_import<'a>(req: &'a Request, session: &'a mut Sess
 
 fn cargo_codegen(req: &Request, import_llvm: bool) -> Option<crate::cc::CargoCodegen> {
     let key = req.session.library.as_ref()?;
-    (req.cmd == Cmd::Build && key.is_executable() && (import_llvm || key.optimization != crate::protocol::OptLevel::None))
+    (req.cmd == Cmd::Build && key.is_executable() && (key.emit_object || import_llvm || key.optimization != crate::protocol::OptLevel::None))
         .then_some(crate::cc::CargoCodegen {
             level: key.optimization, strip: req.library_options.debug.strip, thin_lto: key.thin_lto,
+            emit_object: key.emit_object,
         })
 }
 

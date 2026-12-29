@@ -283,8 +283,19 @@ fn identifier(s: &str) -> bool {
         c == b'_' || c.is_ascii_alphabetic() || i != 0 && c.is_ascii_digit())
 }
 
+/// The Rust edition is part of the retained front end's identity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Edition {
+    Rust2021 = 2021,
+    #[default]
+    Rust2024 = 2024,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LibraryKey {
+    pub edition: Edition,
+    /// Assemble a standalone bin's native codegen units as a relocatable object.
+    pub emit_object: bool,
     pub crate_name: String,
     pub metadata: String,
     pub extra_filename: String,
@@ -326,6 +337,11 @@ impl LibraryKey {
                 self.external.is_empty() && dependencies.iter().all(ExecutableExtern::valid)
                     && dependencies.windows(2).all(|pair| pair[0].metadata.alias < pair[1].metadata.alias)
             })
+            // The metadata encoder still writes Rust 2024, and importing
+            // providers with a distinct definition edition needs per-crate
+            // hygiene. Keep both outside the 2021 binary session for now.
+            && (self.edition == Edition::Rust2024 || self.executable_dependencies.as_ref().is_some_and(Vec::is_empty))
+            && (!self.emit_object || (self.standalone && self.executable_dependencies.as_ref().is_some_and(Vec::is_empty)))
             && (!self.custom_test || self.is_executable())
             && (!self.standalone || !self.custom_test)
             && (!self.single_codegen_unit || (self.standalone && self.is_executable() && self.optimization == OptLevel::None))
@@ -382,6 +398,9 @@ impl LibraryKey {
     pub fn valid_output(&self, path: &Path, check: bool, options: LibraryOptions) -> bool {
         if options.metadata_sidecar && (!self.standalone || self.is_executable() || check)
             || options.create_out_dir && !self.standalone {
+            return false;
+        }
+        if self.emit_object && (check || options.debug.strip != Strip::None) {
             return false;
         }
         let native_debug = options.debug.native_rust();

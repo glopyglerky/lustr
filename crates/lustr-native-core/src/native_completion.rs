@@ -220,7 +220,7 @@ impl Types {
             Self::Family(family) => 2 + usize::from(family.implementation.is_some()),
             Self::Items { aliases, records, constants, templates, traits, .. } =>
                 aliases.len() + records.len() + constants.len() + templates.len()
-                    + traits.iter().map(|t| 1 + t.implementations.len()).sum::<usize>(),
+                    + traits.iter().map(|t| 1 + if t.methods.is_empty() { t.implementations.len() } else { 0 }).sum::<usize>(),
         }
     }
 }
@@ -427,9 +427,15 @@ pub(crate) fn constant_inputs(p: &check::collect::Program) -> Option<(usize, usi
     Some((local, p.consts.len() - local))
 }
 
-/// A checked trait with no associated items. Each positive impl is
-/// identified by the exact defining record slot and its source span.
+/// Required method over the trait's checked Self parameter.
+pub(crate) struct TraitMethod {
+    pub definition: NamedDefinition,
+    pub receiver: diag::Span,
+    pub result: ScalarType,
+}
+
 pub(crate) struct Trait {
+    pub methods: Vec<TraitMethod>,
     pub definition: NamedDefinition,
     pub implementations: Vec<(TraitSubject<ScalarType>, diag::Span)>,
 }
@@ -450,14 +456,35 @@ fn complete_traits(p: &check::collect::Program, slots: &BTreeMap<def::DefId, u32
         if p.shipped_crate_at(item.span).is_some() { continue; }
         if item.span.file.0 != 0 || item.vis != ast::Vis::Public || !item.attrs.is_empty()
             || !t.inner_attrs.is_empty() || t.is_unsafe || t.is_auto || !t.generics.params.is_empty()
-            || !t.where_clause.preds.is_empty() || !t.bounds.is_empty() || !t.fns.is_empty()
+            || !t.where_clause.preds.is_empty() || !t.bounds.is_empty()
             || !t.consts.is_empty() || !t.types.is_empty() {
             return Err(unsupported());
         }
         let id = *p.gx.trait_names.get(&t.name).ok_or_else(invalid)?;
         let checked = p.gx.index.trait_record(id).ok_or_else(invalid)?;
         if id.krate != p.krate || !checked.local || checked.name != t.name || checked.span != t.span
-            || !checked.methods.is_empty() || !checked.assoc_items.is_empty() { return Err(invalid()); }
+            || checked.methods.len() != t.fns.len() || !checked.assoc_items.is_empty() { return Err(invalid()); }
+        let mut methods = Vec::new();
+        for written in &t.fns {
+            let def = checked.method_by_name(written.name).ok_or_else(invalid)?;
+            let template = p.gx.trait_methods.get(&def).ok_or_else(invalid)?;
+            let this = written.self_param.as_ref().ok_or_else(unsupported)?;
+            if template.def(&p.ast).name_span != written.name_span || template.name != written.name
+                || template.self_kind != Some(ast::SelfKind::Value) || template.params.len() != 1
+                || !matches!(p.tys.kind(template.params[0]), ty::TyKind::Param(ty::ParamId(0)))
+                || this.mutable || this.lifetime.is_some() || this.ty.is_some() || !this.attrs.is_empty()
+                || written.qual != ast::FnQual::default() || written.body.is_some() || written.variadic
+                || !written.attrs.is_empty() || !written.generics.params.is_empty() || !written.params.is_empty()
+                || !written.where_clause.preds.is_empty() || written.vis != ast::Vis::Private {
+                return Err(unsupported());
+            }
+            let end = p.ast.ty_span(written.ret.ok_or_else(unsupported)?);
+            methods.push(TraitMethod {
+                definition: NamedDefinition { name: p.interner.get(written.name).into(), name_span: written.name_span,
+                    span: diag::Span { hi: end.hi, ..written.name_span } },
+                receiver: this.span, result: scalar_type(p.tys.kind(template.ret))?,
+            });
+        }
         let mut implementations = Vec::new();
         for &index in p.gx.index.impls_of_trait(id) {
             let rec = p.gx.index.peek(index);
@@ -465,9 +492,16 @@ fn complete_traits(p: &check::collect::Program, slots: &BTreeMap<def::DefId, u32
             if !rec.local || rec.def.krate != p.krate || rec.trait_def != id || rec.span != imp.span
                 || !owner.attrs.is_empty() || !imp.inner_attrs.is_empty() || imp.is_unsafe || imp.is_negative
                 || imp.in_body || !imp.where_clause.preds.is_empty() || !imp.generics.params.is_empty()
-                || !imp.fns.is_empty() || !imp.types.is_empty() || !imp.consts.is_empty()
-                || !rec.items.is_empty() || rec.blanket.is_some() || !rec.generics.params.is_empty()
+                || imp.fns.len() != methods.len() || !imp.types.is_empty() || !imp.consts.is_empty()
+                || rec.items.len() != methods.len() || rec.blanket.is_some() || !rec.generics.params.is_empty()
                 || rec.span.file.0 != 0 { return Err(unsupported()); }
+            for method in &imp.fns {
+                if !rec.items.iter().any(|&def| p.local_def(def.hash).is_some_and(|local|
+                    p.def_id(local) == def && p.fn_def(local).name_span == method.name_span))
+                    || checked.method_by_name(method.name).is_none() {
+                    return Err(invalid());
+                }
+            }
             let subject = match p.tys.kind(rec.self_ty(&p.tys)) {
                 ty::TyKind::Adt(adt, ty::EMPTY_ARGS) => TraitSubject::Record(*slots.get(&adt).ok_or_else(unsupported)?),
                 kind => TraitSubject::Scalar(scalar_type(kind)?),
@@ -475,7 +509,7 @@ fn complete_traits(p: &check::collect::Program, slots: &BTreeMap<def::DefId, u32
             implementations.push((subject, owner.span));
         }
         traits.push(Trait { definition: NamedDefinition { name: source_name(p, t.name).into(),
-            name_span: t.name_span, span: item.span }, implementations });
+            name_span: t.name_span, span: item.span }, methods, implementations });
     }
     if !impls.is_empty() { return Err(unsupported()); }
     Ok(traits)
@@ -1097,6 +1131,7 @@ pub(crate) struct Function {
     pub(crate) const_body: Option<(ty::defs::ScalarBody, diag::Span, diag::Span)>,
     parameters: Vec<Parameter>,
     result: ScalarType,
+    pub(crate) overflow: BTreeSet<&'static str>,
     calls: BTreeSet<def::DiskDefId>,
 }
 
@@ -1269,37 +1304,63 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         let function = info.def(syntax);
         let mut parameters = Vec::new();
         let mut receiver = None;
+        let mut trait_method = None;
         let mut span = item.span;
         if let (ast::ItemKind::Impl(imp), Some(k)) = (&item.kind, method) {
-            let unsupported = Error::Unintegrated("inherent method requires a single-field scalar record and a value or elided reference receiver");
-            let (Some(owner), Some(this), Some(Types::Items { records, .. })) =
-                (info.owner, &function.self_param, types) else { return Err(unsupported); };
-            let record = records.iter().find(|r| r.id == p.def_of_adt(owner) && r.definition.span.file == item.span.file).ok_or(Error::Unintegrated("method receiver was not completed"))?;
-            let [RecordField { ty: FieldType::Scalar(scalar), .. }] = record.fields.as_slice() else { return Err(unsupported); };
+            let unsupported = || Error::Unintegrated("method receiver or trait signature lacks a completed representation");
+            let (Some(this), Some(Types::Items { records, traits, .. })) =
+                (&function.self_param, types) else { return Err(unsupported()); };
+            let (name, scalar, subject) = if imp.trait_ref.is_some() {
+                let (tr, subject) = traits.iter().find_map(|tr| tr.implementations.iter()
+                    .find(|(_, at)| *at == item.span).map(|&(subject, _)| (tr, subject))).ok_or_else(unsupported)?;
+                let method = tr.methods.iter().find(|m| m.definition.name == p.interner.get(function.name))
+                    .ok_or(Error::Failed("trait method has no checked declaration"))?;
+                if function.vis != ast::Vis::Private || this.kind != ast::SelfKind::Value {
+                    return Err(unsupported());
+                }
+                trait_method = Some(method);
+                match subject {
+                    TraitSubject::Scalar(kind) => (kind.name().to_owned(), kind, kind.kind()),
+                    TraitSubject::Record(slot) => {
+                        let record = records.get(slot as usize).ok_or_else(unsupported)?;
+                        let [RecordField { ty: FieldType::Scalar(kind), .. }] = record.fields.as_slice() else { return Err(unsupported()); };
+                        (record.definition.name.clone(), *kind, ty::TyKind::Adt(record.id, ty::EMPTY_ARGS))
+                    }
+                }
+            } else {
+                let Some(owner) = info.owner else { return Err(unsupported()); };
+                let record = records.iter().find(|r| r.id == p.def_of_adt(owner) && r.definition.span.file == item.span.file)
+                    .ok_or(Error::Unintegrated("method receiver was not completed"))?;
+                let [RecordField { ty: FieldType::Scalar(kind), .. }] = record.fields.as_slice() else { return Err(unsupported()); };
+                if function.vis != ast::Vis::Public
+                    || !p.methods.get(&(owner, function.name)).is_some_and(|list| list.as_slice() == [id]) {
+                    return Err(unsupported());
+                }
+                (record.definition.name.clone(), *kind, ty::TyKind::Adt(record.id, ty::EMPTY_ARGS))
+            };
             if !item.attrs.is_empty() || !imp.inner_attrs.is_empty() || imp.is_unsafe || imp.is_negative
-                || imp.in_body || imp.trait_ref.is_some() || !imp.generics.params.is_empty()
+                || imp.in_body || !imp.generics.params.is_empty()
                 || !imp.where_clause.preds.is_empty() || !imp.consts.is_empty() || !imp.types.is_empty()
-                || function.vis != ast::Vis::Public || !function.attrs.is_empty()
+                || !function.attrs.is_empty()
                 || this.mutable || this.lifetime.is_some() || this.ty.is_some() || !this.attrs.is_empty()
-                || !p.methods.get(&(owner, function.name)).is_some_and(|list| list.as_slice() == [id])
                 || imp.fns.get(k as usize).is_none_or(|f| f.name != function.name)
             {
-                return Err(unsupported);
+                return Err(unsupported());
             }
-            receiver = Some((record.definition.name.clone(), item.span));
+            receiver = Some((name, item.span));
             // The receiver's checked type owns both the nominal identity
             // and the adjustment. A scalar ABI alone cannot describe a loan.
-            let Some(&checked) = info.params.first() else { return Err(unsupported); };
+            let Some(&checked) = info.params.first() else { return Err(unsupported()); };
             let (base, ty) = match (this.kind, p.tys.kind(checked)) {
-                (ast::SelfKind::Value, _) => (checked, InputType::Value(*scalar)),
+                (ast::SelfKind::Value, _) => (checked, InputType::Value(scalar)),
                 (kind @ (ast::SelfKind::Ref | ast::SelfKind::RefMut), ty::TyKind::Ref(_, m, inner))
                     if m.is_mut() == (kind == ast::SelfKind::RefMut) =>
-                    (inner, InputType::Borrow { referent: *scalar, mutable: m.is_mut() }),
-                _ => return Err(unsupported),
+                    (inner, InputType::Borrow { referent: scalar, mutable: m.is_mut() }),
+                _ => return Err(unsupported()),
             };
-            if p.tys.kind(base) != ty::TyKind::Adt(p.def_of_adt(owner), ty::EMPTY_ARGS)
+            if p.tys.kind(base) != subject
                 || this.span.hi.saturating_sub(this.span.lo) < 4 {
-                return Err(Error::Failed("inherent receiver identity changed"));
+                return Err(Error::Failed("method receiver identity changed"));
             }
             let ident = diag::Span { lo: this.span.hi - 4, ..this.span };
             parameters.push(Parameter { name: "self".into(), span: ident, ty });
@@ -1324,6 +1385,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
             return Err(Error::Unintegrated("function attributes, qualifiers, generics or predicates"));
         }
         let visibility = match function.vis {
+            ast::Vis::Private if trait_method.is_some() => Visibility::Public,
             ast::Vis::Public => Visibility::Public,
             ast::Vis::Private => Visibility::Private,
             ast::Vis::Restricted { .. } => return Err(Error::Unintegrated("restricted visibility metadata")),
@@ -1415,6 +1477,9 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         } else {
             None
         };
+        if trait_method.is_some_and(|method| result != method.result || parameters.len() != 1) {
+            return Err(Error::Failed("checked method signature differs from its trait"));
+        }
         let calls = reads.calls;
         if body.lowered_calls() != Some(&calls) {
             return Err(Error::Unintegrated("checked and lowered body call graphs do not have the same represented edges"));
@@ -1438,6 +1503,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
             const_body,
             parameters,
             result,
+            overflow: reads.overflow,
             calls,
         });
     }
@@ -1706,7 +1772,7 @@ pub(crate) fn require_library_scalar_abi(functions: &[Function]) -> Result<(), E
 /// immediate native callers through the existing LLVM scalar library path.
 pub(crate) fn llvm_scalar_bodies(p: &check::collect::Program, functions: &[Function]) -> BTreeSet<def::LocalDefId> {
     let mut rust_abi: BTreeSet<_> = functions.iter().filter(|function| {
-        function.receiver.is_some() || function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.borrowed() || param.ty.scalar().needs_llvm_abi())
+        !function.overflow.is_empty() || function.receiver.is_some() || function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.borrowed() || param.ty.scalar().needs_llvm_abi())
     }).map(Function::definition).collect();
     // A library can import a narrow Rust ABI even when its own signatures
     // are wide. Select only actual callers, using their checked callee IDs.
@@ -1734,6 +1800,7 @@ pub(crate) fn llvm_scalar_bodies(p: &check::collect::Program, functions: &[Funct
 
 #[derive(Default)]
 struct BodyReads {
+    overflow: BTreeSet<&'static str>,
     expressions: BTreeSet<u32>,
     parameters: BTreeSet<usize>,
     locals: BTreeMap<u32, bool>,
@@ -1882,12 +1949,24 @@ fn expression(
                 ast::BinOp::And | ast::BinOp::Or => actual == Resolution::None,
                 // The native verifier must have closed the graph for this
                 // generation, including every guard on a checked debit.
-                ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Div | ast::BinOp::Rem =>
+                ast::BinOp::Div | ast::BinOp::Rem =>
                     p.totality.get().is_some() && actual == Resolution::PrimitiveOperands,
+                ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Mul =>
+                    actual == Resolution::PrimitiveOperands,
                 ast::BinOp::BitAnd | ast::BinOp::BitOr | ast::BinOp::BitXor => actual == Resolution::PrimitiveOperands,
                 _ => op.is_cmp() && actual == Resolution::PrimitiveOperands,
             } =>
         {
+            // This is a runtime obligation, never an inferred certificate.
+            // Division and remainder still require the proof above.
+            if p.overflow_checks && p.totality.get().is_none() {
+                match op {
+                    ast::BinOp::Add => { reads.overflow.insert("add"); }
+                    ast::BinOp::Sub => { reads.overflow.insert("sub"); }
+                    ast::BinOp::Mul => { reads.overflow.insert("mul"); }
+                    _ => {}
+                }
+            }
             expression(p, body, *lhs, depth + 1, Position::Operand, reads)?;
             expression(p, body, *rhs, depth + 1, Position::Operand, reads)?;
         }

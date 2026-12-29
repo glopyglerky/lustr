@@ -64,7 +64,14 @@ pub struct Parameter {
     pub ty: InputType<ScalarType>,
 }
 
+pub struct TraitMethod {
+    pub definition: NamedDefinition,
+    pub receiver: Span,
+    pub result: ScalarType,
+}
+
 pub struct Trait {
+    pub methods: Vec<TraitMethod>,
     pub definition: NamedDefinition,
     pub implementations: Vec<(TraitSubject<ScalarType>, Span)>,
 }
@@ -786,10 +793,22 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         *end = item.span.hi;
     }
+    let mut trait_impls = BTreeMap::new();
     for t in input.traits {
         let item = &t.definition;
         if projection.is_some() || !named(item) || !record_names.insert((0, &item.name)) {
             return Err(failure("invalid or duplicate trait identity"));
+        }
+        let mut method_names = BTreeSet::new();
+        for method in &t.methods {
+            let d = &method.definition;
+            let r = method.receiver;
+            if !named(d) || d.span.lo < item.span.lo || d.span.hi > item.span.hi
+                || r.file != 0 || r.lo < d.name_span.hi || r.hi > d.span.hi
+                || input.source.get(r.lo as usize..r.hi as usize) != Some("self")
+                || !method_names.insert(&d.name) {
+                return Err(failure("invalid associated function in trait"));
+            }
         }
         let mut owners = BTreeSet::new();
         for &(subject, span) in &t.implementations {
@@ -798,12 +817,12 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                     r.parameters.is_empty() && r.variants.is_none() && r.definition.span.file == 0),
                 TraitSubject::Scalar(_) => true,
             };
-            if !valid || !owners.insert(subject)
+            if !valid || !owners.insert(subject) || trait_impls.insert(span, (t, subject, BTreeSet::new())).is_some()
                 || span.file != 0 || span.lo >= span.hi || span.hi as usize > input.source.len() {
                 return Err(failure("invalid or duplicate trait implementation"));
             }
         }
-        count = count.saturating_add(1 + t.implementations.len());
+        count = count.saturating_add(1 + t.implementations.len() + t.methods.len());
     }
     count = count.saturating_add(input.aliases.len());
     for alias in input.aliases {
@@ -919,7 +938,28 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                 return Err(failure("constant expression differs from its signature or source"));
             }
         }
-        if let Some((owner, span)) = &function.receiver {
+        let trait_item = if let Some((owner, span)) = &function.receiver
+            && let Some((t, subject, seen)) = trait_impls.get_mut(span) {
+            let method = t.methods.iter().find(|m| m.definition.name == function.name)
+                .ok_or_else(|| failure("impl method absent from checked trait"))?;
+            let scalar = match *subject {
+                TraitSubject::Record(slot) => {
+                    let record = &input.records[slot as usize];
+                    let [field] = record.fields.as_slice() else { return Err(failure("unsupported method receiver layout")); };
+                    let FieldType::Scalar(kind) = field.ty else { return Err(failure("non-scalar receiver field")); };
+                    if &record.definition.name != owner { return Err(failure("impl record changed")); }
+                    kind
+                }
+                TraitSubject::Scalar(kind) if ScalarType::from_rust_name(owner) == Some(kind) => kind,
+                _ => return Err(failure("impl receiver changed")),
+            };
+            if !function.public || !seen.insert(&function.name) || method.result != function.result
+                || span.lo > function.span.lo || span.hi < function.span.hi || text(*span).is_none()
+                || !matches!(function.parameters.as_slice(), [param] if param.name == "self" && param.ty == InputType::Value(scalar))
+            { return Err(failure("trait implementation signature or identity changed")); }
+            true
+        } else { false };
+        if !trait_item && let Some((owner, span)) = &function.receiver {
             let Some(record) = input.records.iter().find(|r| r.definition.span.file == file && r.definition.name == *owner) else {
                 return Err(failure("inherent method has no nominal owner"));
             };
@@ -936,7 +976,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             }
         }
         if !identifier(&function.name)
-            || !(if file == 0 { names.insert((function.receiver.as_ref().map(|r| &r.0), &function.name)) }
+            || !trait_item && !(if file == 0 { names.insert((function.receiver.as_ref().map(|r| &r.0), &function.name)) }
                 else { module_names.insert((file, function.receiver.as_ref().map(|r| &r.0), &function.name)) })
             || definitions.insert(function.definition, function).is_some()
             || function.span.lo < last_span_end
@@ -968,6 +1008,9 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                 return Err(failure("parameter identity/span differs from completed source"));
             }
         }
+    }
+    if trait_impls.values().any(|(t, _, seen)| t.methods.len() != seen.len()) {
+        return Err(failure("incomplete trait implementation"));
     }
     if link && !input.functions.is_empty() {
         validate_emission(input, &definitions)?;

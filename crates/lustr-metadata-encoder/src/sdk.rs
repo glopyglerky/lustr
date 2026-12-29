@@ -26,6 +26,7 @@ pub struct Sdk {
     pub(crate) direct_dependency: Vec<[u8; 16]>,
     pub(crate) standard: bool,
     pub(crate) core_size_traits: Option<[usize; 2]>,
+    core_stable: Option<u64>,
 }
 
 /// Validated dependency facts retained independently of the artifact buffer.
@@ -80,14 +81,15 @@ impl Sdk {
             }
         }
         Ok(Self { cfg_version, dependencies, receipt_hash, dependency_items: BTreeMap::new(),
-            direct_dependency: Vec::new(), standard: false, core_size_traits: None })
+            direct_dependency: Vec::new(), standard: false, core_stable: None, core_size_traits: None })
     }
 
     /// Keep the language-item identities recorded by the authenticated core
     /// artifact, whose exact digest the host checked before this call.
     pub fn with_core_metadata(mut self, artifact: &[u8]) -> Self {
-        self.core_size_traits = self.dependencies.iter().find(|dependency| dependency.name == "core")
-            .and_then(|core| crate::extern_metadata::read_core_size_traits(artifact, &self.cfg_version, &core.hash));
+        let identity = self.dependencies.iter().find(|dependency| dependency.name == "core")
+            .and_then(|core| crate::extern_metadata::read_core_identity(artifact, &self.cfg_version, &core.hash));
+        (self.core_stable, self.core_size_traits) = identity.unzip();
         self
     }
 
@@ -98,8 +100,15 @@ impl Sdk {
         if self.cfg_version != other.cfg_version || core.is_none() || core != other.dependencies.iter().find(|d| d.name == "core") {
             return Err("metadata contexts refer to different core libraries".into());
         }
+        self.core_stable = other.core_stable;
         self.core_size_traits = other.core_size_traits;
         Ok(self)
+    }
+
+    /// The symbol must identify this exact core, including its crate disambiguator.
+    pub fn overflow_symbol(&self, op: &str) -> Option<String> {
+        if !matches!(op, "add" | "sub" | "mul") { return None; }
+        Some(crate::identity::overflow_symbol(op, self.core_stable?))
     }
 
     pub(crate) fn core_ordinal(&self) -> Option<usize> {
@@ -124,7 +133,7 @@ impl Sdk {
             return Err("standard metadata SDK facts differ from the pinned dependency closure".into());
         }
         Ok(Self { cfg_version, dependencies, receipt_hash, dependency_items: BTreeMap::new(),
-            direct_dependency: Vec::new(), standard: true, core_size_traits: None })
+            direct_dependency: Vec::new(), standard: true, core_stable: None, core_size_traits: None })
     }
 
     /// Join an actual direct leaf dependency to the observed pinned Cargo library closure.
@@ -174,7 +183,7 @@ mod tests {
         let sdk = Sdk {
             cfg_version: String::new(), dependencies: alloc::vec![dependency("core", false), dependency("compiler_builtins", true)],
             receipt_hash: [0; 32], dependency_items: BTreeMap::new(), direct_dependency: Vec::new(),
-            standard: false, core_size_traits: None,
+            standard: false, core_stable: None, core_size_traits: None,
         };
         let leaf = |name, id| ScalarCrate {
             standard: false,

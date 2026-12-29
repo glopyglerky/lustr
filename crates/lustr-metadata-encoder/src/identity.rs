@@ -99,9 +99,39 @@ pub(crate) fn value_symbol(name: &str, crate_name: &str, stable_id: u64, owner: 
 }
 
 pub(crate) fn nested_value_symbol(name: &str, crate_name: &str, stable_id: u64, owner: Option<(&str, u32)>, module: Option<&str>) -> String {
+    method_path(name, crate_name, stable_id, owner, module, None)
+}
+
+pub(crate) fn trait_symbol(name: &str, crate_name: &str, stable_id: u64, family: &str,
+    receiver: &str, ordinal: u32, primitive: Option<crate::ScalarType>) -> String {
+    method_path(name, crate_name, stable_id, Some((receiver, ordinal)), None, Some((family, primitive)))
+}
+
+fn push_crate(out: &mut String, crate_name: &str, stable_id: u64) {
+    out.push('C');
+    // v0::push_disambiguator_fixed_len. Its fixed width is part of this pin.
+    if let Some(x) = stable_id.checked_sub(1) {
+        out.push('s');
+        if let Some(x) = x.checked_sub(1) { push_base62(x, out, true); }
+        out.push('_');
+    }
+    push_ident(crate_name, out);
+}
+
+pub(crate) fn overflow_symbol(op: &str, stable_id: u64) -> String {
+    let mut out = String::from("_RNvNtNt");
+    push_crate(&mut out, "core", stable_id);
+    push_ident("panicking", &mut out);
+    push_ident("panic_const", &mut out);
+    push_ident(&alloc::format!("panic_const_{op}_overflow"), &mut out);
+    out
+}
+
+fn method_path(name: &str, crate_name: &str, stable_id: u64, owner: Option<(&str, u32)>,
+    module: Option<&str>, family: Option<(&str, Option<crate::ScalarType>)>) -> String {
     let mut out = String::from("_RNv");
     if let Some((_, ordinal)) = owner {
-        out.push('M');
+        out.push(if family.is_some() { 'X' } else { 'M' });
         if ordinal > 0 {
             out.push('s');
             push_integer_62(ordinal as u64 - 1, &mut out);
@@ -111,20 +141,24 @@ pub(crate) fn nested_value_symbol(name: &str, crate_name: &str, stable_id: u64, 
     // present, including its Nt tag, or the crate for a root impl.
     let owner_start = out.len() - 2;
     if module.is_some() { out.push_str("Nt"); }
-    out.push('C');
-    // v0::push_disambiguator_fixed_len. Its fixed width is part of this pin.
-    if let Some(x) = stable_id.checked_sub(1) {
-        out.push('s');
-        if let Some(x) = x.checked_sub(1) { push_base62(x, &mut out, true); }
-        out.push('_');
-    }
-    push_ident(crate_name, &mut out);
+    push_crate(&mut out, crate_name, stable_id);
     if let Some(module) = module { push_ident(module, &mut out); }
-    if let Some((owner, _)) = owner {
+    let named = |out: &mut String, owner| {
         out.push_str("NtB");
-        push_integer_62(owner_start as u64, &mut out);
-        push_ident(owner, &mut out);
-    }
+        push_integer_62(owner_start as u64, out);
+        push_ident(owner, out);
+    };
+    if let Some((_, Some(kind))) = family {
+        use crate::{IntegerType::*, ScalarType::*};
+        out.push(match kind {
+            Bool => 'b', Char => 'c',
+            Integer(i) => match i {
+                Isize => 'i', I8 => 'a', I16 => 's', I32 => 'l', I64 => 'x', I128 => 'n',
+                Usize => 'j', U8 => 'h', U16 => 't', U32 => 'm', U64 => 'y', U128 => 'o',
+            },
+        });
+    } else if let Some((owner, _)) = owner { named(&mut out, owner); }
+    if let Some((family, _)) = family { named(&mut out, family); }
     // ValueNs disambiguator zero emits no bytes.
     push_ident(name, &mut out);
     out

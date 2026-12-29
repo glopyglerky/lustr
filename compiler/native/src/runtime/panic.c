@@ -791,6 +791,28 @@ static void lust_panic_kind(uint32_t kind, const uint8_t *p, uint64_t n, lust_lo
 }
 #endif
 
+/* A checked scalar library calls core's #[track_caller] overflow
+   functions. The native loader binds them to the same panic payload and
+   source location here. Library frames require table unwinding or abort.
+   Lustr's Location constants retain a trailing NUL outside the str slice. */
+#ifdef LUST_IMPL
+static void lust_scalar_overflow(const lust_location *site, const char *message) {
+    const uint8_t *text = (const uint8_t *)message;
+    const char *file = (const char *)site->file.ptr;
+    uint64_t n = strlen(message);
+    if (lust_unwind_mode || lust_hook_on) {
+        lust_fmt_nested_check(text, n, file, site->line, site->col);
+        lust_unw_raise(LUST_EXC_STR, text, n, file, site->line, site->col);
+        abort();
+    }
+    lust_panic_at(text, n, file, site->line, site->col);
+    abort();
+}
+#endif
+void lust_panic_add_overflow(const void *site) LUST_BODY({ lust_scalar_overflow(site, "attempt to add with overflow"); })
+void lust_panic_sub_overflow(const void *site) LUST_BODY({ lust_scalar_overflow(site, "attempt to subtract with overflow"); })
+void lust_panic_mul_overflow(const void *site) LUST_BODY({ lust_scalar_overflow(site, "attempt to multiply with overflow"); })
+
 /* A panic with a formatted message (a `String` payload). Takes `msg`:
    the payload holds a copy, and in unwind mode the caller's temporary is
    freed here, as the code after the panic never runs. */

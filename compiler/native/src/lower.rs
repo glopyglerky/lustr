@@ -31,6 +31,9 @@ struct Lower<'p> {
     cur: Bb,
     /// Each scope lists its locals in declaration order. They drop in reverse at scope exit.
     scopes: Vec<Vec<Local>>,
+    /// A 2021 block tail inherits its enclosing temporary scope. The
+    /// block's bindings still drop before those outer temporaries.
+    tail_scope: Option<(usize, usize)>,
     loops: Vec<LoopInfo>,
     local_map: Vec<Local>,
     /// Depth of mutable place evaluation (see `place_for_mut`).
@@ -157,6 +160,7 @@ pub fn lower<'p>(p: &'p Program, fid: LocalDefId, mut ck: Checked<'p>) -> Body<'
         body,
         cur: Bb(0),
         scopes: vec![Vec::new()],
+        tail_scope: None,
         loops: Vec::new(),
         local_map: Vec::new(),
         mut_index: 0,
@@ -287,6 +291,7 @@ fn check_anon_consts(lw: Lower<'_>) -> Body<'_> {
             body: sub,
             cur: Bb(0),
             scopes: vec![Vec::new()],
+            tail_scope: None,
             loops: Vec::new(),
             local_map: Vec::new(),
             mut_index: 0,
@@ -382,10 +387,18 @@ impl<'p> Lower<'p> {
         self.body.locals.push(LocalDecl { ty, mutable, name, binding_span: None });
         self.body.locals.len() as Local - 1
     }
-    /// A temporary, owned by the innermost scope.
+    fn temporary_scope(&self) -> usize {
+        let depth = self.scopes.len() - 1;
+        match self.tail_scope {
+            Some((block, owner)) if block == depth => owner,
+            _ => depth,
+        }
+    }
+
     fn temp(&mut self, ty: Ty) -> Local {
         let l = self.new_local(ty, true, None);
-        self.scopes.last_mut().unwrap().push(l);
+        let owner = self.temporary_scope();
+        self.scopes[owner].push(l);
         l
     }
     /// A promoted temporary: the storage of a value borrowed for
@@ -418,7 +431,7 @@ impl<'p> Lower<'p> {
     /// one, or the one a `let` extends `e` to, or static storage for a
     /// const initializer's value (`STATIC_SCOPE`).
     fn push_extended(&mut self, e: ExprId, t: Local) {
-        match self.extended.iter().rev().find(|&&(x, _)| x == e).map_or(self.scopes.len() - 1, |&(_, d)| d) {
+        match self.extended.iter().rev().find(|&&(x, _)| x == e).map_or_else(|| self.temporary_scope(), |&(_, d)| d) {
             STATIC_SCOPE => self.body.promoted.push(t),
             depth => self.scopes[depth].push(t),
         }
@@ -2203,17 +2216,20 @@ impl<'p> Lower<'p> {
             Expr::If { cond, then, els } if self.is_let_chain(*cond) => {
                 let (eb, end) = (self.new_block(), self.new_block());
                 self.scopes.push(Vec::new());
-                self.cond_chain(*cond, eb, span);
+                let failed = self.cond_chain(*cond, eb, span, self.p.interner.rust_2021 && els.is_some());
                 self.block_into(*then, dest);
                 self.pop_scope(span);
                 self.goto(end, span);
                 self.cur = eb;
+                let delayed = !failed.is_empty();
+                if delayed { self.scopes.push(failed); }
                 if let Some(els) = els {
                     let reborrow = self.reborrows_arms(ty) && !self.block_diverges(*then);
                     self.arm_into(*els, reborrow, dest);
                 } else if let Some(d) = dest {
                     self.assign(d.clone(), Rvalue::Use(Operand::Const(Const::Unit)), span);
                 }
+                if delayed { self.pop_scope(span); }
                 self.goto(end, span);
                 self.cur = end;
             }
@@ -2239,7 +2255,7 @@ impl<'p> Lower<'p> {
                 let (head, exit) = (self.new_block(), self.new_block());
                 self.goto(head, span);
                 self.scopes.push(Vec::new());
-                self.cond_chain(*cond, exit, span);
+                let _ = self.cond_chain(*cond, exit, span, false);
                 self.loops.push(LoopInfo {
                     break_bb: exit,
                     continue_bb: head,
@@ -3255,8 +3271,10 @@ impl<'p> Lower<'p> {
 
     /// Lowers a let-chain condition in the current (chain) scope: falls
     /// through on success; each failing element drops what the chain has
-    /// bound so far and jumps to `els_bb`.
-    fn cond_chain(&mut self, cond: ExprId, els_bb: Bb, span: Span) {
+    /// bound so far and jumps to `els_bb`. For a single 2021 if-let,
+    /// keep the failed scrutinee alive across the else arm instead.
+    fn cond_chain(&mut self, cond: ExprId, els_bb: Bb, span: Span, delay_failure: bool) -> Vec<Local> {
+        let mut failed = Vec::new();
         let mut elems = Vec::new();
         self.split_and(cond, &mut elems);
         for el in elems {
@@ -3271,7 +3289,7 @@ impl<'p> Lower<'p> {
                     self.test_pat(pat, sp.clone(), fail);
                     let cont = self.cur;
                     self.cur = fail;
-                    self.emit_drops(&live, es);
+                    if delay_failure { failed = live; } else { self.emit_drops(&live, es); }
                     self.goto(els_bb, es);
                     self.cur = cont;
                     self.bind_pat(pat, sp);
@@ -3291,6 +3309,7 @@ impl<'p> Lower<'p> {
                 }
             }
         }
+        failed
     }
 
     /// Evaluates a condition into a fresh bool local. Its temporaries drop before the branch.
@@ -3316,6 +3335,7 @@ impl<'p> Lower<'p> {
 
     fn block_into(&mut self, b: ast::BlockId, dest: Option<&Place>) {
         let block = self.p.ast.block(b);
+        let enclosing = self.temporary_scope();
         self.scopes.push(Vec::new());
         for stmt in &block.stmts {
             match stmt {
@@ -3339,13 +3359,10 @@ impl<'p> Lower<'p> {
             // the coercion reads it once the block's scopes are gone.
             Some(tail) if self.ck.is_after_tail(tail) => {
                 let span = self.span(tail);
-                let (ty, outer) = (self.ty(tail), self.scopes.len().saturating_sub(2));
-                let t = self.new_local(ty, true, None);
-                self.scopes.push(Vec::new());
-                self.expr_into_raw(tail, Some(&Place::local(t)));
-                self.pop_scope(span);
+                let t = self.new_local(self.ty(tail), true, None);
+                self.block_tail(tail, Some(&Place::local(t)), enclosing, true);
                 self.pop_scope(block.span);
-                self.scopes[outer].push(t);
+                self.scopes[enclosing].push(t);
                 if dest.is_none() {
                     // rustc reborrows the value even when it is unused
                     // (`if c { &&G } else { &v[0] };`).
@@ -3356,16 +3373,25 @@ impl<'p> Lower<'p> {
                 self.expr_into(tail, dest);
                 return;
             }
-            Some(tail) => {
-                // Edition 2024: temporaries in a block's tail drop before the block's locals.
-                let span = self.span(tail);
-                self.scopes.push(Vec::new());
-                self.expr_into(tail, dest);
-                self.pop_scope(span);
-            }
+            Some(tail) => self.block_tail(tail, dest, enclosing, false),
             None => self.unit(dest, block.span),
         }
         self.pop_scope(block.span);
+    }
+
+    fn block_tail(&mut self, tail: ExprId, dest: Option<&Place>, enclosing: usize, raw: bool) {
+        let saved = self.tail_scope;
+        if self.p.interner.rust_2021 {
+            self.tail_scope = Some((self.scopes.len() - 1, enclosing));
+        } else {
+            self.scopes.push(Vec::new());
+        }
+        if raw { self.expr_into_raw(tail, dest); } else { self.expr_into(tail, dest); }
+        if self.p.interner.rust_2021 {
+            self.tail_scope = saved;
+        } else {
+            self.pop_scope(self.span(tail));
+        }
     }
 
     /// An expression statement, as rustc's `stmt_expr`: the value goes
@@ -4888,9 +4914,16 @@ impl<'p> Lower<'p> {
             // Move the entire nominal receiver before evaluating arguments.
             // Only the private temporary is projected to its scalar ABI.
             let value = self.operand(recv);
-            let held = self.temp(self.ty(recv));
-            self.assign(Place::local(held), Rvalue::Use(value), self.span(recv));
-            let mut ops = vec![Operand::Copy(Place::local(held).project(Proj::Field(0)))];
+            let receiver = if matches!(self.kind(self.ty(recv)), TyKind::Adt(..)) {
+                let held = self.temp(self.ty(recv));
+                self.assign(Place::local(held), Rvalue::Use(value), self.span(recv));
+                Operand::Copy(Place::local(held).project(Proj::Field(0)))
+            } else {
+                // A primitive implementing an imported trait already has
+                // the exact scalar ABI of the selected implementation.
+                value
+            };
+            let mut ops = vec![receiver];
             ops.extend(self.call_arg_operands(args, span));
             let d = self.call_dest(dest, self.ty(e));
             self.call_into(CallTarget::NativeFn(def), ops, d, span);

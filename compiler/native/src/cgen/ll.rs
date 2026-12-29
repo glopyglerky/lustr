@@ -932,7 +932,9 @@ impl FnGen<'_, '_> {
         } else {
             attrs.push_str(&source_fn_attrs(p, fid));
         }
-        if !self.unwind {
+        // A scalar library frame has no owned cleanup. Its callees may
+        // still unwind through it to a Rust or native caller.
+        if !self.unwind && !(ll.scalar_export && p.unwind) {
             attrs.push_str(" nounwind");
         }
         if p.unwind {
@@ -1509,6 +1511,8 @@ impl FnGen<'_, '_> {
                     (Add | Sub, false) if matches!(at, CTy::Int(i) if !i.signed())
                         && self.p.totality.get().is_some() => if *op == Add { "add" } else { "sub" },
                     (Mul, false) if !self.p.overflow_checks && at != CTy::Bool => "mul",
+                    (Add | Sub | Mul, false) if ll.scalar_export && matches!(at, CTy::Int(_))
+                        && self.p.totality.get().is_none() => "checked",
                     (Add, true) => "fadd",
                     (Sub, true) => "fsub",
                     (Mul, true) => "fmul",
@@ -1534,6 +1538,30 @@ impl FnGen<'_, '_> {
                 ll.conts += 1;
                 let k = ll.conts;
                 match inst {
+                    "checked" => {
+                        // The pinned core panic entry is #[track_caller].
+                        // Its Location carries a str slice and two u32 fields.
+                        let sign = if int_signed(&at) { "s" } else { "u" };
+                        let op = match op { Add => "add", Sub => "sub", Mul => "mul", _ => unreachable!() };
+                        let pair = format!("{{ {t}, i1 }}");
+                        let intrinsic = format!("llvm.{sign}{op}.with.overflow.{t}");
+                        let panic = format!("lust_panic_{op}_overflow");
+                        let span = self.map.call_site(ll.span);
+                        let (line, col) = self.map.line_display_col(span);
+                        let file = self.map.path(span.file).as_bytes();
+                        let len = file.len();
+                        let path = format!("@lp_file_{}", ll.tag);
+                        let loc = format!("@lp_site_{}_{k}", ll.tag);
+                        ll.decls.insert(format!("declare {pair} @{intrinsic}({t}, {t})"));
+                        ll.decls.insert(format!("declare void @{panic}(ptr) cold noreturn"));
+                        ll.decls.insert(format!("{path} = private unnamed_addr constant [{} x i8] c\"{}\\00\"", len + 1, ll_bytes_lit(file)));
+                        ll.decls.insert(format!("{loc} = private unnamed_addr constant {{ ptr, i64, i32, i32 }} {{ ptr {path}, i64 {len}, i32 {line}, i32 {col} }}, align 8"));
+                        let _ = writeln!(ll.body, "  %ov{k} = call {pair} @{intrinsic}({t} {av}, {t} {bv})");
+                        let _ = writeln!(ll.body, "  %v{k} = extractvalue {pair} %ov{k}, 0");
+                        let _ = writeln!(ll.body, "  %of{k} = extractvalue {pair} %ov{k}, 1");
+                        let _ = writeln!(ll.body, "  br i1 %of{k}, label %overflow{k}, label %ok{k}");
+                        let _ = writeln!(ll.body, "overflow{k}:\n  call void @{panic}(ptr {loc})\n  unreachable\nok{k}:");
+                    }
                     "cmp" => {
                         let pred = if float {
                             match op {

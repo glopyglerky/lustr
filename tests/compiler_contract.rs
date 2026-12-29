@@ -470,6 +470,8 @@ fn transport_peer_validates_library_values_and_counted_vectors() {
         .into_iter().map(str::to_owned).collect();
     let Some(transport_protocol::Invocation::Compile { mut req, .. }) = transport_protocol::parse_args(&args) else { panic!("build request"); };
     let library = transport_protocol::LibraryKey {
+        edition: transport_protocol::Edition::Rust2024,
+        emit_object: false,
         crate_name: "transport_peer".into(),
         metadata: "wire_identity".into(),
         extra_filename: "-transport".into(),
@@ -3850,6 +3852,155 @@ fn main() { println!("{}", mask(Counter(57).value())); }
     assert!(!f.root.join("failed.rmeta").exists());
     let after = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
     assert!(!after[trace.len()..].contains("\"entry\":\"rust-complement\""));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+fn native_binary_edition_and_object_survive_the_wire() {
+    use transport_protocol::{Cmd, Edition, Invocation, encode, parse_args, read_request};
+    let parse = |args: &[&str]| lustr_compiler::native_request(
+        &args.iter().map(std::ffi::OsString::from).collect::<Vec<_>>());
+    let decode = |args: &[&str]| {
+        let native = parse(args).unwrap();
+        let Some(Invocation::Compile { req, .. }) = parse_args(&native.args) else { panic!("{:?}", native.args) };
+        let decoded = read_request(&mut std::io::Cursor::new(encode(&req))).unwrap();
+        assert_eq!(req.session, decoded.session);
+        assert_eq!(req.out, decoded.out);
+        decoded
+    };
+    let mut obj = decode(&["--edition=2021", "--emit=obj", "src/main.rs", "-o", "result.o"]);
+    let key = obj.session.library.as_ref().unwrap();
+    assert_eq!(key.edition, Edition::Rust2021);
+    assert!(key.standalone && key.emit_object && key.is_executable());
+    assert_ne!(obj.session, decode(&["--edition=2021", "--emit=link", "src/main.rs", "-o", "result.o"]).session);
+    let other = decode(&["--edition", "2024", "--emit", "obj", "src/main.rs", "-o", "result.o"]);
+    assert_ne!(obj.session, other.session);
+    assert_eq!(other.session.library.as_ref().unwrap().edition, Edition::Rust2024);
+    obj.cmd = Cmd::Check;
+    assert!(read_request(&mut std::io::Cursor::new(encode(&obj))).is_err());
+    let implicit = decode(&["--edition=2021", "--emit=obj", "some-unit.rs", "--out-dir=artifacts", "-Cextra-filename=-a"]);
+    assert!(implicit.out.ends_with("artifacts/some_unit-a.o"));
+    let custom = decode(&["--edition=2021", "--emit=obj=custom name.o", "main.rs"]);
+    assert!(custom.out.ends_with("custom name.o"));
+    for args in [
+        &["--edition=2021", "--emit=obj", "--crate-type=lib", "main.rs", "-Cembed-bitcode=no"][..],
+        &["--edition=2018", "--emit=obj", "main.rs"],
+        &["--edition=2021", "--emit=obj,link", "main.rs"],
+        &["--edition=2021", "--emit=obj", "main.rs", "-o", "main.rs"],
+        &["--edition=2024", "--emit=obj", "main.rs", "--extern", "dep=libdep.rlib"],
+    ] {
+        assert!(parse(args).is_none(), "{args:?}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn native_cargo_edition_2021_checks_runs_and_emits_a_relocatable_object() {
+    let f = Fixture::new("native-cargo-edition");
+    f.source("Cargo.toml", "[package]\nname=\"edition_fixture\"\nversion=\"0.1.0\"\nedition=\"2021\"\n");
+    let source = f.source("src/main.rs", r#"
+fn main() {
+    let answer = [1, 2, 3].into_iter().map(|n| n * 7).sum::<u32>();
+    println!("{answer}");
+}
+"#);
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
+    f.succeeds("lockfile", f.native_cargo().args(["generate-lockfile", "--offline"]));
+    for original in [true, false] {
+        let label = if original { "sdk" } else { "native" };
+        let cargo = || {
+            let mut c = f.native_cargo();
+            c.env_remove("CARGO_PROFILE_DEV_DEBUG").env("CARGO_TARGET_DIR", f.root.join(label));
+            if original { c.env("RUSTC", &oracle); }
+            c
+        };
+        f.succeeds(&format!("{label}-check"), cargo().args(["check", "--frozen"]));
+        let run = f.succeeds(&format!("{label}-run"), cargo().args(["run", "--frozen"]));
+        assert_eq!(run.stdout, b"42\n");
+    }
+    assert_eq!(f.engine(), "lust");
+    let object = f.root.join("result.o");
+    f.succeeds("object", f.command("rustc").env("LUSTR_DENY_RUST_DRIVER", "1")
+        .args(["--edition=2021", "--emit=obj"]).arg(&source).arg("-o").arg(&object));
+    let bytes = std::fs::read(&object).unwrap();
+    assert_eq!(&bytes[..7], b"\x7fELF\x02\x01\x01");
+    assert_eq!(&bytes[16..20], &[1, 0, 62, 0]);
+    let exe = f.root.join("from-object");
+    f.succeeds("link", Command::new("clang++").arg(&object).args(["-lm", "-pthread", "-o"]).arg(&exe));
+    assert_eq!(f.succeeds("run-object", &mut Command::new(&exe)).stdout, b"42\n");
+    f.source("src/main.rs", "fn main() { let _: u64 = false; }\n");
+    let invalid = f.invoke("invalid", f.native_cargo().args(["check", "--frozen"])
+        .env_remove("CARGO_PROFILE_DEV_DEBUG").env("CARGO_TARGET_DIR", f.root.join("invalid")));
+    assert_eq!(invalid.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("E0308"));
+    assert!(!f.root.join("invalid/debug/edition_fixture").exists());
+    let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
+    assert!(trace.lines().all(|line| line.contains("\"engine\":\"lust\"") || line.contains("\"engine\":\"lust-failed\"")), "{trace}");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn native_binary_editions_keep_distinct_expansions_bindings_and_temporary_scopes() {
+    let f = Fixture::new("native-binary-editions");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
+    let program = r#"
+macro_rules! which {
+    ($e:expr) => { 24 };
+    (const $e:expr) => { 21 };
+}
+struct D(u32);
+impl Drop for D { fn drop(&mut self) { println!("{}", self.0); } }
+fn inspect(_: &D) -> u32 { 3 }
+fn main() {
+    println!("{}", which!(const { 0 }));
+    let n = { let _a = D(1); inspect(&D(2)) };
+    println!("{}", n);
+    if let None = Some(D(4)) { println!("bad"); } else { println!("else"); }
+}
+"#;
+    let modes = r#"
+fn main() {
+    let gen = [40u32, 7];
+    let [mut x, _] = &gen;
+    x += 2;
+    println!("{}", x);
+}
+"#;
+    let boxed = r#"
+fn main() {
+    let b = vec![42u32].into_boxed_slice();
+    let mut it = b.into_iter();
+    println!("{} {}", *it.next().unwrap(), b[0]);
+}
+"#;
+    let chain = "fn main() { if let Some(n) = Some(7) && n > 3 { println!(\"{}\", n); } }";
+    for (index, (text, edition, expected)) in [
+        (program, "2021", Some("21\n1\n2\n3\nelse\n4\n")),
+        (program, "2024", Some("24\n2\n1\n3\n4\nelse\n")),
+        (program, "2021", Some("21\n1\n2\n3\nelse\n4\n")),
+        (modes, "2021", Some("42\n")), (modes, "2024", None),
+        (boxed, "2021", Some("42 42\n")), (boxed, "2024", None),
+        (chain, "2021", None), (chain, "2024", Some("7\n")),
+    ].into_iter().enumerate() {
+        let source = f.source("main.rs", text);
+        for original in [true, false] {
+            let label = format!("{}-{index}", if original { "sdk" } else { "native" });
+            let mut command = if original { Command::new(&oracle) } else { f.command("rustc") };
+            let output = f.root.join(&label);
+            let build = f.invoke(&format!("build-{label}"), command.current_dir(&f.root)
+                .env("LUSTR_DENY_RUST_DRIVER", "1").args(["--crate-name=edition_fixture", "--edition", edition, "-Cdebuginfo=2"])
+                .arg(&source).arg("-o").arg(&output));
+            if let Some(expected) = expected {
+                assert!(build.status.success(), "{label} {}", String::from_utf8_lossy(&build.stderr));
+                assert_eq!(f.succeeds(&label, &mut Command::new(&output)).stdout, expected.as_bytes());
+            } else {
+                assert_eq!(build.status.code(), Some(1), "{label} {}", String::from_utf8_lossy(&build.stderr));
+                assert!(!output.exists());
+            }
+        }
+    }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -9035,4 +9186,102 @@ fn main() {
     }
     f.source("model/src/lib.rs", &provider.replace("#![no_std]", ""));
     f.compare_library_readers("restored", "model", "model", &main, &exe, b"42\n");
+}
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_required_trait_methods_use_the_selected_implementation() {
+    let f = Fixture::new("required-trait-methods");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = r#"#![no_std]
+pub struct Token { pub bits: u64 }
+pub trait Count { fn count(self) -> u64; fn active(self) -> bool; }
+impl Count for u64 {
+    fn active(self) -> bool { self != 0 }
+    fn count(self) -> u64 { self + 1 }
+}
+impl Count for Token {
+    fn count(self) -> u64 { self.bits ^ 19 }
+    fn active(self) -> bool { self.bits == 0 }
+}
+"#;
+    let client = r#"use model::{Count, Token};
+fn main() {
+    let a = 41u64.count();
+    let b = Token { bits: 57 }.count();
+    let c = 1u64.active();
+    let d = Token { bits: 1 }.active();
+    println!("{a} {b} {c} {d}");
+}
+"#;
+    f.source("model/src/lib.rs", provider);
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "model", "model", &main, &exe, b"42 42 true false\n");
+    let edited = provider.replace("self + 1", "self + 2").replace("bits ^ 19", "bits ^ 18");
+    f.source("model/src/lib.rs", &edited);
+    f.compare_library_readers("edit", "model", "model", &main, &exe, b"43 43 true false\n");
+    for (case, library, source) in [
+        ("missing-trait", provider.to_string(), client.replace("{Count, Token}", "Token")),
+        ("wrong-receiver", provider.to_string(), client.replace("41u64", "41u32")),
+        ("removed-method", provider.replace("count(self)", "measure(self)"), client.to_string()),
+        ("ambiguous", format!("{provider}\npub trait Other {{ fn count(self) -> u64; }}\nimpl Other for u64 {{ fn count(self) -> u64 {{ self }} }}\n"),
+            client.replace("Count, Token", "Count, Other, Token")),
+    ] {
+        f.source("model/src/lib.rs", &library);
+        f.source("src/main.rs", &source);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{case}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{case} {op} {err}");
+            assert!(err.contains("main.rs") && err.contains("count") && !err.contains("Unintegrated"), "{err}");
+        }
+    }
+    f.source("model/src/lib.rs", &provider.replace("#![no_std]", ""));
+    f.source("src/main.rs", client);
+    f.compare_library_readers("repair", "model", "model", &main, &exe, b"42 42 true false\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_library_checked_arithmetic_preserves_rust_unwind_and_wrapping() {
+    let f = Fixture::new("library-overflow");
+    let manifest = "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n[profile.dev]\ndebug=0\noverflow-checks=";
+    f.source("Cargo.toml", &format!("{manifest}true\n"));
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("model/src/lib.rs", r#"#![no_std]
+pub fn credit(x: u64, n: u64) -> u64 { x + n }
+pub fn debit(x: i32, n: i32) -> i32 { x - n }
+pub fn scale(x: u16, n: u16) -> u16 { x * n }
+"#);
+    let checked = r#"fn main() {
+    assert_eq!(model::credit(12, 30), 42);
+    assert_eq!(model::debit(45, 3), 42);
+    assert_eq!(model::scale(6, 7), 42);
+    let a = std::panic::catch_unwind(|| model::credit(u64::MAX, 1));
+    let b = std::panic::catch_unwind(|| model::debit(i32::MIN, 1));
+    let c = std::panic::catch_unwind(|| model::scale(32768, 2));
+    println!("{} {} {}", a.is_err(), b.is_err(), c.is_err());
+}
+"#;
+    let main = f.source("src/main.rs", checked);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("checked", "model", "model", &main, &exe, b"true true true\n");
+    for lane in ["checked-run", "checked-sdk-run"] {
+        let err = std::fs::read_to_string(f.root.join(format!("{lane}.stderr"))).unwrap();
+        for (line, action) in [(2, "add"), (3, "subtract"), (4, "multiply")] {
+            assert!(err.contains(&format!("lib.rs:{line}:")) && err.contains(&format!("attempt to {action} with overflow")), "{err}");
+        }
+    }
+    f.source("Cargo.toml", &format!("{manifest}false\n"));
+    f.source("src/main.rs", r#"fn main() {
+    let a = model::credit(u64::MAX, 1);
+    let b = model::debit(i32::MIN, 1);
+    let c = model::scale(32768, 2);
+    println!("{a} {b} {c}");
+}
+"#);
+    f.compare_library_readers("wrapping", "model", "model", &main, &exe, b"0 2147483647 0\n");
 }

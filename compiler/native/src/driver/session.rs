@@ -486,7 +486,8 @@ impl Front {
 
 impl Session {
     pub fn new(obj_dir: PathBuf, persistent: bool, key: SessionKey) -> Session {
-        let interner = Interner::default();
+        let mut interner = Interner::default();
+        interner.rust_2021 = key.library.as_ref().is_some_and(|k| k.edition == crate::protocol::Edition::Rust2021);
         let known = Known::new(&interner);
         let artifact_mode = key.library.is_some();
         let library_mode = key.library.as_ref().is_some_and(|key| !key.is_executable());

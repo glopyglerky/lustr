@@ -1612,6 +1612,9 @@ impl ResolveCx<'_> {
     pub fn trait_by_bare_name(&self, interner: &Interner, name: Sym) -> Option<DefId> {
         self.trait_names.get(&name).copied().or_else(|| {
             let n = interner.get(name);
+            if interner.rust_2021 && matches!(n, "Future" | "IntoFuture") {
+                return None;
+            }
             crate::ty::lang::is_prelude_trait(n).then(|| self.lang.by_name(n)).flatten()
         })
     }
@@ -6476,7 +6479,8 @@ pub fn ty_uses_param(tys: &impl TyIntern, t: Ty, idx: u32) -> bool {
 /// def table. Runs first in generic collection.
 pub fn init_lang(p: &mut Program) {
     let records = lang_trait_records(&p.gx.lang, &p.interner, &mut p.tys);
-    p.gx.lang_method_sigs = lang_method_sigs(&p.gx.lang, &p.interner, &mut p.tys, &records);
+    // Extern definitions have already installed their AST-free signatures.
+    p.gx.lang_method_sigs.extend(lang_method_sigs(&p.gx.lang, &p.interner, &mut p.tys, &records));
     for rec in records {
         let mut data =
             crate::ty::defs::DefData::skeleton(crate::ty::defs::DefKind::Trait, None, rec.name, crate::ty::defs::Vis::Pub, Span::default());
@@ -6767,7 +6771,12 @@ pub fn resolve_fn_sig(
     let ret = match (def.ret, owner) {
         (None, _) => UNIT,
         (Some(t), owner) if matches!(ast.ty(t), TyExpr::ImplTrait { .. }) => {
-            let TyExpr::ImplTrait { bounds, .. } = ast.ty(t) else { unreachable!() };
+            let TyExpr::ImplTrait { bounds, captures } = ast.ty(t) else { unreachable!() };
+            if interner.rust_2021 && captures.is_none() {
+                // The current opaque-region service defaults to capturing
+                // every lifetime. Never apply that 2024 rule implicitly here.
+                errs.push(not_yet("L0602", ast.ty_span(t), "Rust 2021 implicit lifetime capture for opaque returns"));
+            }
             match owner {
                 None => {
                     errs.push(not_yet("L0602", ast.ty_span(t), "`impl Trait` in a trait method's return type"));

@@ -798,7 +798,7 @@ impl Owner {
                 session.caches.purity.certificate = None;
                 executable.require_pure(!check)?
             } else { Vec::new() };
-            let emit = if check { "metadata" } else { "link" };
+            let emit = if check { "metadata" } else if key.emit_object { "obj" } else { "link" };
             let (dependencies, output) = key.executable_outputs(&req.out, check).ok_or("executable output plan changed")?;
             let filename = output.file_name().ok_or("executable output filename absent")?;
             let parent = output.parent().ok_or("executable output parent absent")?;
@@ -886,6 +886,15 @@ impl Owner {
                 if check {
                     write_new(&staged.out, &[])?;
                 }
+                if key.emit_object {
+                    // An executable renamed to .o must never escape the stage.
+                    let mut elf = [0u8; 20];
+                    let mut file = fs::File::open(&staged.out).map_err(|e| format!("open native object: {e}"))?;
+                    std::io::Read::read_exact(&mut file, &mut elf).map_err(|e| format!("read native object: {e}"))?;
+                    if &elf[..7] != b"\x7fELF\x02\x01\x01" || elf[16..20] != [1, 0, 62, 0] {
+                        return Err("expected a relocatable x86-64 ELF object".into());
+                    }
+                }
                 let completed = if let Some((source, module_sources)) = source {
                     let mode = fs::metadata(&staged.out).map_err(|error|error.to_string())?.mode() & 0o777;
                     let bytes = fs::read(&staged.out).map_err(|error|error.to_string())?.into();
@@ -939,6 +948,7 @@ impl Owner {
                     write_new(&report.join("report.json"), &serde_json::to_vec_pretty(&json!({
                         "schema":"lustr-public-executable-v1", "owner_pid":std::process::id(), "status":0,
                         "source_path":req.file, "checked_bodies":checked, "artifact_reused":reused,
+                        "edition":(key.edition as u16).to_string(),
                         "outputs":outputs.map(|(path, _)| path).collect::<Vec<_>>(), "emit":emit, "unused_extern_names":unused,
                     })).map_err(|error| error.to_string())?)?;
                 }

@@ -171,7 +171,15 @@ impl ScalarType {
 pub struct TraitDefinition {
     pub name: String,
     pub hash: def::DefPathHash,
-    pub implementations: Vec<(def::DefPathHash, TraitSubject<ScalarType>)>,
+    pub methods: Vec<(String, def::DefPathHash, ScalarType)>,
+    pub implementations: Vec<TraitImplementation>,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct TraitImplementation {
+    pub hash: def::DefPathHash,
+    pub subject: TraitSubject<ScalarType>,
+    pub methods: Vec<ScalarFunction>,
 }
 
 #[derive(PartialEq, Eq)]

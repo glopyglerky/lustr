@@ -121,6 +121,11 @@ impl DebugFn {
                 }
                 return self.thin_pointer(function, ty, base);
             }
+            TyKind::Adt(..) if let Some(element) = function.body.tys.boxed_slice_elem(ty) => {
+                // CTy::BoxSlice uses the native two-word slice storage. Keep
+                // its owning Rust type visible in the debugger.
+                return self.slice(function, Some(ty), "", element, false, &debug_layout(function, ty)?);
+            }
             TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::Boxed(_)) => {
                 let base = function.body.tys.adt_first_ty_arg(ty).ok_or("missing boxed pointee")?;
                 return self.thin_pointer(function, ty, base);
@@ -477,7 +482,9 @@ impl DebugFn {
         let width = self.ty(function, USIZE)?;
         let element_name = &self.types[&element].1;
         let element_type = if string { "str".into() } else { format!("[{element_name}]") };
-        let name = format!("{prefix}{element_type}");
+        let name = if let Some(ty) = ty.filter(|&ty| function.body.tys.boxed_slice_elem(ty).is_some()) {
+            ty_name(function.p, &function.body.tys, ty)
+        } else { format!("{prefix}{element_type}") };
         let pointer = self.push(format!(
             "!DIDerivedType(tag: DW_TAG_pointer_type, name: {}, baseType: !%{base}, size: 64)",
             quote(&format!("*const {element_name}"))

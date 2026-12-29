@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 pub mod host_runtime;
 #[path = "../../../src/library_contract.rs"]
 pub mod library_contract;
-pub use library_contract::{DebugOptions, ExecutableExtern, ExternMetadata, LibraryKey, LibraryOptions, OptLevel};
+pub use library_contract::{DebugOptions, Edition, ExecutableExtern, ExternMetadata, LibraryKey, LibraryOptions, OptLevel};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
@@ -691,6 +691,8 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     let mut executable_artifacts = false;
     let mut standalone = false;
     let mut standalone_library = false;
+    let mut edition = Edition::default();
+    let mut emit_object = false;
     let mut single_codegen_unit = false;
     let mut thin_lto = false;
     let mut executable_test = false;
@@ -735,6 +737,8 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
             "--lustr-library-search" => library_search.push(PathBuf::from(it.next()?)),
             "--lustr-library-extern-metadata" => library_external.push(ExternMetadata::parse(it.next()?)?),
             "--lustr-executable-artifacts" if !executable_artifacts => executable_artifacts = true,
+            "--lustr-edition-2021" if edition == Edition::Rust2024 => edition = Edition::Rust2021,
+            "--lustr-emit-object" if !emit_object => emit_object = true,
             "--lustr-standalone-executable" if !standalone => standalone = true,
             "--lustr-standalone-library" if !standalone => {
                 standalone = true;
@@ -800,6 +804,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     }
     let library_supplied = library_name.is_some() || library_metadata.is_some() || library_extra.is_some() || library_cwd.is_some()
         || !library_cfg.is_empty() || !library_check_cfg.is_empty() || !library_search.is_empty() || !library_external.is_empty()
+        || edition != Edition::Rust2024 || emit_object
         || executable_artifacts || standalone || single_codegen_unit || thin_lto || executable_test || custom_test || !executable_dependencies.is_empty()
         || library_debug_supplied || library_opt.is_some() || library_options != LibraryOptions::default();
     if library_supplied && (rustc || release || profile.is_some()) { return None; }
@@ -908,7 +913,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     }
     if library_supplied {
         if !executable_artifacts && !executable_dependencies.is_empty() { return None; }
-        let key = LibraryKey {crate_name:library_name?, metadata:library_metadata?, extra_filename:library_extra?,
+        let key = LibraryKey {edition, emit_object, crate_name:library_name?, metadata:library_metadata?, extra_filename:library_extra?,
             source_path:file.clone(), working_directory:library_cwd?, cfg:library_cfg, check_cfg:library_check_cfg, search_paths:library_search, external:library_external,
             executable_dependencies:executable_artifacts.then_some(executable_dependencies),
             standalone, optimization:library_opt.unwrap_or_default(), single_codegen_unit, thin_lto, custom_test,
@@ -1100,9 +1105,13 @@ pub fn encode(r: &Request) -> Vec<u8> {
         put_field(&mut out, &[b"0123456789abcdef"[flags as usize]]);
         put_field(&mut out,&r.library_options.debug.encode());
         put_field(&mut out,library.optimization.value().as_bytes());
-        // These modes are mutually exclusive. Keep existing encodings
-        // intact and make older workers reject the new mode.
-        put_field(&mut out, if library.thin_lto { b"2" } else if library.single_codegen_unit { b"1" } else { b"0" });
+        // Keep previous unit modes byte-for-byte. An older worker rejects
+        // a different edition or an object request instead of linking it.
+        let mode = u8::from(library.single_codegen_unit)
+            | (u8::from(library.thin_lto) << 1)
+            | (u8::from(library.edition == Edition::Rust2021) << 2)
+            | (u8::from(library.emit_object) << 3);
+        put_field(&mut out, &[b"0123456789abcdef"[mode as usize]]);
     }
     for f in &s.features {
         put_field(&mut out, f.as_bytes());
@@ -1191,14 +1200,20 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
             library_options.create_out_dir = flags & 8 != 0;
             library_options.debug=DebugOptions::decode(&get_field(r)?)?;
             let optimization=OptLevel::parse(&text(get_field(r)?)?)?;
-            let (single_codegen_unit, thin_lto) = match get_field(r)?.as_slice() {
-                b"0" => (false, false), b"1" => (true, false), b"2" => (false, true), _ => return None,
+            let codegen = match get_field(r)?.as_slice() {
+                &[c] => (c as char).to_digit(16)?,
+                _ => return None,
             };
+            let (single_codegen_unit, thin_lto) = match codegen & 3 {
+                0 => (false, false), 1 => (true, false), 2 => (false, true), _ => return None,
+            };
+            let edition = if codegen & 4 != 0 { Edition::Rust2021 } else { Edition::Rust2024 };
+            let emit_object = codegen & 8 != 0;
             let custom_test = mode == b"4";
             let standalone = matches!(mode, b"5" | b"7");
             if custom_test && f[5] != "1" { return None; }
             if standalone && (f[5] == "1" || !manifest.is_empty()) { return None; }
-            let library=LibraryKey{crate_name,metadata,extra_filename,source_path,working_directory,cfg,check_cfg,search_paths,external,executable_dependencies,standalone,optimization,single_codegen_unit,thin_lto,custom_test,sdk_receipt};
+            let library=LibraryKey{edition,emit_object,crate_name,metadata,extra_filename,source_path,working_directory,cfg,check_cfg,search_paths,external,executable_dependencies,standalone,optimization,single_codegen_unit,thin_lto,custom_test,sdk_receipt};
             if !library.valid() || !library.valid_output(&out, f[0] == "check", library_options) || library.source_path!=file
                 || target_triple!=library_contract::TARGET || target_kind!=library.target_kind()
                 || !library.matches_target_name(&target_name) || !matches!(f[0], "build" | "check") {return None;}
@@ -2174,6 +2189,7 @@ mod tests {
     fn wire_preserves_all_library_dependencies_and_rejects_alias_collisions() {
         let mut req = compile_req(&["check", "/tmp/x/lib.rs", "-o", "/tmp/x/libconsumer-h.rmeta", "--lib"]);
         let key = LibraryKey {
+            edition: Edition::Rust2024, emit_object: false,
             crate_name: "consumer".into(), metadata: "h".into(), extra_filename: "-h".into(),
             source_path: req.file.clone(), working_directory: PathBuf::from("/tmp/x"),
             cfg: Vec::new(), check_cfg: Vec::new(), search_paths: Vec::new(),

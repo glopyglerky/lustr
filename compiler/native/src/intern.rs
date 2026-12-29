@@ -109,13 +109,16 @@ const FIXED: [&str; 8] = ["_", "::", "crate", "self", "super", "Self", "doc", "m
 
 /// A `Sym` packs `(index in shard << SHARD_BITS) | shard`.
 pub struct Interner {
+    /// Lexers and macro matchers share this per-session context, including
+    /// parallel module parses and retained body edits.
+    pub(crate) rust_2021: bool,
     shards: Vec<Shard>,
     fixed: [Sym; FIXED.len()],
 }
 
 impl Default for Interner {
     fn default() -> Interner {
-        let mut i = Interner { shards: (0..SHARDS).map(|_| Shard::default()).collect(), fixed: [Sym(0); FIXED.len()] };
+        let mut i = Interner { rust_2021: false, shards: (0..SHARDS).map(|_| Shard::default()).collect(), fixed: [Sym(0); FIXED.len()] };
         for (k, s) in FIXED.iter().enumerate() {
             i.fixed[k] = i.intern_locked(s);
         }

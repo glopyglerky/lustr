@@ -83,6 +83,10 @@ impl ExecutableImports {
         let mut import_llvm = false;
         let mut defined = BTreeSet::new();
         let mut required = BTreeSet::new();
+        // Bind only the installed core's exact panic entries. Other external
+        // references must still close over the supplied dependency graph.
+        let overflow: BTreeMap<_, _> = ["add", "sub", "mul"].into_iter().filter_map(|op|
+            Some((sdk.overflow_symbol(op)?, format!("lust_panic_{op}_overflow")))).collect();
         for entry in &mut crates {
             let definitions = &entry.definitions;
             let input = &entry.input;
@@ -108,13 +112,28 @@ impl ExecutableImports {
                 for code in archive_objects(&bytes, definitions)? {
                     let observed = unit_object::symbols(code.as_ref())?;
                     for symbol in observed.defined {
-                        if !defined.insert(symbol) {
+                        if overflow.keys().any(|s| s.as_bytes() == symbol) || !defined.insert(symbol) {
                             return Err("Cargo archive definitions collide".into());
                         }
                     }
                     available.extend(observed.functions);
-                    required.extend(observed.undefined);
-                    objects.push(code);
+                    let mut uses_runtime = false;
+                    for symbol in observed.undefined {
+                        if overflow.keys().any(|s| s.as_bytes() == symbol) {
+                            uses_runtime = true;
+                        } else {
+                            required.insert(symbol);
+                        }
+                    }
+                    if uses_runtime {
+                        // Unwind through these Rust ABI frames needs native
+                        // exception tables, even with no debug information.
+                        import_llvm |= !panic_abort;
+                        let (_, bytes) = unit_object::rebind(code.as_ref(), &overflow)?;
+                        objects.push(ImportedObject::from(Arc::<[u8]>::from(bytes)));
+                    } else {
+                        objects.push(code);
+                    }
                 }
                 if !definitions.exported_symbols().all(|symbol| available.contains(symbol.as_bytes())) {
                     return Err("Cargo archive lacks the actual public metadata symbol".into());

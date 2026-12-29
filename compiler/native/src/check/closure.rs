@@ -903,7 +903,7 @@ impl<'p> Ctx<'p> {
         // makes it `!`. Without this the closure's signature zonks to
         // the error type and no body is built for it.
         if matches!(self.kind(self.resolve(bt)), TyKind::Never) && matches!(self.kind(self.resolve(output)), TyKind::Infer(v) if !v.is_int() && !v.is_float()) {
-            self.unify(output, NEVER);
+            self.unify(output, if self.p.interner.rust_2021 { UNIT } else { NEVER });
         }
         self.coerce_expr(body, bt, ret);
         if ret != output {

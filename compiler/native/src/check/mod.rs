@@ -5783,13 +5783,12 @@ impl<'p> Ctx<'p> {
                         // still-unbound parameter is the step-4
                         // error, everything else is annotation.
                         let mut sel = self.select_obligation(trait_ref);
-                        // A diverging Self variable falls back to `!`
-                        // first (edition 2024), as in rustc.
+                        // Apply the defining edition's never-type fallback before selection.
                         if sel == Selection::Ambiguous
                             && let TyKind::Infer(v) = self.kind(self.tys.args(trait_ref.args)[0].as_ty().unwrap_or(ERROR))
                             && self.is_diverging_root(v.index())
                         {
-                            self.bind_var(v.index(), NEVER);
+                            self.bind_var(v.index(), if self.p.interner.rust_2021 { UNIT } else { NEVER });
                             sel = self.select_obligation(trait_ref);
                         }
                         match sel {
@@ -6348,6 +6347,8 @@ impl<'p> Ctx<'p> {
                     I32
                 } else if v.is_float() {
                     self.tys.float_ty(FloatTy::F64)
+                } else if self.p.interner.rust_2021 && self.is_diverging_root(v.index()) {
+                    UNIT
                 } else {
                     ERROR
                 };
@@ -9253,6 +9254,10 @@ impl<'p> Ctx<'p> {
     fn check_chain(&mut self, cond: ExprId) {
         let mut elems = Vec::new();
         self.split_and(cond, &mut elems);
+        if self.p.interner.rust_2021 && elems.len() > 1 {
+            self.err("L0001", self.span(cond), "let chains are only allowed in Rust 2024 or later",
+                "Use nested conditions or change the crate edition.");
+        }
         for el in elems {
             match self.p.ast.expr(el) {
                 Expr::Let { pat, scrut } => {
@@ -16819,7 +16824,13 @@ impl<'p> Ctx<'p> {
                     self.check_args(&[], args, name_span);
                     return self.tys.mk_vec(el);
                 }
-                // Rust 2024 iterates a boxed slice by value here.
+                // Method syntax in Rust 2021 borrows the slice. Explicit
+                // IntoIterator::into_iter and for loops still consume the box.
+                "into_iter" if p.interner.rust_2021 => {
+                    self.set_res(e, Res::BuiltinMethod { b: Builtin::IterIter, derefs: 1, autoref: Autoref::Ref });
+                    self.check_args(&[], args, name_span);
+                    return crate::ty::iter::mk_iter(&mut self.tys, crate::ty::iter::IterKind::SliceIter, &[el]);
+                }
                 "into_iter" => {
                     self.set_res(e, Res::BuiltinMethod { b: Builtin::BoxSliceIntoIter, derefs: 0, autoref: Autoref::None });
                     self.check_args(&[], args, name_span);
@@ -20387,7 +20398,7 @@ impl<'p> Ctx<'p> {
         // Edition 2024: once a pattern is implicitly borrowing (a default
         // binding mode shift happened above it), an explicit `ref` borrow
         // in it is an error.
-        if by_ref && mode != BindMode::Move {
+        if by_ref && mode != BindMode::Move && !self.p.interner.rust_2021 {
             self.err(
                 "L0122",
                 span,
@@ -20395,7 +20406,9 @@ impl<'p> Ctx<'p> {
                 "Remove `ref`: the binding already borrows by default. To borrow explicitly, dereference with `&` at the top of the pattern first.",
             );
         }
-        let mode = if by_ref { BindMode::Ref(mutable) } else { mode };
+        let mode = if by_ref { BindMode::Ref(mutable) }
+            else if mutable && self.p.interner.rust_2021 { BindMode::Move }
+            else { mode };
         let lty = match mode {
             BindMode::Move => t,
             BindMode::Ref(m) => self.tys.mk_ref(m, t),
@@ -21837,7 +21850,7 @@ impl<'p> Ctx<'p> {
                 TyKind::Ref(_, m, inner_ty) => {
                     // Edition 2024: an explicit `&` dereference inside an
                     // implicitly-borrowing pattern is an error.
-                    if mode != BindMode::Move {
+                    if mode != BindMode::Move && !self.p.interner.rust_2021 {
                         self.err(
                             "L0122",
                             span,

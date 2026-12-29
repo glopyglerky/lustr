@@ -55,6 +55,7 @@ pub(crate) struct CargoCodegen {
     pub level: crate::protocol::OptLevel,
     pub strip: crate::protocol::library_contract::Strip,
     pub thin_lto: bool,
+    pub emit_object: bool,
 }
 
 impl CcSpec {
@@ -395,6 +396,11 @@ pub fn cxxflags(debug: bool) -> String {
 /// and windows-gnu), static where the spec asks, and a strip for release
 /// size unless debug info was asked for.
 fn ldflags(spec: &CcSpec, debug: bool) -> Vec<String> {
+    // Join the generated units and native runtime into one ELF ET_REL.
+    // Do not inject start files, system libraries or executable link flags.
+    if spec.cargo_codegen.is_some_and(|mode| mode.emit_object) {
+        return vec!["-r".into(), "-nostdlib".into()];
+    }
     let mut v: Vec<String> = Vec::new();
     if spec.statik {
         v.push("-static".into());
@@ -1501,7 +1507,7 @@ mod tests {
     #[test]
     fn thin_lto_separates_cached_objects_and_marks_every_unit() {
         use crate::protocol::{OptLevel, library_contract::Strip};
-        let mode = super::CargoCodegen { level: OptLevel::Aggressive, strip: Strip::Symbols, thin_lto: true };
+        let mode = super::CargoCodegen { level: OptLevel::Aggressive, strip: Strip::Symbols, thin_lto: true, emit_object: false };
         let Ok(mut spec) = super::spec_for_native_cargo(crate::protocol::host_triple(), false, false, Some(mode)) else { return };
         let key = |spec: &super::CcSpec| super::unit_key("int answer(void) { return 42; }", None, spec, false, None, false);
         let bitcode = key(&spec);

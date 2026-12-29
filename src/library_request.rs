@@ -3,7 +3,7 @@
 use crate::{
     Native,
     library_contract::{
-        DebugInfo, ExecutableExtern, ExternMetadata, LibraryKey, LibraryOptions,
+        DebugInfo, Edition, ExecutableExtern, ExternMetadata, LibraryKey, LibraryOptions,
         CompilerCfg, OptLevel, SDK_RECEIPT, SplitDebug, Strip, TARGET, classify_cfg,
     },
 };
@@ -140,7 +140,12 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     let library = matches!(kind.as_deref(), Some("lib" | "rlib"));
     let binary = matches!(kind.as_deref(), None | Some("bin"));
     if !(library || binary) || (test_target && library) || (allow_dead_code_pub_in_binary && !test_target)
-        || edition.as_deref() != Some("2024") || target.as_deref().is_some_and(|v| v != TARGET) { return None; }
+        || target.as_deref().is_some_and(|v| v != TARGET) { return None; }
+    let edition = match edition.as_deref()? {
+        "2024" => Edition::Rust2024,
+        "2021" if binary => Edition::Rust2021,
+        _ => return None,
+    };
     let mut explicit_emit_path = false;
     if let [field] = emits.as_mut_slice() && let Some((emit, path)) = field.split_once('=') {
         if path.is_empty() || output_file.is_some() { return None; }
@@ -150,8 +155,10 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     }
     // Plain binary requests keep the lightweight direct driver. Cargo's
     // multi-output units always include dep-info, even when passed via rustc.
+    let emit_object = binary && emits == ["obj"];
     let standalone = !test_target && !emits.contains(&"dep-info")
-        && (library || !externs.is_empty() || name.is_some() || out_dir.is_some() || explicit_emit_path
+        && (library || emit_object || !externs.is_empty()
+            || (edition == Edition::Rust2021 && (output_file.is_some() || !emits.is_empty())) || name.is_some() || out_dir.is_some() || explicit_emit_path
             || (output_file.is_some() && emits == ["metadata"]));
     if (unstable_options && !standalone) || ((unstable_options || options.embed_metadata.is_some())
         && std::env::var_os("RUSTC_BOOTSTRAP").is_some_and(|value| value == "-1")) {
@@ -161,7 +168,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     if standalone && emits.is_empty() { emits.push("link"); }
     let check = match (emits.len(), emits.into_iter().collect::<BTreeSet<_>>()) {
         (1, fields) if standalone && fields.contains("metadata") => true,
-        (1, fields) if standalone && fields.contains("link") => false,
+        (1, fields) if standalone && (fields.contains("link") || emit_object) => false,
         (2, fields) if standalone && library && fields == BTreeSet::from(["link", "metadata"]) => {
             if output_file.is_some() { return None; }
             options.metadata_sidecar = true;
@@ -252,7 +259,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         if dependencies.windows(2).any(|pair| pair[0].alias == pair[1].alias) { return None; }
         (dependencies, None)
     };
-    let context = LibraryKey { crate_name:name, metadata, extra_filename, source_path,
+    let context = LibraryKey { edition, emit_object, crate_name:name, metadata, extra_filename, source_path,
         working_directory: std::env::current_dir().ok()?, cfg: cfg.into_iter().collect(), check_cfg, search_paths, external, executable_dependencies,
         standalone, optimization, single_codegen_unit, thin_lto, custom_test, sdk_receipt:SDK_RECEIPT.into() };
     if test && panic != "panic=unwind" { return None; }
@@ -264,7 +271,8 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
             (Some(path), None) if path != "-" && (explicit_emit_path || context.extra_filename.is_empty()) =>
                 std::path::absolute(path).ok()?,
             (None, dir) => std::path::absolute(dir.unwrap_or_else(|| ".".into())).ok()?
-                .join(if check { context.metadata_name() } else if binary { context.binary_name() } else { context.archive_name() }),
+                .join(if emit_object { format!("{}.o", context.binary_name()) }
+                    else if check { context.metadata_name() } else if binary { context.binary_name() } else { context.archive_name() }),
             (Some(_), _) => return None,
         }
     } else {
@@ -285,6 +293,8 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         native.extend(["--bin".into(), target]);
     }
     else { native.push("--lib".into()); }
+    if edition == Edition::Rust2021 { native.push("--lustr-edition-2021".into()); }
+    if emit_object { native.push("--lustr-emit-object".into()); }
     if test { native.push("--lustr-executable-test".into()); }
     if custom_test { native.push("--lustr-custom-test".into()); }
     // Rust enables debug assertions by default only at O0. Omitted overflow checks

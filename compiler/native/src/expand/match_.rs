@@ -129,6 +129,10 @@ impl<'a> Compile<'a> {
                                     "Use expr, ident, ty, pat, stmt, block, item, path, meta, vis, literal, lifetime, or tt.",
                                 )
                             })?;
+                            // The defining crate determines which expressions `expr` accepts.
+                            let kind = if self.interner.rust_2021 && kind == FragKind::Expr {
+                                FragKind::Expr2021
+                            } else { kind };
                             let name_span = name_tok.span;
                             if self.vars.insert(name, VarInfo { kind, depth }).is_some() {
                                 return Err(err(
@@ -1298,7 +1302,7 @@ fn keyword_lifetimes(m: &Matcher, trees: &[Tt], meta: bool) -> Result<(), Diag> 
                         && (matches!(tok(i + 2), Some(Tok::Loop | Tok::While | Tok::For))
                             || matches!(trees.get(i + 2), Some(Tt::Delim(Delim::Brace, _, _)))));
                 let text = m.interner.get(name);
-                if let Some(d) = crate::lexer::keyword_lifetime_error(text, raw_tok(t), label, t.span) {
+                if let Some(d) = crate::lexer::keyword_lifetime_error(m.interner, text, raw_tok(t), label, t.span) {
                     return Err(d);
                 }
             }

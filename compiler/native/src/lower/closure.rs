@@ -78,6 +78,7 @@ pub fn lower_closure<'p>(p: &'p Program, fid: LocalDefId, mut ck: Checked<'p>) -
         body,
         cur: Bb(0),
         scopes: vec![Vec::new()],
+        tail_scope: None,
         loops: Vec::new(),
         local_map: Vec::new(),
         mut_index: 0,

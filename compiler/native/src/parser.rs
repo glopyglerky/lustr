@@ -2611,7 +2611,7 @@ impl<'a> Parser<'a> {
     /// Added for fx-lex-small (W-CORELANG owns the parser).
     fn check_lifetime_name(&mut self, name: Sym, raw: bool, span: Span, label: bool) {
         let text = self.interner.get(name);
-        if let Some(d) = crate::lexer::keyword_lifetime_error(text, raw, label, span) {
+        if let Some(d) = crate::lexer::keyword_lifetime_error(self.interner, text, raw, label, span) {
             self.defer(d);
         }
     }

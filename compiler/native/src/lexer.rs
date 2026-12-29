@@ -505,7 +505,7 @@ fn keyword(s: &str) -> Option<Tok> {
 /// Weak keywords such as `union`, `safe`, and `macro_rules` stay usable as identifiers, as in rustc.
 /// `crate`, `super`, `extern`, and `await` have their own tokens so the parser can
 /// recognize paths, extern items, and `.await` and reject them with the right code.
-fn reserved(s: &str) -> bool {
+fn reserved(s: &str, rust_2021: bool) -> bool {
     matches!(
         s,
         "abstract"
@@ -513,7 +513,6 @@ fn reserved(s: &str) -> bool {
             | "box"
             | "do"
             | "final"
-            | "gen"
             | "macro"
             | "override"
             | "priv"
@@ -522,7 +521,7 @@ fn reserved(s: &str) -> bool {
             | "unsized"
             | "virtual"
             | "yield"
-    )
+    ) || (!rust_2021 && s == "gen")
 }
 
 /// Parsed AST names use Rust's identifier print-mode guess: an unnecessary
@@ -532,11 +531,11 @@ pub fn ast_name_text(tok: Tok, text: &str) -> Cow<'_, str> {
     match tok {
         Tok::Ident(_, true) => {
             let name = text.strip_prefix("r#").unwrap_or(text);
-            if keyword(name).is_none() && !reserved(name) { Cow::Borrowed(name) } else { Cow::Borrowed(text) }
+            if keyword(name).is_none() && !reserved(name, false) { Cow::Borrowed(name) } else { Cow::Borrowed(text) }
         }
         Tok::Lifetime(_, true) => {
             let Some(name) = text.strip_prefix("'r#") else { return Cow::Borrowed(text) };
-            if keyword(name).is_none() && !reserved(name) || matches!(name, "_" | "static") {
+            if keyword(name).is_none() && !reserved(name, false) || matches!(name, "_" | "static") {
                 Cow::Owned(format!("'{name}"))
             } else {
                 Cow::Borrowed(text)
@@ -557,8 +556,8 @@ fn raw_ident_invalid(s: &str) -> bool {
 /// lifetimes `'_` and `'static` (not the labels). Token trees may hold
 /// such names (`stringify!('fn)`): the error is for parsed lifetime and
 /// label positions only, which call this.
-pub fn keyword_lifetime_error(name: &str, raw: bool, label: bool, span: Span) -> Option<Diag> {
-    if raw || (keyword(name).is_none() && !reserved(name)) || (!label && matches!(name, "_" | "static")) {
+pub fn keyword_lifetime_error(interner: &Interner, name: &str, raw: bool, label: bool, span: Span) -> Option<Diag> {
+    if raw || (keyword(name).is_none() && !reserved(name, interner.rust_2021)) || (!label && matches!(name, "_" | "static")) {
         return None;
     }
     let what = if label { "labels" } else { "lifetimes" };
@@ -849,10 +848,10 @@ pub fn lex(src: &str, file: FileId, base: u32, interner: &Interner) -> Result<Le
             }
             continue;
         }
-        if c == b'#' && b.get(i + 1) == Some(&b'#') {
+        if !interner.rust_2021 && c == b'#' && b.get(i + 1) == Some(&b'#') {
             return Err(err(start, i + 2, "reserved multi-hash token is forbidden"));
         }
-        if c == b'#' && b.get(i + 1) == Some(&b'"') {
+        if !interner.rust_2021 && c == b'#' && b.get(i + 1) == Some(&b'"') {
             return Err(err(start, i + 2, "invalid string literal"));
         }
         let tok = if c.is_ascii_alphabetic() || c == b'_' || (c >= 0x80 && src[i..].chars().next().is_some_and(is_xid_start)) {
@@ -956,7 +955,7 @@ pub fn lex(src: &str, file: FileId, base: u32, interner: &Interner) -> Result<Le
                 Tok::Ident(*cache.entry(name).or_insert_with(|| intern_ident(interner, name, name_non_ascii)), true)
             } else if let Some(k) = keyword(s) {
                 k
-            } else if reserved(s) {
+            } else if reserved(s, interner.rust_2021) {
                 Tok::Reserved(*cache.entry(s).or_insert_with(|| interner.intern(s)))
             } else {
                 Tok::Ident(*cache.entry(s).or_insert_with(|| intern_ident(interner, s, non_ascii)), false)
@@ -1067,10 +1066,10 @@ pub fn lex(src: &str, file: FileId, base: u32, interner: &Interner) -> Result<Le
             // `#` runs are reserved in edition 2024: a guarded string
             // (`#"x"#`) and a multi-hash (`##`) are lexer errors, not
             // a `#` token next to a literal or another `#`.
-            if c == b'#' && b.get(i + 1) == Some(&b'"') {
+            if !interner.rust_2021 && c == b'#' && b.get(i + 1) == Some(&b'"') {
                 return Err(err(start, start + 2, "invalid string literal: unprefixed guarded strings are reserved"));
             }
-            if c == b'#' && b.get(i + 1) == Some(&b'#') {
+            if !interner.rust_2021 && c == b'#' && b.get(i + 1) == Some(&b'#') {
                 return Err(err(start, start + 2, "reserved multi-hash token is forbidden"));
             }
             let two = if i + 1 < b.len() { &b[i..i + 2] } else { &b[i..i + 1] };

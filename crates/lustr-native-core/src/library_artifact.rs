@@ -349,6 +349,10 @@ fn mapped_traits(types: Option<&Types>) -> Vec<metadata::Trait> {
     let Some(Types::Items { traits, .. }) = types else { return Vec::new(); };
     traits.iter().map(|t| metadata::Trait {
         definition: definition(&t.definition),
+        methods: t.methods.iter().map(|method| metadata::TraitMethod {
+            definition: definition(&method.definition), receiver: span(method.receiver),
+            result: metadata::ScalarType::from_rust_name(method.result.name()).expect("checked trait result"),
+        }).collect(),
         implementations: t.implementations.iter().map(|&(owner, at)| {
             use crate::driver::imports::TraitSubject;
             let subject = match owner {
@@ -447,10 +451,17 @@ fn check_object(
     let helpers: Vec<_> = (panic_abort && !object.uses_llvm).then(|| object.symbol.replacen("f_","tramp_",1)).into_iter().collect();
     let definitions = std::iter::once(&object.symbol).chain(&helpers)
         .map(|name| name.as_bytes().to_vec()).collect::<BTreeSet<_>>();
-    let expected_calls:BTreeSet<Vec<u8>>=function.calls().iter().map(|id| {
+    let mut expected_calls:BTreeSet<Vec<u8>>=function.calls().iter().map(|id| {
         linkage.get(id)
             .map(|symbol| symbol.as_bytes().to_vec()).ok_or("completed call has no actual object or imported linkage")
     }).collect::<Result<_,_>>()?;
+    // An optimizer can remove an overflow branch it proves unreachable.
+    // Any remaining runtime call must match a checked primitive operation
+    // in this exact body and pass the same relocation checks as a callee.
+    for op in &function.overflow {
+        let name = format!("lust_panic_{op}_overflow").into_bytes();
+        if symbols.undefined.contains(&name) { expected_calls.insert(name); }
+    }
     if symbols.defined!=definitions || symbols.functions!=definitions || symbols.undefined!=expected_calls {
         return Err("per-function native ELF definition/call ownership differs from the completed graph".into());
     }
@@ -615,7 +626,11 @@ impl Service {
             } else {
                 metadata::encode(&input, sdk)?
             };
-            let mapping:BTreeMap<_,_>=encoded.symbols.iter().map(|s|(s.native_symbol.clone(),s.rust_symbol.clone())).collect();
+            let mut mapping:BTreeMap<_,_>=encoded.symbols.iter().map(|s|(s.native_symbol.clone(),s.rust_symbol.clone())).collect();
+            for op in snapshot.functions.iter().flat_map(|f| f.overflow.iter()).collect::<BTreeSet<_>>() {
+                let rust = sdk.overflow_symbol(op).ok_or("checked arithmetic requires the authenticated core identity")?;
+                mapping.insert(format!("lust_panic_{op}_overflow"), rust);
+            }
             let rename_text:String=mapping.iter().map(|(native,rust)|format!("{native} {rust}\n")).collect();
             let mut files:BTreeMap<String,Arc<Vec<u8>>>=BTreeMap::new();
             files.insert("symbols.map".into(),Arc::new(rename_text.into_bytes()));

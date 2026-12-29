@@ -666,6 +666,7 @@ pub(super) fn trait_probe_for(
     // ambiguous next to a real hit. Alone they stay a miss (the
     // builtin dispatch or the no-method error answers).
     let mut lang_hits: Vec<DefId> = Vec::new();
+    let mut native_hits = Vec::new();
     for trait_def in traits {
         // A trait out of scope here may still come in through a bound,
         // but only at a probe whose Self is that bound's param.
@@ -793,6 +794,22 @@ pub(super) fn trait_probe_for(
             {
                 cx.rollback_vars(snap);
                 cx.obl_truncate(obl_len);
+                continue;
+            }
+            // A foreign callable has a DefId and an ABI but no body-local
+            // function number. Keep the solver's selection and compete with
+            // local, deferred, and language candidates at this receiver step.
+            if let Selection::Impl { id, .. } = &sel
+                && let selected = p.gx.index.get(*id)
+                && !selected.local && trait_def.krate != p.krate
+                && let Some(def) = selected.items.iter().copied().find(|&d|
+                    p.defs.get(d).is_some_and(|data| data.name == name) && p.native_fn(d).is_some())
+            {
+                let exact = form == ReceiverForm::Value && derefs == 0
+                    && cx.deep(step) == selected.self_ty(&p.tys);
+                cx.rollback_vars(snap);
+                cx.obl_truncate(obl_len);
+                if exact && !native_hits.contains(&def) { native_hits.push(def); }
                 continue;
             }
             let ambiguous = matches!(sel, Selection::Ambiguous);
@@ -1053,7 +1070,8 @@ pub(super) fn trait_probe_for(
     // with a real hit or a deferred call (rustc E0034).
     let lang_only: Vec<DefId> =
         lang_hits.iter().copied().filter(|d| !hits.iter().any(|h| h.0 == *d) && !deferred.iter().any(|h| h.0 == *d)).collect();
-    if !lang_only.is_empty() && hits.len() + deferred.len() >= 1 {
+    if !lang_only.is_empty() && hits.len() + deferred.len() + native_hits.len() >= 1
+        || !native_hits.is_empty() && hits.len() + deferred.len() + native_hits.len() > 1 {
         cx.err(
             "L0720",
             name_span,
@@ -1064,6 +1082,17 @@ pub(super) fn trait_probe_for(
             cx.expr(a, None);
         }
         return Probe::Failed;
+    }
+    if let [def] = native_hits.as_slice() {
+        let Some(([_receiver, params @ ..], ret, _)) = p.native_fn(*def) else { return Probe::Miss; };
+        if !explicit.is_empty() {
+            cx.err("L0105", name_span, "this method has no generic arguments", "Remove the generic arguments.");
+        }
+        let _ = p.sig_of(&mut cx.out.reads, *def);
+        cx.check_args(params, args, name_span);
+        cx.set_res(e, Res::NativeFn(*def));
+        cx.check_native_const_call(Res::NativeFn(*def), name_span);
+        return Probe::Hit(ret);
     }
     // Only ambiguous traits: one is the call (its impl is picked at
     // body end), two are ambiguous between traits (rustc E0034).
