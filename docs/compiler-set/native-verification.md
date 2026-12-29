@@ -1328,3 +1328,9 @@ used. Separate controls remove the duplicate and range checks. This
 proof assumes the input move sequence. The IR extraction, substitution,
 serialization, backend and arbitrary generic Rust remain outside its
 scope. The record keeps `backend_verified` false.
+
+The [pinned run at `7665c564`](evidence/native-verification-20261229/publication-7665c564.json)
+reported 35 verified checks across the harness and rejected 28 mutations.
+The two move controls exercise the actual `linear_transfer` function.
+The file records source and proof digests. It is a regression result and
+cannot authorize a downstream build.
