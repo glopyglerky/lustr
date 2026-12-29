@@ -74,7 +74,9 @@ pub(super) struct Import {
     pub(super) metadata: Arc<[u8]>,
     pub(super) embedded_archive: Option<Arc<[u8]>>,
     pub(super) scalar: Option<lustr_metadata_encoder::ScalarImport>,
-    interface_inputs: Vec<(PathBuf, Stamp)>,
+    // Some(empty) is still a driver-supplied interface. Provenance must
+    // survive a cache hit even when no extra SDK files were opened.
+    interface_inputs: Option<Vec<(PathBuf, Stamp)>>,
 }
 
 impl Import {
@@ -155,7 +157,7 @@ impl Import {
                 metadata: bytes,
                 embedded_archive: None,
                 scalar: None,
-                interface_inputs: interface.inputs,
+                interface_inputs: Some(interface.inputs),
             });
         };
         let extension = if from_archive { "rlib" } else { "rmeta" };
@@ -259,13 +261,17 @@ impl Import {
                 metadata: if from_archive { Arc::from(data) } else { bytes.clone() },
                 embedded_archive: from_archive.then_some(bytes),
                 scalar,
-                interface_inputs: Vec::new(),
+                interface_inputs: None,
         })
+    }
+
+    pub(super) fn requires_driver(&self) -> bool {
+        self.interface_inputs.is_some()
     }
 
     pub(super) fn unchanged(&self, path: &Path) -> bool {
         stamp(path).is_ok_and(|observed| observed == self.stamp)
-            && self.interface_inputs.iter().all(|(path, expected)| {
+            && self.interface_inputs.iter().flatten().all(|(path, expected)| {
                 stamp(path).is_ok_and(|actual| actual == *expected)
             })
     }

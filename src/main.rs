@@ -205,7 +205,7 @@ fn native_diagnostic(stderr: &[u8]) {
 // loading even the optional host component. Keep the denial observable
 // separately from the native work. It cannot count as a successful check.
 fn deny_complement() -> bool {
-    if !std::env::var_os("LUSTR_DENY_RUST_DRIVER").is_some_and(|value| value == "1") {
+    if !native_queries::driver_disabled() {
         return false;
     }
     if let Some(path) = std::env::var_os("LUSTR_WORK_PATH") {
@@ -266,6 +266,9 @@ fn main() -> ExitCode {
     if compiler_mode && !pure && native_queries::needs_rust_query(&args, lust::host_triple())
         && let Some(compiler) = native_queries::host_proc_macro_compiler(&parent, lust::host_triple())
     {
+        if deny_complement() {
+            return incomplete_integration("this request with the Rust driver disabled");
+        }
         // Resolve target facts before the native host query can consume stdin.
         trace_entry("pinned-rust", "rust-discovery");
         let error = Command::new(compiler).arg("--lustr-build-rust-unit").args(&args).exec();
@@ -283,6 +286,9 @@ fn main() -> ExitCode {
             || args.windows(2).any(|pair| pair[0] == "--crate-type" && pair[1] == "proc-macro"))
         && let Some(compiler) = native_queries::host_proc_macro_compiler(&parent, lust::host_triple())
     {
+        if deny_complement() {
+            return incomplete_integration("this request with the Rust driver disabled");
+        }
         // The upstream driver verifies the parsed kind and host target before
         // compiling. This role supplies Cargo's executable macro provider.
         trace_entry("pinned-rust", "host-proc-macro");
@@ -314,6 +320,9 @@ fn main() -> ExitCode {
     if compiler_mode && rust.is_none()
         && let Some(compiler) = native_queries::host_proc_macro_compiler(&parent, lust::host_triple())
     {
+        if deny_complement() {
+            return incomplete_integration("this request with the Rust driver disabled");
+        }
         let (operation, entry) = if lustr_compiler::freestanding_request(&args) {
             ("--lustr-build-freestanding", "freestanding")
         } else {

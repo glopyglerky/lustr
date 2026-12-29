@@ -7833,3 +7833,28 @@ fn cargo_native_initializers_bind_standard_and_core_providers() {
         }
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn driver_free_import_policy_follows_each_worker_request() {
+    let f = Fixture::new("import-policy");
+    f.source("libprovider.rmeta", "not-metadata");
+    f.source("consumer.rs", "#![no_std]\npub fn run(value: u64) -> u64 { external::twice(value) }\n");
+    for (label, pure) in [("pure", true), ("strict", false), ("pure-again", true)] {
+        let mut cmd = f.command("rustc");
+        cmd.args(["--edition=2024", "--crate-type=lib", "--crate-name=consumer",
+                  "--emit=metadata", "--extern", "external=libprovider.rmeta", "consumer.rs"]);
+        if pure {
+            // Verification implies a native-only reader independently of
+            // the caller's separate driver-denial environment variable.
+            cmd.env_remove("LUSTR_DENY_RUST_DRIVER").arg("--lustr-verify=pure");
+        } else {
+            cmd.env("LUSTR_DENY_RUST_DRIVER", "1");
+        }
+        let result = f.invoke(label, &mut cmd);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success() && error.contains("Rust driver queries are disabled"), "{label}: {error}");
+        assert!(!f.root.join("libconsumer.rmeta").exists());
+    }
+}

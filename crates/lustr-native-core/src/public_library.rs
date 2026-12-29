@@ -401,6 +401,11 @@ impl Owner {
 
     pub(crate) fn import_is_current(&self, req: &driver::Request) -> bool {
         if let Some(executable) = &self.executable {
+            // A client can reuse a worker previously used for compatibility
+            // checks. Force fresh native admission for driver-derived inputs.
+            if executable.requires_driver() && metadata_query::driver_disabled(req) {
+                return false;
+            }
             return req.session.library.as_ref().and_then(|key| key.executable_dependencies.as_ref())
                 .is_some_and(|inputs| executable.unchanged(inputs, req.cmd != driver::Cmd::Check, req.library_options.debug.native_rust()));
         }

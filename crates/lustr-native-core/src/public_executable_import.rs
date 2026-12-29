@@ -167,6 +167,10 @@ impl ExecutableImports {
         &self.crates[..self.direct]
     }
 
+    pub(super) fn requires_driver(&self) -> bool {
+        self.crates.iter().any(|item| item.definitions.requires_driver())
+    }
+
     pub(super) fn has_library_externs(&self) -> bool {
         !self.direct_crates().is_empty()
     }

@@ -5,6 +5,10 @@
 //! specification, independent of code generation or installed target libraries.
 use std::{ffi::OsString, io::Read, path::{Path, PathBuf}, process::Command};
 
+pub fn driver_disabled() -> bool {
+    std::env::var_os("LUSTR_DENY_RUST_DRIVER").is_some_and(|value| value == "1")
+}
+
 pub fn host_proc_macro_compiler(bin: &Path, host: &str) -> Option<PathBuf> {
     if host != "x86_64-unknown-linux-gnu" {
         return None;
@@ -164,7 +168,7 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
     // Cargo adds the reported target library directory to the loader search
     // path for its programs and tests. It must include the Rust component's
     // matching shared runtime when that component is installed.
-    let rust_driver = host_proc_macro_compiler(bin, host);
+    let rust_driver = host_proc_macro_compiler(bin, host).filter(|_| !driver_disabled());
     let sysroot = rust_driver.as_deref().and_then(Path::parent).and_then(Path::parent)
         .or_else(|| bin.parent()).and_then(Path::to_str).ok_or("compiler sysroot is not UTF-8")?;
     for print in prints {

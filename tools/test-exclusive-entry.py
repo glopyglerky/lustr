@@ -80,9 +80,9 @@ def main():
             env.pop(name, None)
         env["LUST_CACHE_DIR"] = str(root / "cache")
 
-        def run(label, arguments, expected, expected_native, diagnostic=None):
+        def run(label, arguments, expected, expected_native, diagnostic=None, *, tool="lustr"):
             log.write_text("")
-            result = subprocess.run([str(binary / "lustr"), *map(str, arguments)], env=env, cwd=root, capture_output=True)
+            result = subprocess.run([str(binary / tool), *map(str, arguments)], env=env, cwd=root, capture_output=True)
             events = log.read_text().splitlines()
             assert result.returncode == expected, (label, result.returncode, result.stderr.decode(errors="replace"))
             assert events == expected_native, (label, events)
@@ -165,6 +165,31 @@ def main():
         invalid = run("query-wrong-wasm-facts", ["--print=sysroot", *custom], 2, ["native-core"], "incomplete native target facts")
         assert not invalid.stdout
         executable(binary / "lust-core", '#!/bin/sh\necho native-core >> "$TEST_LOG"\nexit 0\n')
+        # Exercise the Cargo entrypoint even in a package with an optional
+        # compatibility component. No denied route may execute that component.
+        if sys.platform == "linux" and os.uname().machine == "x86_64":
+            component = package / "libexec/lustr-host-proc-macro/bin/lustr-rustc-host-proc-macro"
+            component.parent.mkdir(parents=True)
+            executable(component, trap)
+            previous = env
+            env = dict(env, LUSTR_DENY_RUST_DRIVER="1", LUSTR_WORK_PATH=str(root / "denials"))
+            for label, request in [
+                ("discovery", ["--print=target-cpus"]),
+                ("macro", ["--crate-type=proc-macro", source]),
+                ("macro-split", ["--crate-type", "proc-macro", source]),
+                ("unit", ["--edition=2021", "--emit=obj", source]),
+            ]:
+                result = run("strict-" + label, request, 2, [], "disabled", tool="rustc")
+                assert not result.stdout
+            denials = [json.loads(line) for line in (root / "denials").read_text().splitlines()]
+            assert len(denials) == 4 and all(d["event"] == "driver-denied" for d in denials)
+            sysroot = run("strict-sysroot", ["--print=sysroot"], 0, [], tool="rustc")
+            assert Path(sysroot.stdout.decode().strip()) == package.resolve()
+            names = run("strict-artifacts", ["--print=file-names", "--crate-name=probe",
+                        "--crate-type=bin,cdylib,proc-macro,staticlib"], 0, [], tool="rustc")
+            assert names.stdout.splitlines() == [b"probe"]
+            env = previous
+            component.unlink()
         run("query-refuses-source-dependent-name", ["--print=crate-name", "-"], 2, [], "explicit crate name")
         log.write_text("")
         query = subprocess.run([str(binary / "lustr"), "--print=crate-name", "--crate-name", "named", "-"], input=b'#![crate_name="source"]\n', env=env, cwd=root, capture_output=True)
