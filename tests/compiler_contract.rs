@@ -9508,3 +9508,62 @@ fn main() {
     f.source("src/main.rs", "fn main() { let c = model::Counter(42); println!(\"{}\", model::Value::value(&c)); }\n");
     f.compare_library_readers("qualified", "model", "model", &main, &exe, b"42\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_const_debits_obey_checked_paths_in_both_readers() {
+    let f = Fixture::new("checked-constant-debits");
+    let manifest = "[package]\nname='debits'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n[profile.dev]\noverflow-checks=";
+    f.source("Cargo.toml", &format!("{manifest}true\n"));
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let lib = r#"#![no_std]
+pub const fn debit(x: u64, n: u64) -> u64 { x - n }
+pub const fn twice(x: u64, n: u64) -> u64 { x - n - n }
+pub const fn allowed(skip: bool, enabled: bool, x: u64, n: u64) -> bool {
+    skip || enabled && x - n > 0
+}
+"#;
+    f.source("model/src/lib.rs", lib);
+    let good = r#"const A: u64 = model::debit(50, 8);
+const B: u64 = model::twice(60, 9);
+const C: bool = model::allowed(true, true, 0, 1);
+const D: bool = model::allowed(false, false, 0, 1);
+fn main() { println!("{A} {B} {C} {D}"); }
+"#;
+    let main = f.source("src/main.rs", good);
+    let exe = f.root.join("target/debug/debits");
+    f.compare_library_readers("initial", "model", "model", &main, &exe, b"42 42 true false\n");
+    let meta = std::fs::read_to_string(f.root.join("initial-check.stdout")).unwrap().lines().find_map(|line| {
+        let entry: serde_json::Value = serde_json::from_str(line).ok()?;
+        if entry["reason"] != "compiler-artifact" || entry["target"]["name"] != "model" { return None; }
+        entry["filenames"].as_array()?.iter().filter_map(|x| x.as_str())
+            .find(|x| x.ends_with(".rmeta")).map(PathBuf::from)
+    }).unwrap();
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    let underflow = good.replace("debit(50, 8)", "debit(0, 1)");
+    for (name, bad) in [
+        ("first", underflow.clone()),
+        ("second", good.replace("twice(60, 9)", "twice(12, 9)")),
+        ("reachable", good.replace("true, true", "false, true")),
+    ] {
+        f.source("src/main.rs", &bad);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{name}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{err}");
+            assert!(err.contains("E0080") && err.contains("overflow") && err.contains("main.rs"), "{err}");
+        }
+        let result = f.invoke(&format!("{name}-sdk"), Command::new(&sdk).current_dir(&f.root)
+            .env_remove("LD_LIBRARY_PATH").args(["--edition=2024", "--emit=metadata", "--extern"])
+            .arg(format!("model={}", meta.display())).arg(&main));
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success() && err.contains("E0080") && err.contains("overflow"), "{err}");
+    }
+    f.source("src/main.rs", &underflow);
+    f.source("Cargo.toml", &format!("{manifest}false\n"));
+    f.compare_library_readers("unchecked", "model", "model", &main, &exe, b"18446744073709551615 42 true false\n");
+    f.source("Cargo.toml", &format!("{manifest}true\n"));
+    f.source("src/main.rs", good);
+    f.compare_library_readers("repaired", "model", "model", &main, &exe, b"42 42 true false\n");
+}

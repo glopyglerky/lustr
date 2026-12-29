@@ -1,0 +1,15 @@
+mod debit {
+use vstd::prelude::*;
+verus! {
+    pub fn asserted_debit(left: u64, right: u64, underflow: bool, Ghost(active): Ghost<bool>) -> (result: Option<u64>)
+        requires underflow == (active && left < right),
+        ensures
+            result.is_none() == (active && left < right),
+            match result {
+                Some(value) => (active ==> value as int + right as int == left as int)
+                    && value as int == (left as int - right as int) % 18446744073709551616,
+                None => true,
+            },
+    /* production */
+}
+}

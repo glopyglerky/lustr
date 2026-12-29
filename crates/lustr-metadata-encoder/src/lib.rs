@@ -396,13 +396,14 @@ pub enum ScalarStep {
     Literal(ScalarType, u64),
     Binary(ScalarOp, usize, usize),
     HalfU64(usize),
+    CheckedSubU64(usize, usize, usize),
 }
 
 impl ScalarStep {
     fn result(self) -> ScalarType {
         match self {
             Self::Literal(ty, _) => ty,
-            Self::HalfU64(_) | Self::Binary(ScalarOp::Sub, ..) => ScalarType::Integer(IntegerType::U64),
+            Self::HalfU64(_) | Self::CheckedSubU64(..) | Self::Binary(ScalarOp::Sub, ..) => ScalarType::Integer(IntegerType::U64),
             _ => ScalarType::Bool,
         }
     }
@@ -442,6 +443,20 @@ impl ScalarBody {
                     match step {
                         ScalarStep::Literal(ty, bits) => {
                             if !ty.valid_bits(bits) { return false; }
+                        }
+                        ScalarStep::CheckedSubU64(a, b, mut flag) => {
+                            if types.get(a) != Some(&step.result()) || types.get(b) != Some(&step.result())
+                                || types.get(flag) != Some(&ScalarType::Bool) { return false; }
+                            // The overflow comparison must use this exact pair of
+                            // operands. Inner ANDs mask it with the active path.
+                            loop {
+                                let Some(at) = flag.checked_sub(params.len()) else { return false; };
+                                match ops.get(at) {
+                                    Some(ScalarStep::Binary(ScalarOp::Lt, x, y)) if (*x, *y) == (a, b) => break,
+                                    Some(ScalarStep::Binary(ScalarOp::BitAnd, prior, _)) if *prior < flag => flag = *prior,
+                                    _ => return false,
+                                }
+                            }
                         }
                         ScalarStep::HalfU64(a) => {
                             if types.get(a) != Some(&step.result()) { return false; }
@@ -1153,6 +1168,21 @@ mod scalar_ctfe_tests {
             Binary(Le, 0, 2), Binary(Eq, 3, 3), Binary(Ne, usize::MAX, 0),
         ] {
             assert!(!Expression(vec![bad]).valid(&params, bad.result()));
+        }
+    }
+
+    #[test]
+    fn checked_debit_requires_a_preceding_comparison_of_its_own_operands() {
+        let word = Integer(IntegerType::U64);
+        let params = [word, word, Bool];
+        let lt = Binary(Lt, 0, 1);
+        assert!(Expression(vec![lt, CheckedSubU64(0, 1, 3)]).valid(&params, word));
+        assert!(Expression(vec![lt, Binary(BitAnd, 3, 2), CheckedSubU64(0, 1, 4)]).valid(&params, word));
+        for invalid in [
+            CheckedSubU64(1, 0, 3), CheckedSubU64(0, 1, 2), CheckedSubU64(0, 1, 4),
+            CheckedSubU64(0, 1, usize::MAX), CheckedSubU64(2, 1, 3),
+        ] {
+            assert!(!Expression(vec![lt, invalid]).valid(&params, word));
         }
     }
 

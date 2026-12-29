@@ -1489,7 +1489,8 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                 return Err(Error::Unintegrated("constant body requires additional CTFE operations"));
             }
             let mut ops = Vec::new();
-            let (slot, ty) = scalar_const(syntax, body, &parameters, value, &mut ops)?;
+            let (slot, ty) = scalar_const(syntax, body, &parameters, value, &mut ops,
+                p.overflow_checks && p.totality.get().is_none(), &mut Vec::new())?;
             if ty != result { return Err(Error::Failed("constant expression result type changed")); }
             let program = if ops.is_empty() {
                 ty::defs::ScalarBody::Argument(slot)
@@ -1644,7 +1645,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
 // here because every admitted leaf is an argument and every operation is total.
 fn scalar_const(
     syntax: &ast::Ast, body: &AcceptedBody, params: &[Parameter], id: ast::ExprId,
-    ops: &mut Vec<ty::defs::ScalarStep>,
+    ops: &mut Vec<ty::defs::ScalarStep>, checked: bool, path: &mut Vec<(usize, bool)>,
 ) -> Result<(usize, ScalarType), Error> {
     use ast::BinOp;
     let unsupported = Error::Unintegrated("constant body requires additional CTFE operations");
@@ -1680,7 +1681,7 @@ fn scalar_const(
             Ok((slot, params.get(slot).ok_or(unsupported)?.ty.scalar()))
         }
         (ast::Expr::MethodCall { recv, .. }, Some(ExpressionResolution::CeilingHalf)) => {
-            let (a, kind) = scalar_const(syntax, body, params, *recv, ops)?;
+            let (a, kind) = scalar_const(syntax, body, params, *recv, ops, checked, path)?;
             if kind != ScalarType::Integer(ty::IntTy::U64) || ops.len() > 126 { return Err(unsupported); }
             // n - floor(n/2) is ceil(n/2), including u64::MAX.
             let half = params.len() + ops.len();
@@ -1689,8 +1690,13 @@ fn scalar_const(
             Ok((half + 1, kind))
         }
         (ast::Expr::Binary { op, lhs, rhs }, resolution) => {
-            let (a, kind) = scalar_const(syntax, body, params, *lhs, ops)?;
-            let (b, other) = scalar_const(syntax, body, params, *rhs, ops)?;
+            let (a, kind) = scalar_const(syntax, body, params, *lhs, ops, checked, path)?;
+            // A short-circuited RHS may still compute a wrapped temporary,
+            // but it cannot raise a failure outside its source path.
+            let conditional = checked && matches!(op, BinOp::And | BinOp::Or);
+            if conditional { path.push((a, *op == BinOp::And)); }
+            let (b, other) = scalar_const(syntax, body, params, *rhs, ops, checked, path)?;
+            if conditional { path.pop(); }
             if kind != other || ops.len() >= 128 { return Err(unsupported); }
             let op = match (*op, resolution) {
                 (BinOp::And, Some(ExpressionResolution::None)) if kind == ScalarType::Bool => BinOp::BitAnd,
@@ -1702,6 +1708,25 @@ fn scalar_const(
                 (op, Some(ExpressionResolution::PrimitiveOperands)) if op.is_cmp() => op,
                 _ => return Err(unsupported),
             };
+            if checked && op == BinOp::Sub {
+                use ty::defs::ScalarStep;
+                let mut emit = |step| {
+                    if ops.len() >= 128 { return Err(Error::Unintegrated("constant body exceeds the instruction limit")); }
+                    let index = params.len() + ops.len();
+                    ops.push(step);
+                    Ok(index)
+                };
+                let mut flag = emit(ScalarStep::Binary(BinOp::Lt, a, b))?;
+                for &(predicate, expected) in path.iter() {
+                    let active = if expected { predicate } else {
+                        let no = emit(ScalarStep::Literal(ScalarType::Bool, 0))?;
+                        emit(ScalarStep::Binary(BinOp::Eq, predicate, no))?
+                    };
+                    flag = emit(ScalarStep::Binary(BinOp::BitAnd, flag, active))?;
+                }
+                let slot = emit(ScalarStep::CheckedSubU64(a, b, flag))?;
+                return Ok((slot, kind));
+            }
             let slot = params.len() + ops.len();
             ops.push(ty::defs::ScalarStep::Binary(op, a, b));
             Ok((slot, if op == BinOp::Sub { kind } else { ScalarType::Bool }))

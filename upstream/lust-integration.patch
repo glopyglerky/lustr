@@ -31238,7 +31238,7 @@ index 0f5b33cc2d0436bc9f355704d81d28bdd4eb8eca..4ae4f52a78523248ebebd0460c2f6697
              }
              let snap = cx.snapshot();
 diff --git a/src/ty/consteval.rs b/src/ty/consteval.rs
-index 22458d8e8e678b885bef0622eeb976c9e96041fa..94a17749c317c10f101a91f9345b7c1483ee2fb1 100644
+index 22458d8e8e678b885bef0622eeb976c9e96041fa..b10e2d9c6a5f0dc18a0de1af036608a50de2ae89 100644
 --- a/src/ty/consteval.rs
 +++ b/src/ty/consteval.rs
 @@ -142,6 +142,8 @@ pub type TypedValue = (ConstValue, Ty);
@@ -31250,7 +31250,20 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..94a17749c317c10f101a91f9345b7c14
      VariantCtor {
          adt: AdtId,
          variant: u32,
-@@ -2978,7 +2980,7 @@ impl Evaluator {
+@@ -504,6 +506,12 @@ const STD_NONCONST: &[&str] = &[
+     "std::mem::take",
+ ];
+ 
++/// Execute an imported MIR assertion and the subtraction on its success
++/// edge. A short-circuited expression may compute an unused wrapped value.
++fn asserted_debit(left: u64, right: u64, underflow: bool) -> Option<u64> {
++    if underflow { None } else { Some(left.wrapping_sub(right)) }
++}
++
+ fn outside(span: Span, what: &str) -> Diag {
+     Diag::new(
+         C_OUTSIDE,
+@@ -2978,7 +2986,7 @@ impl Evaluator {
              "MIN" => Some((ConstValue::Char(char::MIN), CHAR)),
              "REPLACEMENT_CHARACTER" => Some((ConstValue::Char(char::REPLACEMENT_CHARACTER), CHAR)),
              "UNICODE_VERSION" => {
@@ -31259,7 +31272,7 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..94a17749c317c10f101a91f9345b7c14
                  let u8t = super::int(IntTy::U8);
                  let ts = cx.tys().intern_tys(&[u8t, u8t, u8t]);
                  let ty = cx.tys().intern(TyKind::Tuple(ts));
-@@ -3155,13 +3157,30 @@ impl Evaluator {
+@@ -3155,13 +3163,30 @@ impl Evaluator {
                  self.unify_flex(&[a, b].concat());
              }
          }
@@ -31292,7 +31305,7 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..94a17749c317c10f101a91f9345b7c14
                  return Err(outside(span, "this comparison of non-scalar values"));
              }
              let eq = values_eq(&lv, &rv);
-@@ -3741,6 +3760,90 @@ impl Evaluator {
+@@ -3741,6 +3766,102 @@ impl Evaluator {
                  }
              }
              CallTarget::ConstFn(body) => self.run_const_fn(cx, env, body, None, args, span, expected),
@@ -31342,13 +31355,25 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..94a17749c317c10f101a91f9345b7c14
 +                                    values.push((ConstValue::Int(((*n as u64) >> 1) as i128), *ty));
 +                                    continue;
 +                                }
++                                ScalarStep::CheckedSubU64(a, b, flag) => {
++                                    let Some((ConstValue::Bool(underflow), BOOL)) = values.get(flag) else { return Err(invalid()); };
++                                    let Some((ConstValue::Int(left), ty)) = values.get(a) else { return Err(invalid()); };
++                                    let Some((ConstValue::Int(right), other)) = values.get(b) else { return Err(invalid()); };
++                                    if ty != other || cx.tys_ref().kind(*ty) != TyKind::Int(IntTy::U64) { return Err(invalid()); }
++                                    let value = asserted_debit(*left as u64, *right as u64, *underflow).ok_or_else(|| Diag::new(
++                                        "E0080", span, "attempt to subtract with overflow in constant evaluation",
++                                        "Ensure the subtrahend does not exceed the starting value.",
++                                    ))?;
++                                    values.push((ConstValue::Int(value as i128), *ty));
++                                    continue;
++                                }
 +                                ScalarStep::Binary(op, a, b) => (op, a, b),
 +                            };
 +                            let (a, ty) = values.get(left).ok_or_else(invalid)?;
 +                            let (b, other) = values.get(right).ok_or_else(invalid)?;
 +                            if ty != other { return Err(invalid()); }
-+                            // MIR Sub wraps. On the source path where the result
-+                            // is observed, the provider proved there is no borrow.
++                            // A bare MIR Sub wraps. The provider either
++                            // disabled checks or proved safety.
 +                            if let (BinOp::Sub, ConstValue::Int(x), ConstValue::Int(y)) = (op, a, b) {
 +                                if cx.tys_ref().kind(*ty) != TyKind::Int(IntTy::U64) { return Err(invalid()); }
 +                                values.push((ConstValue::Int((*x as u64).wrapping_sub(*y as u64) as i128), *ty));
@@ -31383,7 +31408,7 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..94a17749c317c10f101a91f9345b7c14
              CallTarget::NonConst => Err(nonconst(span, "this function")),
              CallTarget::Unknown if let Some(it) = self.nonzero_new_ty(cx, callee, args, expected) => {
                  // `NonZeroU32::new(n)` and kin are const fns (std 1.47):
-@@ -5173,8 +5276,8 @@ impl Evaluator {
+@@ -5173,8 +5294,8 @@ impl Evaluator {
      }
  
      /// `char` and `u8` ASCII predicates and case maps, plus the
@@ -31394,7 +31419,7 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..94a17749c317c10f101a91f9345b7c14
      fn char_method<'a, C: ConstCx<'a>>(
          &mut self,
          cx: &mut C,
-@@ -5199,12 +5302,12 @@ impl Evaluator {
+@@ -5199,12 +5320,12 @@ impl Evaluator {
              "is_ascii_graphic" if args.is_empty() => bool_v(c.is_ascii_graphic()),
              "is_ascii_control" if args.is_empty() => bool_v(c.is_ascii_control()),
              // The const Unicode predicates. is_alphabetic, is_numeric, and
@@ -31413,10 +31438,10 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..94a17749c317c10f101a91f9345b7c14
              "to_ascii_uppercase" if args.is_empty() => Ok((ConstValue::Char(c.to_ascii_uppercase()), CHAR)),
              "len_utf8" if args.is_empty() => Ok((ConstValue::Int(c.len_utf8() as i128), USIZE)),
 diff --git a/src/ty/defs.rs b/src/ty/defs.rs
-index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..84a233bd4b5c7d49d2a9cde6626727bb5cff8df9 100644
+index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..f4d27f259e5f73b01420327f5d392a0ec1883dfe 100644
 --- a/src/ty/defs.rs
 +++ b/src/ty/defs.rs
-@@ -81,6 +81,30 @@ pub enum SigData {
+@@ -81,6 +81,33 @@ pub enum SigData {
      Fn { params: Vec<Ty>, ret: Ty },
  }
  
@@ -31433,6 +31458,9 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..84a233bd4b5c7d49d2a9cde6626727bb
 +    Literal(crate::driver::imports::ScalarType, u64),
 +    Binary(crate::ast::BinOp, usize, usize),
 +    HalfU64(usize),
++    /// Left, right and a preceding Boolean that indicates underflow on
++    /// the source path that evaluates this subtraction.
++    CheckedSubU64(usize, usize, usize),
 +}
 +
 +/// Linkage supplied by an independently checked native definition provider.
@@ -31447,7 +31475,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..84a233bd4b5c7d49d2a9cde6626727bb
  /// One definition record (ARCH 2.2 `DefData`).
  #[allow(dead_code)] // Name, module, vis, and span are read by resolution and diagnostics in later waves.
  #[derive(Clone, Debug)]
-@@ -93,13 +117,17 @@ pub struct DefData {
+@@ -93,13 +120,17 @@ pub struct DefData {
      pub generics: Generics,
      pub span: Span,
      pub sig: SigData,
@@ -31466,7 +31494,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..84a233bd4b5c7d49d2a9cde6626727bb
      }
  }
  
-@@ -131,7 +159,7 @@ impl Defs {
+@@ -131,7 +162,7 @@ impl Defs {
      /// generic parameters' spans (check/prog_shift.rs moves them).
      pub fn for_each_span(&mut self, f: &mut dyn FnMut(&mut Span)) {
          for (_, d) in &mut self.data {
@@ -31475,7 +31503,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..84a233bd4b5c7d49d2a9cde6626727bb
              f(span);
              generics.params.iter_mut().for_each(|p| f(&mut p.span));
          }
-@@ -168,6 +196,14 @@ impl Defs {
+@@ -168,6 +199,14 @@ impl Defs {
  
      /// Records one user Adt def and its session-local index, in both directions.
      pub fn insert_adt(&mut self, def: DefId, local: AdtId, data: DefData) {
@@ -31490,7 +31518,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..84a233bd4b5c7d49d2a9cde6626727bb
          spec::wrote(spec::tab::DEF_ADT_LOCALS, &def);
          self.adt_locals.insert(def, local);
          let i = local.0 as usize;
-@@ -176,7 +212,6 @@ impl Defs {
+@@ -176,7 +215,6 @@ impl Defs {
          }
          spec::wrote(spec::tab::DEF_ADT_DEFS, &i);
          self.adt_defs[i] = def;

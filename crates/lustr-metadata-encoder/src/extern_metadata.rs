@@ -1864,62 +1864,88 @@ fn read_initializer(
         && krate.record("promoted_mir", index)?.leb()? == 0
         && krate.position("trivial_const", index)? == 0).then_some(())?;
     let mut r = krate.record("mir_for_ctfe", index)?;
-    (r.leb()? == 1).then_some(())?;
-    let count = r.leb()?;
-    (1..=128).contains(&count).then_some(())?;
+    let blocks = r.leb()?;
+    (1..=128).contains(&blocks).then_some(())?;
+    let mut count = 0usize;
+    let mut pending = None;
     let mut ops = Vec::new();
     let mut argument = None;
     let mut elements = None;
-    for i in 0..count {
-        source(&mut r)?;
-        let dst = if i + 1 == count { 0 } else { params.len() + 1 + i };
-        (r.byte()? == 0 && place(&mut r)? == dst).then_some(())?;
-        match r.byte()? {
-            9 if count == 1 && params.is_empty() => {
-                let n = length?;
-                (n <= crate::field_type::MAX_CONSTANT_ELEMENTS && r.byte()? == 0
-                    && r.scalar_type()? == result && r.leb()? == n).then_some(())?;
-                let mut values = Vec::with_capacity(n);
-                for _ in 0..n {
-                    (r.byte()? == 2).then_some(())?;
-                    let crate::ScalarStep::Literal(kind, bits) = literal(&mut r)? else { return None; };
-                    (kind == result && result.valid_bits(bits)).then_some(())?;
-                    values.push(bits);
+    for block in 0..blocks {
+        let last = block + 1 == blocks;
+        let start = count;
+        count = count.checked_add(r.leb()?)?;
+        (start < count && count <= 128).then_some(())?;
+        for i in start..count {
+            source(&mut r)?;
+            let dst = if last && i + 1 == count { 0 } else { params.len() + 1 + i };
+            (r.byte()? == 0 && place(&mut r)? == dst).then_some(())?;
+            match r.byte()? {
+                9 if blocks == 1 && count == 1 && params.is_empty() => {
+                    let n = length?;
+                    (n <= crate::field_type::MAX_CONSTANT_ELEMENTS && r.byte()? == 0
+                        && r.scalar_type()? == result && r.leb()? == n).then_some(())?;
+                    let mut values = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        (r.byte()? == 2).then_some(())?;
+                        let crate::ScalarStep::Literal(kind, bits) = literal(&mut r)? else { return None; };
+                        (kind == result && result.valid_bits(bits)).then_some(())?;
+                        values.push(bits);
+                    }
+                    elements = Some(values);
                 }
-                elements = Some(values);
-            }
-            0 => {
-                match r.byte()? {
-                    0 if count == 1 => argument = Some(place(&mut r)?.checked_sub(1)?),
-                    2 => ops.push(literal(&mut r)?),
-                    _ => return None,
-                }
-                (r.byte()? == 0).then_some(())?;
-            }
-            6 => {
-                let tag = r.byte()?;
-                (r.byte()? == 0).then_some(())?;
-                let a = place(&mut r)?.checked_sub(1)?;
-                if tag == 16 {
-                    (r.byte()? == 2).then_some(())?;
-                    (literal(&mut r)? == crate::ScalarStep::Literal(
-                        crate::ScalarType::Integer(crate::IntegerType::U64), 1)).then_some(())?;
-                    ops.push(crate::ScalarStep::HalfU64(a));
-                } else {
-                    let op = match tag {
-                        3 => ScalarOp::Sub, 12 => ScalarOp::BitAnd, 13 => ScalarOp::BitOr,
-                        18 => ScalarOp::Eq, 19 => ScalarOp::Lt, 20 => ScalarOp::Le,
-                        21 => ScalarOp::Ne, 22 => ScalarOp::Ge, 23 => ScalarOp::Gt,
+                0 => {
+                    match r.byte()? {
+                        0 if blocks == 1 && count == 1 => argument = Some(place(&mut r)?.checked_sub(1)?),
+                        2 => ops.push(literal(&mut r)?),
                         _ => return None,
-                    };
+                    }
                     (r.byte()? == 0).then_some(())?;
-                    let b = place(&mut r)?.checked_sub(1)?;
-                    ops.push(crate::ScalarStep::Binary(op, a, b));
                 }
+                6 => {
+                    let tag = r.byte()?;
+                    (r.byte()? == 0).then_some(())?;
+                    let a = place(&mut r)?.checked_sub(1)?;
+                    if tag == 16 {
+                        (r.byte()? == 2).then_some(())?;
+                        (literal(&mut r)? == crate::ScalarStep::Literal(
+                            crate::ScalarType::Integer(crate::IntegerType::U64), 1)).then_some(())?;
+                        ops.push(crate::ScalarStep::HalfU64(a));
+                    } else {
+                        let op = match tag {
+                            3 => ScalarOp::Sub, 12 => ScalarOp::BitAnd, 13 => ScalarOp::BitOr,
+                            18 => ScalarOp::Eq, 19 => ScalarOp::Lt, 20 => ScalarOp::Le,
+                            21 => ScalarOp::Ne, 22 => ScalarOp::Ge, 23 => ScalarOp::Gt,
+                            _ => return None,
+                        };
+                        (r.byte()? == 0).then_some(())?;
+                        let b = place(&mut r)?.checked_sub(1)?;
+                        ops.push(if let Some((x, y, flag)) = pending.take() {
+                            (op == ScalarOp::Sub && (a, b) == (x, y)).then_some(())?;
+                            crate::ScalarStep::CheckedSubU64(a, b, flag)
+                        } else {
+                            crate::ScalarStep::Binary(op, a, b)
+                        });
+                    }
+                }
+                _ => return None,
             }
-            _ => return None,
+            (r.byte()? == 0).then_some(())?;
+            // Every asserted edge must resume at its matching operation.
+            pending.is_none().then_some(())?;
         }
-        (r.byte()? == 0).then_some(())?;
+        if !last {
+            (r.take(2)? == [0, 1]).then_some(())?;
+            source(&mut r)?;
+            (r.take(2)? == [9, 0]).then_some(())?;
+            let flag = place(&mut r)?.checked_sub(1)?;
+            (r.take(4)? == [0, 1, 3, 0]).then_some(())?;
+            let a = place(&mut r)?.checked_sub(1)?;
+            (r.byte()? == 0).then_some(())?;
+            let b = place(&mut r)?.checked_sub(1)?;
+            (r.leb()? == block + 1 && r.take(2)? == [0, 0]).then_some(())?;
+            pending = Some((a, b, flag));
+        }
     }
     let body = if let Some(elements) = elements {
         Initializer::Array(elements)

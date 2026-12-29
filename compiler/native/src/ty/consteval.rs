@@ -506,6 +506,12 @@ const STD_NONCONST: &[&str] = &[
     "std::mem::take",
 ];
 
+/// Execute an imported MIR assertion and the subtraction on its success
+/// edge. A short-circuited expression may compute an unused wrapped value.
+fn asserted_debit(left: u64, right: u64, underflow: bool) -> Option<u64> {
+    if underflow { None } else { Some(left.wrapping_sub(right)) }
+}
+
 fn outside(span: Span, what: &str) -> Diag {
     Diag::new(
         C_OUTSIDE,
@@ -3806,13 +3812,25 @@ impl Evaluator {
                                     values.push((ConstValue::Int(((*n as u64) >> 1) as i128), *ty));
                                     continue;
                                 }
+                                ScalarStep::CheckedSubU64(a, b, flag) => {
+                                    let Some((ConstValue::Bool(underflow), BOOL)) = values.get(flag) else { return Err(invalid()); };
+                                    let Some((ConstValue::Int(left), ty)) = values.get(a) else { return Err(invalid()); };
+                                    let Some((ConstValue::Int(right), other)) = values.get(b) else { return Err(invalid()); };
+                                    if ty != other || cx.tys_ref().kind(*ty) != TyKind::Int(IntTy::U64) { return Err(invalid()); }
+                                    let value = asserted_debit(*left as u64, *right as u64, *underflow).ok_or_else(|| Diag::new(
+                                        "E0080", span, "attempt to subtract with overflow in constant evaluation",
+                                        "Ensure the subtrahend does not exceed the starting value.",
+                                    ))?;
+                                    values.push((ConstValue::Int(value as i128), *ty));
+                                    continue;
+                                }
                                 ScalarStep::Binary(op, a, b) => (op, a, b),
                             };
                             let (a, ty) = values.get(left).ok_or_else(invalid)?;
                             let (b, other) = values.get(right).ok_or_else(invalid)?;
                             if ty != other { return Err(invalid()); }
-                            // MIR Sub wraps. On the source path where the result
-                            // is observed, the provider proved there is no borrow.
+                            // A bare MIR Sub wraps. The provider either
+                            // disabled checks or proved safety.
                             if let (BinOp::Sub, ConstValue::Int(x), ConstValue::Int(y)) = (op, a, b) {
                                 if cx.tys_ref().kind(*ty) != TyKind::Int(IntTy::U64) { return Err(invalid()); }
                                 values.push((ConstValue::Int((*x as u64).wrapping_sub(*y as u64) as i128), *ty));

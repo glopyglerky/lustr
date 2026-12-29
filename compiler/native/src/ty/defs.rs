@@ -94,6 +94,9 @@ pub enum ScalarStep {
     Literal(crate::driver::imports::ScalarType, u64),
     Binary(crate::ast::BinOp, usize, usize),
     HalfU64(usize),
+    /// Left, right and a preceding Boolean that indicates underflow on
+    /// the source path that evaluates this subtraction.
+    CheckedSubU64(usize, usize, usize),
 }
 
 /// Linkage supplied by an independently checked native definition provider.

@@ -242,6 +242,7 @@ pub(crate) fn mapped_functions(functions: &[Function]) -> Vec<metadata::Function
                             return metadata::ScalarStep::Literal(ty, bits);
                         }
                         crate::ty::defs::ScalarStep::HalfU64(a) => return metadata::ScalarStep::HalfU64(a),
+                        crate::ty::defs::ScalarStep::CheckedSubU64(a, b, flag) => return metadata::ScalarStep::CheckedSubU64(a, b, flag),
                         crate::ty::defs::ScalarStep::Binary(op, a, b) => (op, a, b),
                     };
                     let op = match op {

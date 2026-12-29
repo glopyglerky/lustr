@@ -14,6 +14,7 @@ SOURCE = HERE.parents[2] / "crates/lustr-native-core/src/publication_order.rs"
 RANKING = HERE.parents[2] / "compiler/native/src/driver/ranking.rs"
 NONZERO = RANKING.with_name("nonzero.rs")
 PURITY = RANKING.with_name("purity.rs")
+CONSTEVAL = RANKING.parents[1] / "ty/consteval.rs"
 AST = RANKING.parents[1] / "ast.rs"
 BATCH = RANKING.with_name("test_batch.rs")
 TRANSFER = RANKING.with_name("field_type.rs")
@@ -270,6 +271,17 @@ def annotate(source, annotations, name):
     return template.replace("/* production */", source.replace("//!", "//"))
 
 
+def debit_proof(source):
+    # This lemma is conditional on the Boolean carried by the MIR edge.
+    # Constructing the correct active-path predicate is a separate obligation.
+    signature = "fn asserted_debit(left: u64, right: u64, underflow: bool) -> Option<u64> "
+    if source.count(signature) != 1:
+        raise ValueError("unexpected debit evaluator signature")
+    start = source.index(signature) + len(signature)
+    body = source[start:source.index("\n}", start) + 2]
+    return (HERE / "debit.rs.in").read_text().replace("/* production */", body)
+
+
 def prove(root, output):
     pins = (HERE / "checker.sha256").read_text()
     for line in pins.splitlines():
@@ -280,13 +292,18 @@ def prove(root, output):
     ranking = RANKING.read_text()
     nonzero = NONZERO.read_text()
     purity = PURITY.read_text()
+    consteval = CONSTEVAL.read_text()
     batch = BATCH.read_text()
     transfer = TRANSFER.read_text()
     future = FUTURE.read_text()
     task = FUTURE.with_name("task.rs").read_text()
     proof = (generate(source) + ranking_proof(ranking) + nonzero_proof(nonzero)
              + countdown_proof(purity) + batch_proof(batch) + frame_proof(future, task)
-             + transfer_proof(transfer))
+             + transfer_proof(transfer) + debit_proof(consteval))
+    if proof.count("if underflow { None }") != 1 or proof.count("left.wrapping_sub(right)") != 1:
+        raise ValueError("missing debit evaluator controls")
+    ignored_overflow = proof.replace("if underflow { None }", "if false { None }")
+    reversed_debit = proof.replace("left.wrapping_sub(right)", "right.wrapping_sub(left)")
     guard = "slot >= arity || inverse[slot] != 0"
     if proof.count(guard) != 1 or proof.count("inverse[slot] = i + 1;") != 1:
         raise ValueError("linear transfer controls missing")
@@ -359,7 +376,9 @@ def prove(root, output):
     env.update(RUSTUP_TOOLCHAIN=TOOLCHAIN, VERUS_Z3_PATH=str(root / "z3"))
     with tempfile.TemporaryDirectory(prefix="publication-proof-") as tmp:
         for name, text, expected, phrase in [
-            ("order", proof, 0, "35 verified, 0 errors"),
+            ("order", proof, 0, "36 verified, 0 errors"),
+            ("ignored_overflow", ignored_overflow, 1, "postcondition not satisfied"),
+            ("reversed_debit", reversed_debit, 1, "postcondition not satisfied"),
             ("duplicate_move", duplicate_move, 1, "invariant not satisfied"),
             ("foreign_move", foreign_move, 1, "precondition not met"),
             ("stale_room", stale_room, 1, "postcondition not satisfied"),
@@ -403,7 +422,9 @@ def prove(root, output):
                                                   "keeps_value", "countdown_descent", "contracted_path_bound",
                                                   "advance_segment", "segment_progress",
                                                   "test_batch::push", "test_batch::finish", "frame::release_child", "frame::take_action",
-                                                  "linear::linear_transfer"],
+                                                  "linear::linear_transfer", "debit::asserted_debit"],
+                  consteval_source_sha256=digest(consteval.encode()), ignored_overflow_rejected=True,
+                  reversed_debit_rejected=True, debit_path_construction_verified=False,
                   transfer_source_sha256=digest(transfer.encode()), duplicate_move_rejected=True, foreign_move_rejected=True,
                   future_source_sha256=digest(future.encode()), task_source_sha256=digest(task.encode()),
                   early_drop_rejected=True, leaked_child_rejected=True, lost_action_rejected=True,

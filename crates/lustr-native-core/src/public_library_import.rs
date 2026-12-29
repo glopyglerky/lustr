@@ -222,6 +222,7 @@ impl Import {
                                 lustr_metadata_encoder::ScalarStep::Literal(ty, bits) =>
                                     return crate::ty::defs::ScalarStep::Literal(native_scalar_type(ty), bits),
                                 lustr_metadata_encoder::ScalarStep::HalfU64(a) => return crate::ty::defs::ScalarStep::HalfU64(a),
+                                lustr_metadata_encoder::ScalarStep::CheckedSubU64(a, b, flag) => return crate::ty::defs::ScalarStep::CheckedSubU64(a, b, flag),
                                 lustr_metadata_encoder::ScalarStep::Binary(op, a, b) => (op, a, b),
                             };
                             let op = match op {

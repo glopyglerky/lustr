@@ -1015,12 +1015,18 @@ fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter
         cx.opaque.emit_raw_bytes(&bits.to_le_bytes()[..size]);
         cx.opaque.emit_raw_bytes(ty.metadata_tags());
     };
-    cx.opaque.emit_usize(1); // basic blocks
     let ops = match program {
         Initializer::Scalar(crate::ScalarBody::Expression(ops)) => ops.as_slice(),
         _ => &[][..],
     };
-    cx.opaque.emit_usize(ops.len().max(1));
+    // Split only at a checked debit. The condition and operands are
+    // already evaluated, and a successful edge resumes at the Sub.
+    let checked = |op: &&crate::ScalarStep| matches!(op, crate::ScalarStep::CheckedSubU64(..));
+    let blocks = 1 + ops.iter().filter(checked).count();
+    cx.opaque.emit_usize(blocks);
+    let mut block = 0;
+    let statements = |start: usize| 1 + ops[start + 1..].iter().take_while(|s| !checked(s)).count();
+    cx.opaque.emit_usize(if blocks == 1 { ops.len().max(1) } else { statements(0) });
     let mut array_length = None;
     if let Initializer::Array(xs) = program {
         location(cx, value);
@@ -1042,6 +1048,20 @@ fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter
         cx.opaque.emit_u8(0); // no statement debug records
     }
     for (i, &step) in ops.iter().enumerate() {
+        let step = if let crate::ScalarStep::CheckedSubU64(a, b, flag) = step {
+            cx.opaque.emit_raw_bytes(&[0, 1]); // end of statements, Some(terminator)
+            location(cx, value);
+            cx.opaque.emit_u8(9); // TerminatorKind::Assert
+            copy(cx, flag);
+            cx.opaque.emit_raw_bytes(&[0, 1, 3]); // false, AssertKind::Overflow, BinOp::Sub
+            copy(cx, a);
+            copy(cx, b);
+            block += 1;
+            cx.opaque.emit_usize(block);
+            cx.opaque.emit_raw_bytes(&[0, 0]); // unwind Continue, not a cleanup
+            cx.opaque.emit_usize(statements(i));
+            crate::ScalarStep::Binary(crate::ScalarOp::Sub, a, b)
+        } else { step };
         location(cx, value);
         cx.opaque.emit_u8(0);
         place(cx, if i + 1 == ops.len() { 0 } else { params.len() + 1 + i });
@@ -1051,6 +1071,7 @@ fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter
                 literal(cx, ty, bits);
                 cx.opaque.emit_u8(0); // no retag
             }
+            crate::ScalarStep::CheckedSubU64(..) => unreachable!(),
             crate::ScalarStep::Binary(op, a, b) => {
                 cx.opaque.emit_u8(6); // Rvalue::BinaryOp
                 cx.opaque.emit_u8(op as u8);
