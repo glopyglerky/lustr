@@ -1,0 +1,32 @@
+{
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "079574cd405e5012907407028953b4d05ac5818d33aec2604346ebe2ebb91349",
+      "bin/lust-core": "45f400fb2e7795926b12988aade5d3d1342149a6587671bb1cb02d01c09e6a94",
+      "bin/lustr": "abb2ddab384a862e4b1ec9746329c75f97f3f99c39cd80dc966c1553b54a47e9",
+      "lib/liblustr_native_core.so": "44460e894f51972a011addd29c1639808d982350a72194fcec91b253dd61fd9b"
+    },
+    "source_commit": "45d73285e637a2a3ad76bf43d7ca74c295c2821c",
+    "source_tree": "86d7f97c89b89effbd96ab1087235bfe468be945"
+  },
+  "host": "x86_64-unknown-linux-gnu",
+  "policy_commit": "498a1fea9aaaf87602d4383ff5181ec4380c820d",
+  "policy_tree": "3b98bd7d7d9e8f2f266b972ecbbbb642c804c35b",
+  "unit_passes": 24,
+  "publication": {
+    "check": {
+      "exit_code": 101,
+      "diagnostic": "native library completion: UnintegratedInventory { reason: \"provider requires generic, nested or generated metadata\", files: 26, scanned: 1197, collected: 1330, inventory: Inventory { provider: Functions { plain: 95, templates: 48, stubs: 0, instances: 0, closures: 14, unclassified: 0 }, shipped: Functions { plain: 784, templates: 289, stubs: 73, instances: 27, closures: 0, unclassified: 0 }, provider_scanned: 143, shipped_scanned: 1054, trait_defaults: 19, provider_structs: 53, provider_enums: 26, provider_impls: 53, provider_traits: 0, provider_const_fns: 22, provider_declarations: 231 } }"
+    },
+    "build": {
+      "exit_code": 101,
+      "diagnostic": "native library completion: UnintegratedInventory { reason: \"provider requires generic, nested or generated metadata\", files: 26, scanned: 1197, collected: 1400, inventory: Inventory { provider: Functions { plain: 95, templates: 48, stubs: 0, instances: 4, closures: 14, unclassified: 0 }, shipped: Functions { plain: 784, templates: 289, stubs: 73, instances: 81, closures: 12, unclassified: 0 }, provider_scanned: 143, shipped_scanned: 1054, trait_defaults: 19, provider_structs: 53, provider_enums: 26, provider_impls: 53, provider_traits: 0, provider_const_fns: 22, provider_declarations: 231 } }"
+    }
+  },
+  "consumer_qualified": false,
+  "release_qualified": false
+}

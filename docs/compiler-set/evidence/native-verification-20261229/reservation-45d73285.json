@@ -1,0 +1,107 @@
+{
+  "assumptions": "System V AMD64 integer arguments, valid return address, immutable text, ELF reader, instruction model and solver",
+  "cargo_args": [
+    "build",
+    "--release",
+    "--frozen",
+    "--jobs",
+    "1",
+    "--message-format=json"
+  ],
+  "claim": "For all u64 triples, RAX equals used + reserved if the exact sum fits limit, else used",
+  "full_backend_verified": false,
+  "member_sha256": "a56168a46e71026110bb01e3a37133a1a3897c5bbbf5537f5ba099efe638aebc",
+  "proofs": [
+    {
+      "artifact_sha256": [
+        "0c8d465bbb2c36ac6ac92f9868f00671d8efcf57b5393ed616f58a750761eba4",
+        "be5cb57d44d419f890d599c65543d2cb1899c842bacefd59c25e076caf04fac6"
+      ],
+      "backend_verified": false,
+      "blocks": 7,
+      "checked": 1,
+      "crate": "policy",
+      "dependencies": [],
+      "functions": 1,
+      "mode": "build",
+      "root_source_sha256": "d91d154f7a06773bb3d22e2e2776db02c1100d8c85b1b32587cc0547585fa15f",
+      "scalar_inputs": {
+        "evaluator_verified": false,
+        "imported": 0,
+        "local": 0
+      },
+      "schema": "lustr-purity-v1",
+      "scope": "scalar-ir-total-pure"
+    },
+    {
+      "artifact_sha256": [
+        "a6db6edbaecbb4e5b966c8b03e02e6e7f941455ef8962f4e496738215de61aa0"
+      ],
+      "backend_verified": false,
+      "blocks": 2,
+      "checked": 1,
+      "crate": "client",
+      "dependencies": [
+        {
+          "archive_sha256": "0c8d465bbb2c36ac6ac92f9868f00671d8efcf57b5393ed616f58a750761eba4",
+          "metadata_input_sha256": "be5cb57d44d419f890d599c65543d2cb1899c842bacefd59c25e076caf04fac6"
+        }
+      ],
+      "functions": 1,
+      "mode": "build",
+      "root_source_sha256": "2e1c566b64ecdb471429df4fa3239a67d3004883a217ee73a90d5b3261519ebc",
+      "scalar_inputs": {
+        "evaluator_verified": false,
+        "imported": 0,
+        "local": 0
+      },
+      "schema": "lustr-purity-v1",
+      "scope": "scalar-ir-total-pure"
+    }
+  ],
+  "release_qualified": false,
+  "schema": "lustr-linked-reservation-v1",
+  "solver": {
+    "code": "4889f94829f131c04839ca480f47d04839f7480f43c24801f0c3",
+    "counterexample": "unsat",
+    "mutations": {
+      "debit-instead-of-credit": "sat",
+      "reversed-charge": "sat",
+      "reversed-limit": "sat",
+      "wrong-balance": "sat"
+    },
+    "query_sha256": "486ee44919a3eef30a80e9e6abbde1af1963ffe1f8fabf072ab987de7331842c",
+    "z3_sha256": "e583c4186a45e72411fa2cb2048401eed03f0f8e5f24694676a8f6271a50b765"
+  },
+  "sources": {
+    "Cargo.lock": "2e7f5fe6a5316310367164c6827122c34d6eff926bfd4ccfb31d984922559eba",
+    "Cargo.toml": "c35a4cc2372ddce5402769cc01adb97f7abf1542977badbbc4f791f8112bda0b",
+    "partition.py": "01b24233f9a69f185b31f1dc33a10078e9362672e317e9a8e818487d420942b8",
+    "policy/Cargo.toml": "19f236c89d6517c506e230b0a8ab05010ff5d3461df21105def53d3efaf9a3f3",
+    "policy/src/lib.rs": "d91d154f7a06773bb3d22e2e2776db02c1100d8c85b1b32587cc0547585fa15f",
+    "reservation.py": "e68bca767b6670e8d11ef95ffa55a7eea01cdceb025c5575823cd686bab1e5a2",
+    "src/main.rs": "2e1c566b64ecdb471429df4fa3239a67d3004883a217ee73a90d5b3261519ebc"
+  },
+  "symbol": "_RNvCs3v22bFplL6v_6policy8allocate",
+  "tools": {
+    "cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+    "llvm-ar": "c43dcd1bf79f4df283e4599a1c9ef6c0d71d68d74b1a276fd748a7c4f98eb96b",
+    "llvm-readobj": "9e02b07315a0780d0b4a32570dee1e0daad7921c43fd180830b1ddd407c27343",
+    "lust": "079574cd405e5012907407028953b4d05ac5818d33aec2604346ebe2ebb91349",
+    "lust-core": "45f400fb2e7795926b12988aade5d3d1342149a6587671bb1cb02d01c09e6a94",
+    "lustr": "abb2ddab384a862e4b1ec9746329c75f97f3f99c39cd80dc966c1553b54a47e9"
+  },
+  "trace": [
+    {
+      "engine": "lust",
+      "entry": "daemon"
+    },
+    {
+      "engine": "lust",
+      "entry": "daemon"
+    }
+  ],
+  "compiler_commit": "45d73285e637a2a3ad76bf43d7ca74c295c2821c",
+  "compiler_profile": "optimized native-only",
+  "claim_scope": "Linked reservation function only. The unchanged policy crate remains unpublishable."
+}
