@@ -15,7 +15,7 @@ use crate::{
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
     ty::{self, TyIntern},
 };
-use lustr_metadata_encoder::{IntegerType, Sdk, read_executable_crate, read_link_crate, read_scalar_crate};
+use lustr_metadata_encoder::{IntegerType, Sdk, read_executable_crate, read_link_crate};
 
 use super::{Installed, Stamp, metadata_query::MetadataReader, stamp};
 
@@ -69,7 +69,7 @@ pub(super) struct Import {
     pub(super) code_free: bool,
     pub(super) dependencies: Vec<Identity>,
     pub(super) pending_constants: Vec<(String, usize, u32)>,
-    artifact_identity: String,
+    pub(super) artifact_identity: String,
     pub(super) metadata: Arc<[u8]>,
     pub(super) embedded_archive: Option<Arc<[u8]>>,
     pub(super) scalar: Option<lustr_metadata_encoder::ScalarImport>,
@@ -115,7 +115,7 @@ impl Import {
             read_executable_crate(data, sdk)
                 .or_else(|| standard.and_then(|context| read_link_crate(data, context)).map(|leaf| (leaf, None)))
         } else {
-            read_scalar_crate(data, sdk).map(|leaf| (leaf, None))
+            read_link_crate(data, sdk).map(|leaf| (leaf, None))
         };
         let Some((leaf, projection)) = local else {
             if from_archive && !executable {
@@ -168,8 +168,7 @@ impl Import {
             return Err("extern metadata filename or generation changed".into());
         }
         let scalar = if executable { None } else {
-            Some(lustr_metadata_encoder::ScalarImport::from_leaf(&leaf)
-                .ok_or("library dependency is not a represented scalar leaf")?)
+            Some(lustr_metadata_encoder::ScalarImport::from_graph_node(&leaf))
         };
         let functions = leaf
             .functions

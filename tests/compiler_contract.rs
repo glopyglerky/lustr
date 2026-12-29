@@ -7666,3 +7666,51 @@ fn cargo_native_library_calls_narrow_imports_from_wide_functions() {
         assert_eq!(f.succeeds(label, &mut Command::new(exe)).stdout, b"42\n");
     }
 }
+
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_multihop_exports_retain_identity_through_library_consumers() {
+    let f = Fixture::new("multihop");
+    for (dir, name, dependency) in [
+        ("", "consumer", "[workspace]\n[dependencies]\nwrap={path='wrap'}"),
+        ("wrap/", "wrap", "[dependencies]\napi={path='../bridge', package='bridge'}"),
+        ("bridge/", "bridge", "[dependencies]\nbase={path='../leaf', package='leaf'}"),
+        ("leaf/", "leaf", ""),
+    ] {
+        f.source(&format!("{dir}Cargo.toml"), &format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n{dependency}\n"));
+    }
+    f.source("bridge/src/lib.rs", "#![no_std]\npub use base::LIMIT as MAX;\n");
+    f.source("wrap/src/lib.rs", "#![no_std]\npub use api::MAX as CAP;\npub fn current() -> u64 { api::MAX }\n");
+    let main = f.source("src/main.rs", "fn main() { println!(\"{} {}\", wrap::CAP, wrap::current()); }\n");
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    for (label, n) in [("first", 41), ("changed", 42)] {
+        f.source("leaf/src/lib.rs", &format!("#![no_std]\npub const LIMIT: u64 = {n};\n"));
+        f.succeeds(&format!("{label}-check"), f.native_cargo().args(["check", "--offline"]));
+        let built = f.succeeds(&format!("{label}-build"),
+            f.native_cargo().args(["build", "--offline", "--message-format=json"]));
+        let err = String::from_utf8_lossy(&built.stderr);
+        assert!(!err.contains("unused dependency"), "{err}");
+        let wrap = cargo_library_archive(&built, "wrap");
+        let leaf = cargo_library_archive(&built, "leaf");
+        let bridge = cargo_library_archive(&built, "bridge");
+        let reader = f.root.join("reader");
+        f.succeeds(&format!("{label}-compile"), Command::new(&sdk).env_remove("LD_LIBRARY_PATH")
+            .arg("--edition=2024").arg(&main)
+            .arg("--extern").arg(format!("wrap={}", wrap.display()))
+            .arg("--extern").arg(format!("wrap={}", wrap.with_extension("rmeta").display()))
+            .arg("-L").arg(format!("dependency={}", bridge.parent().unwrap().display()))
+            .arg("-L").arg(format!("dependency={}", leaf.parent().unwrap().display()))
+            .arg("-o").arg(&reader));
+        for (who, exe) in [("native", f.root.join("target/debug/consumer")), ("sdk", reader)] {
+            assert_eq!(f.succeeds(&format!("{label}-{who}"), &mut Command::new(exe)).stdout,
+                format!("{n} {n}\n").as_bytes());
+        }
+    }
+    f.source("wrap/src/lib.rs", "#![no_std]\npub fn current() -> u64 { leaf::LIMIT }\n");
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("hidden-{op}"), f.native_cargo().args([op, "--offline"]));
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{error}");
+        assert!(error.contains("leaf"), "{error}");
+    }
+}

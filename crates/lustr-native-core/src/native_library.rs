@@ -74,6 +74,7 @@ pub(crate) struct State {
 pub(crate) struct Completed {
     pub functions: Arc<Vec<Function>>,
     constant_inputs: Arc<BTreeSet<def::DiskDefId>>,
+    import_routes: Arc<BTreeSet<def::StableCrateHash>>,
     types: Option<Arc<completion::Types>>,
 }
 
@@ -155,6 +156,11 @@ impl State {
     pub(crate) fn constant_inputs(&self) -> impl Iterator<Item = def::DiskDefId> + '_ {
         self.completed.iter().filter(|(generation, _)| *generation == self.generation)
             .flat_map(|(_, definitions)| definitions.constant_inputs.iter().copied())
+    }
+
+    pub(crate) fn import_routes(&self) -> impl Iterator<Item = def::StableCrateHash> + '_ {
+        self.completed.iter().filter(|(generation, _)| *generation == self.generation)
+            .flat_map(|(_, definitions)| definitions.import_routes.iter().copied())
     }
 
     pub(crate) fn completed_types(&self) -> Option<&completion::Types> {
@@ -559,7 +565,13 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
     };
     let functions = completion::complete(completion::View {program:p,source,map,bodies:&bodies,identifier:&identifier},
         Some(&inventory), types.as_deref())?;
-    Ok(Completed { functions: Arc::new(functions), types, constant_inputs: Arc::new(constant_inputs) })
+    // An extern path can first cross a facade before reaching the original
+    // definition. Retain both the import route and the definition owner.
+    let import_routes = p.resolved.iter().flat_map(|tables| tables.executable_import_uses.iter().flatten())
+        .chain(&p.ast.constant_routes)
+        .filter_map(|id| p.imported_crates.get(id).copied()).collect();
+    Ok(Completed { functions: Arc::new(functions), types, constant_inputs: Arc::new(constant_inputs),
+        import_routes: Arc::new(import_routes) })
 }
 
 pub(super) fn remember(caches: &mut Caches, definitions: Completed, standard: bool) {

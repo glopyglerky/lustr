@@ -144,3 +144,39 @@ fn main() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn immediate_await_preserves_partial_moves_and_sibling_destruction() {
+    crate::pool::thread("async-partial-move")
+        .spawn(|| {
+            let source = r#"use std::{future::Future, task::{Context, Poll, Waker}};
+struct Ticket(u32);
+impl Drop for Ticket {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+struct Reply<T>(T, Ticket);
+impl<T> Reply<T> {
+    async fn into_value(self) -> T { core::future::ready(self.0).await }
+}
+fn main() {
+    let unused = Reply(Ticket(1), Ticket(2)).into_value();
+    println!("created");
+    drop(unused);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut task = Box::pin(Reply(Ticket(3), Ticket(4)).into_value());
+    let Poll::Ready(ticket) = task.as_mut().poll(&mut cx) else { panic!() };
+    println!("ready {}", ticket.0);
+    drop(ticket);
+}
+"#;
+            let expected = "created\ndrop 1\ndrop 2\ndrop 4\nready 3\ndrop 3\n";
+            exercise(&[
+                (source, Ok(expected)),
+                (&source.replace("core::future::ready", "std::future::ready"), Ok(expected)),
+                (&source.replace("core::future::ready(self.0).await", "let x = core::future::ready(self.0).await; self.0"), Err("L0301")),
+            ]);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

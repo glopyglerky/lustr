@@ -18,14 +18,14 @@ use crate::{
 
 use super::{ImportFailure, Installed, Stamp, imports::{Identity, Import}, macros::{HostMacros, MacroRequest}, stamp};
 
-struct ExecutableCrate {
+struct CargoCrate {
     input: ExecutableExtern,
     definitions: Import,
     archive: Option<(Stamp, Dependency)>,
 }
 
 pub(super) struct ExecutableImports {
-    crates: Vec<ExecutableCrate>,
+    crates: Vec<CargoCrate>,
     direct: usize,
     // Only owners of reexported declarations join the semantic environment.
     // Other transitive archives still participate in linking and validation.
@@ -60,8 +60,6 @@ impl ExecutableImports {
         let sdk = &installed.sdk;
         let standard = installed.standard.as_deref();
         let mut crates = Vec::new();
-        let mut indices = BTreeMap::new();
-        let mut searched = Vec::new();
         let macros = HostMacros::open(inputs, &installed.root, cwd)?;
         for input in inputs.iter().filter(|input| !input.is_host_macro()) {
             if let Some(archive) = &input.archive
@@ -72,47 +70,10 @@ impl ExecutableImports {
             let index = crate_index(crates.len())?;
             let definitions = Import::read_for_cargo(&input.metadata, sdk, standard, index,
                 &installed.metadata_reader, search_paths, linking)?;
-            if indices.insert(definitions.identity.clone(), crates.len()).is_some() {
-                return Err("duplicate Cargo extern crate identity".into());
-            }
-            crates.push(ExecutableCrate { input: input.clone(), definitions, archive: None });
+            crates.push(CargoCrate { input: input.clone(), definitions, archive: None });
         }
-        let direct = crates.len();
-        let mut index = 0;
-        while index < crates.len() {
-            for dependency in crates[index].definitions.dependencies.clone() {
-                if indices.contains_key(&dependency) { continue; }
-                let resolved = find_dependency(&dependency, search_paths, sdk, standard, crate_index(crates.len())?,
-                    linking, &mut searched)?;
-                indices.insert(dependency, crates.len());
-                crates.push(resolved);
-            }
-            index += 1;
-        }
-        require_acyclic(&crates, &indices)?;
-        let mut indirect = BTreeSet::new();
-        // Resolve raw crate numbers and definition slots only within this exact
-        // metadata graph. Persist the joined DefId alongside the binding so a
-        // changed owner invalidates callers even if the numeric slots coincide.
-        for from in 0..direct {
-            let pending = std::mem::take(&mut crates[from].definitions.pending_constants);
-            for (alias, dep, index) in pending {
-                let dependency = crates[from].definitions.dependencies.get(dep).ok_or("unknown constant dependency")?;
-                let owner = *indices.get(dependency).ok_or("missing constant dependency")?;
-                let facts = &crates[owner].definitions.facts;
-                let target = facts.constants.iter().find(|c| c.index == index)
-                    .ok_or("constant reexport does not name a public constant in the declared dependency")?;
-                if owner >= direct { indirect.insert(owner); }
-                let id = def::DefId { krate: facts.index, hash: target.hash };
-                Arc::get_mut(&mut crates[from].definitions.facts).ok_or("shared unresolved provider")?
-                    .imported_constants.push((alias, id));
-            }
-        }
-        for &index in &indirect {
-            Arc::get_mut(&mut crates[index].definitions.facts).ok_or("shared unresolved dependency")?
-                .transitive = true;
-        }
-
+        let MetadataGraph { mut crates, direct, indirect, searched } =
+            resolve_graph(crates, installed, search_paths, linking, false)?;
         let mut objects = Vec::new();
         let mut import_llvm = false;
         let mut defined = BTreeSet::new();
@@ -196,7 +157,7 @@ impl ExecutableImports {
         (0..self.direct).chain(self.indirect.iter().copied()).map(|i| &self.crates[i].definitions)
     }
 
-    fn direct_crates(&self) -> &[ExecutableCrate] {
+    fn direct_crates(&self) -> &[CargoCrate] {
         &self.crates[..self.direct]
     }
 
@@ -223,12 +184,116 @@ impl ExecutableImports {
     }
 }
 
+// Use the same graph and identity checks for libraries and executables.
+// A library needs metadata and dependency stamps, never archived code.
+struct MetadataGraph {
+    crates: Vec<CargoCrate>,
+    direct: usize,
+    indirect: BTreeSet<usize>,
+    searched: Vec<(PathBuf, Option<Stamp>)>,
+}
+
+fn resolve_graph(
+    mut crates: Vec<CargoCrate>, installed: &Installed, search_paths: &[PathBuf],
+    linking: bool, library: bool,
+) -> Result<MetadataGraph, String> {
+    let sdk = &installed.sdk;
+    let standard = installed.standard.as_deref();
+    let mut indices = BTreeMap::new();
+    let mut searched = Vec::new();
+    for (index, item) in crates.iter().enumerate() {
+        if indices.insert(item.definitions.identity.clone(), index).is_some() {
+            return Err("duplicate Cargo extern crate identity".into());
+        }
+    }
+    let direct = crates.len();
+    let mut index = 0;
+    while index < crates.len() {
+        for dependency in crates[index].definitions.dependencies.clone() {
+            if indices.contains_key(&dependency) { continue; }
+            let resolved = find_dependency(&dependency, search_paths, sdk, standard, crate_index(crates.len())?,
+                linking, library, &mut searched)?;
+            indices.insert(dependency, crates.len());
+            crates.push(resolved);
+        }
+        index += 1;
+    }
+    require_acyclic(&crates, &indices)?;
+    let mut stable = BTreeSet::new();
+    for entry in &crates {
+        if !stable.insert(entry.definitions.facts.stable) {
+            return Err("duplicate Cargo stable crate identity".into());
+        }
+    }
+    let mut indirect = BTreeSet::new();
+    // Resolve raw crate numbers and definition slots only within this exact
+    // metadata graph. Persist the joined DefId alongside the binding so a
+    // changed owner invalidates callers even if the numeric slots coincide.
+    for from in 0..direct {
+        let pending = std::mem::take(&mut crates[from].definitions.pending_constants);
+        for (alias, dep, index) in pending {
+            let dependency = crates[from].definitions.dependencies.get(dep).ok_or("unknown constant dependency")?;
+            let owner = *indices.get(dependency).ok_or("missing constant dependency")?;
+            let facts = &crates[owner].definitions.facts;
+            let target = facts.constants.iter().find(|c| c.index == index)
+                .ok_or("constant reexport does not name a public constant in the declared dependency")?;
+            if owner >= direct { indirect.insert(owner); }
+            let id = def::DefId { krate: facts.index, hash: target.hash };
+            Arc::get_mut(&mut crates[from].definitions.facts).ok_or("shared unresolved provider")?
+                .imported_constants.push((alias, id));
+        }
+    }
+    for &index in &indirect {
+        Arc::get_mut(&mut crates[index].definitions.facts).ok_or("shared unresolved dependency")?
+            .transitive = true;
+    }
+    Ok(MetadataGraph { crates, direct, indirect, searched })
+}
+
+pub(super) fn library_graph(
+    inputs: &[ExternMetadata], installed: &Installed, search: &[PathBuf],
+) -> Result<super::libraries::LibraryImports, ImportFailure> {
+    let mut entries = Vec::new();
+    for input in inputs {
+        let id = crate_index(entries.len())?;
+        let definitions = Import::read_for_library_at(input, installed, search, id,
+            &installed.sdk, installed.standard.as_deref())?;
+        let input = ExecutableExtern { metadata: input.clone(), archive: None };
+        entries.push(CargoCrate { input, definitions, archive: None });
+    }
+    let MetadataGraph { crates, direct, indirect, searched } =
+        resolve_graph(entries, installed, search, false, true)?;
+    Ok(super::libraries::LibraryImports {
+        crates: crates.into_iter().map(|entry| entry.definitions).collect(),
+        direct, indirect, searched,
+    })
+}
+
+pub(super) fn mount_owners<'a>(
+    owners: impl Iterator<Item = &'a Import>, tables: &mut ResolvedTables, interner: &Interner,
+) -> Result<(), Diag> {
+    tables.executable_import_uses = Some(BTreeSet::new());
+    let mut deferred = Vec::new();
+    for owner in owners {
+        let root = owner.mount_owner(tables, interner)?;
+        if !owner.facts.imported_constants.is_empty() {
+            deferred.push((root, &owner.facts.imported_constants));
+        }
+    }
+    for (root, aliases) in deferred {
+        for (alias, id) in aliases {
+            Import::mount_export(tables, interner, root, alias, *id)?;
+        }
+    }
+    Ok(())
+}
+
 fn crate_index(count: usize) -> Result<def::CrateId, String> {
     if count >= 4096 { return Err("too many Cargo crate identities".into()); }
     Ok(def::CrateId(count as u32 + 1))
 }
 
-fn search_stamp(path: &Path) -> Result<Option<Stamp>, String> {
+pub(super) fn search_stamp(path: &Path) -> Result<Option<Stamp>, String> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("inspect Cargo metadata {}: {error}", path.display())),
@@ -238,14 +303,14 @@ fn search_stamp(path: &Path) -> Result<Option<Stamp>, String> {
 
 fn find_dependency(
     dependency: &Identity, search_paths: &[PathBuf], sdk: &Sdk, standard: Option<&Sdk>, index: def::CrateId,
-    linking: bool, searched: &mut Vec<(PathBuf, Option<Stamp>)>,
-) -> Result<ExecutableCrate, String> {
+    linking: bool, library: bool, searched: &mut Vec<(PathBuf, Option<Stamp>)>,
+) -> Result<CargoCrate, String> {
     // A crate's original filename suffix must remain within one search dir.
     if !dependency.suffix.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)) {
         return Err("invalid Cargo dependency metadata filename".into());
     }
     let stem = format!("lib{}{}", dependency.name, dependency.suffix);
-    let mut found: Option<ExecutableCrate> = None;
+    let mut found: Option<CargoCrate> = None;
     let mut directories = BTreeSet::new();
     for directory in search_paths {
         if !directories.insert(directory) { continue; }
@@ -259,20 +324,20 @@ fn find_dependency(
             searched.push((path.clone(), before));
             if !present { continue; }
             let metadata = ExternMetadata { alias: dependency.name.clone(), artifact: path.clone() };
-            let Ok(definitions) = Import::read(&metadata, sdk, standard, index, true) else { continue; };
+            let Ok(definitions) = Import::read(&metadata, sdk, standard, index, !library) else { continue; };
             if &definitions.identity != dependency { continue; }
             if found.is_some() {
                 return Err(format!("multiple Cargo metadata files match {}", dependency.name));
             }
             let input = ExecutableExtern { metadata, archive: linking.then(|| path.with_extension("rlib")) };
-            found = Some(ExecutableCrate { input, definitions, archive: None });
+            found = Some(CargoCrate { input, definitions, archive: None });
             break;
         }
     }
     found.ok_or_else(|| format!("no matching Cargo metadata for transitive crate {}", dependency.name))
 }
 
-fn require_acyclic(crates: &[ExecutableCrate], indices: &BTreeMap<Identity, usize>) -> Result<(), String> {
+fn require_acyclic(crates: &[CargoCrate], indices: &BTreeMap<Identity, usize>) -> Result<(), String> {
     let mut entered = vec![false; crates.len()];
     let mut complete = vec![false; crates.len()];
     for root in 0..crates.len() {
@@ -351,20 +416,7 @@ impl Definitions for ExecutableImports {
     }
 
     fn mount(&self, tables: &mut ResolvedTables, interner: &Interner) -> Result<(), Diag> {
-        tables.executable_import_uses = Some(BTreeSet::new());
-        let mut deferred = Vec::new();
-        for owner in self.owners() {
-            let root = owner.mount_owner(tables, interner)?;
-            if !owner.facts.imported_constants.is_empty() {
-                deferred.push((root, &owner.facts.imported_constants));
-            }
-        }
-        for (root, aliases) in deferred {
-            for (alias, id) in aliases {
-                Import::mount_export(tables, interner, root, alias, *id)?;
-            }
-        }
-        Ok(())
+        mount_owners(self.owners(), tables, interner)
     }
 
     fn install(&self, program: &mut Program) -> Result<(), Vec<Diag>> {

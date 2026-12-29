@@ -526,18 +526,18 @@ impl Owner {
             // A folded imported constant leaves no call or relocation.
             // Carry its checked dependency into linting and the metadata SDK.
             let used: std::collections::BTreeSet<_> = functions.iter().flat_map(|f| f.calls().iter().copied())
-                .chain(state.constant_inputs()).map(|id| id.krate).collect();
+                .chain(state.constant_inputs()).map(|id| id.krate).chain(state.import_routes()).collect();
             let base = if state.standard {
                 self.installed.standard.as_deref().ok_or("standard metadata SDK receipt is not installed")?
             } else { &self.installed.sdk };
             let mut context = None;
             let mut unused = Vec::new();
-            for dependency in self.imported.iter().flat_map(|group| &group.crates) {
+            for (i, dependency) in self.imported.iter().flat_map(|group| &group.crates).enumerate() {
                 if used.contains(&dependency.facts.stable) {
                     context.get_or_insert_with(|| base.clone()).add_scalar_import(
                         dependency.scalar.as_ref().ok_or("library dependency has no checked scalar interface")?
                     ).ok_or("library dependency identity conflicts with the SDK")?;
-                } else {
+                } else if self.imported.as_ref().is_some_and(|group| i < group.direct) {
                     unused.push(dependency.facts.alias.clone());
                 }
             }
@@ -674,7 +674,7 @@ impl Owner {
             && (self.imported.is_none() || response.code == 0 || import_used) {
             // Completed scalar bodies expose every reference to an admitted
             // dependency as an actual checked call edge.
-            let unused = unused_aliases.unwrap_or_else(|| self.imported.iter().flat_map(|group| &group.crates)
+            let unused = unused_aliases.unwrap_or_else(|| self.imported.iter().flat_map(|group| group.direct_crates())
                 .filter(|_| !import_used).map(|imported| imported.facts.alias.clone()).collect());
             let lint=json!({"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":unused});
             response.stderr.insert_str(0,&format!("{lint}\n"));

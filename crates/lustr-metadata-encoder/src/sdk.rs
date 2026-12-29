@@ -40,7 +40,13 @@ pub struct ScalarImport {
 impl ScalarImport {
     pub fn from_leaf(leaf: &ScalarCrate<'_>) -> Option<Self> {
         if !leaf.dependencies.is_empty() { return None; }
-        Some(Self {
+        Some(Self::from_graph_node(leaf))
+    }
+
+    /// The graph owner must bind the complete dependency list before this
+    /// interface can supply identities to the consumer's metadata context.
+    pub fn from_graph_node(leaf: &ScalarCrate<'_>) -> Self {
+        Self {
             dependency: SdkDependency {
                 name: leaf.name.into(), hash: leaf.svh, host_hash: None,
                 kind: 2, is_private: false, extra_filename: leaf.filename_suffix.into(),
@@ -51,7 +57,7 @@ impl ScalarImport {
             functions: leaf.functions.iter().map(|function| NativeId {
                 krate: leaf.stable_id, path: function.path_hash,
             }).collect(),
-        })
+        }
     }
 }
 

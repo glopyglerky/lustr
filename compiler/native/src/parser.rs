@@ -4758,6 +4758,23 @@ impl<'a> Parser<'a> {
         keep
     }
 
+    // Keep an immediate Ready in the same poll. Splitting this expression
+    // into a child and a continuation would capture the entire parent after
+    // moving a field into the child. The inline lowering below still calls
+    // the original constructor and requires the concrete Ready<T> type.
+    fn inline_ready_await(&self, expr: ExprId) -> bool {
+        let Expr::Await(value) = *self.ast.expr(expr) else { return false };
+        let Expr::Call { callee, args } = self.ast.expr(value) else { return false };
+        let Expr::Path(path) = self.ast.expr(*callee) else { return false };
+        let path = match path.as_slice() {
+            [root, rest @ ..] if self.interner.get(root.name) == "::" => rest,
+            other => other,
+        };
+        matches!(path, [root, module, function]
+            if args.len() == 1 && matches!(self.interner.get(root.name), "std" | "core")
+                && self.interner.get(module.name) == "future" && self.interner.get(function.name) == "ready")
+    }
+
     // Split statement and tail awaits from right to left.
     // A continuation returns the next frame, except the last one which
     // returns the user's output. Only the outer thunk runs on first poll.
@@ -4793,6 +4810,7 @@ impl<'a> Parser<'a> {
                 None if tail_attrs.is_empty() && tail.is_some() => tail.unwrap(),
                 _ => continue,
             };
+            if tail == Some(expr) && self.inline_ready_await(expr) { continue; }
             // A unary call evaluates its callee *before* the argument.
             // Save that value in the prefix and keep the call itself in
             // the continuation: the child may reassign a fn pointer.

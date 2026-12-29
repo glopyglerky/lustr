@@ -3203,10 +3203,10 @@ index 670e98a505fa95b002d15457fbe55e717334133c..26f7676107e48bd71a7efe35aa2c6323
          self.anon_consts.append(&mut o.anon_consts);
 diff --git a/src/async_method_tests.rs b/src/async_method_tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..13e389154f4641732f8c68e5de6f181e5fbb61f4
+index 0000000000000000000000000000000000000000..5d70983fa99d20eb91233a73c06c370471a515f2
 --- /dev/null
 +++ b/src/async_method_tests.rs
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,182 @@
 +use crate::driver::{self, Cmd, Request, Session, SessionKey};
 +use std::{fs, path::PathBuf, process::Command};
 +
@@ -3348,6 +3348,42 @@ index 0000000000000000000000000000000000000000..13e389154f4641732f8c68e5de6f181e
 +}
 +"#;
 +            exercise(&[(source, Ok("created\ndrop 1\nwaiting\ndrop 2\n42\n"))]);
++        })
++        .unwrap()
++        .join()
++        .unwrap();
++}
++
++#[test]
++fn immediate_await_preserves_partial_moves_and_sibling_destruction() {
++    crate::pool::thread("async-partial-move")
++        .spawn(|| {
++            let source = r#"use std::{future::Future, task::{Context, Poll, Waker}};
++struct Ticket(u32);
++impl Drop for Ticket {
++    fn drop(&mut self) { println!("drop {}", self.0); }
++}
++struct Reply<T>(T, Ticket);
++impl<T> Reply<T> {
++    async fn into_value(self) -> T { core::future::ready(self.0).await }
++}
++fn main() {
++    let unused = Reply(Ticket(1), Ticket(2)).into_value();
++    println!("created");
++    drop(unused);
++    let mut cx = Context::from_waker(Waker::noop());
++    let mut task = Box::pin(Reply(Ticket(3), Ticket(4)).into_value());
++    let Poll::Ready(ticket) = task.as_mut().poll(&mut cx) else { panic!() };
++    println!("ready {}", ticket.0);
++    drop(ticket);
++}
++"#;
++            let expected = "created\ndrop 1\ndrop 2\ndrop 4\nready 3\ndrop 3\n";
++            exercise(&[
++                (source, Ok(expected)),
++                (&source.replace("core::future::ready", "std::future::ready"), Ok(expected)),
++                (&source.replace("core::future::ready(self.0).await", "let x = core::future::ready(self.0).await; self.0"), Err("L0301")),
++            ]);
 +        })
 +        .unwrap()
 +        .join()
@@ -21812,7 +21848,7 @@ index 20f43a0f0b85fac8b27e4569d433f3cf101f05eb..a90da0ec50b3f2c573552888eef8196c
 +    protocol::finish(result, false, &req.out, &run_args)
 +}
 diff --git a/src/parser.rs b/src/parser.rs
-index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d6167d44156c 100644
+index 804532cf1694c50fff28771d72bde34d998afb59..b5db5768f19ebd55095a6827a70f6291f9845194 100644
 --- a/src/parser.rs
 +++ b/src/parser.rs
 @@ -5,7 +5,7 @@
@@ -22658,7 +22694,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
                  let anchored = matches!(self.peek(), Tok::Crate | Tok::Super | Tok::SelfLower | Tok::PathSep);
                  let path = self.path(false)?;
                  if self.peek() == Tok::DotDotEq || self.peek() == Tok::DotDot {
-@@ -4461,6 +4623,269 @@ impl<'a> Parser<'a> {
+@@ -4461,6 +4623,287 @@ impl<'a> Parser<'a> {
          self.push_expr(Expr::Closure { is_move: false, is_async: false, params, ret: None, body }, span)
      }
  
@@ -22797,6 +22833,23 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
 +        keep
 +    }
 +
++    // Keep an immediate Ready in the same poll. Splitting this expression
++    // into a child and a continuation would capture the entire parent after
++    // moving a field into the child. The inline lowering below still calls
++    // the original constructor and requires the concrete Ready<T> type.
++    fn inline_ready_await(&self, expr: ExprId) -> bool {
++        let Expr::Await(value) = *self.ast.expr(expr) else { return false };
++        let Expr::Call { callee, args } = self.ast.expr(value) else { return false };
++        let Expr::Path(path) = self.ast.expr(*callee) else { return false };
++        let path = match path.as_slice() {
++            [root, rest @ ..] if self.interner.get(root.name) == "::" => rest,
++            other => other,
++        };
++        matches!(path, [root, module, function]
++            if args.len() == 1 && matches!(self.interner.get(root.name), "std" | "core")
++                && self.interner.get(module.name) == "future" && self.interner.get(function.name) == "ready")
++    }
++
 +    // Split statement and tail awaits from right to left.
 +    // A continuation returns the next frame, except the last one which
 +    // returns the user's output. Only the outer thunk runs on first poll.
@@ -22832,6 +22885,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
 +                None if tail_attrs.is_empty() && tail.is_some() => tail.unwrap(),
 +                _ => continue,
 +            };
++            if tail == Some(expr) && self.inline_ready_await(expr) { continue; }
 +            // A unary call evaluates its callee *before* the argument.
 +            // Save that value in the prefix and keep the call itself in
 +            // the continuation: the child may reassign a fn pointer.
@@ -22928,7 +22982,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
      fn closure_expr(&mut self, start: Span) -> PResult<ExprId> {
          let is_move = self.eat(Tok::Move);
          let mut params: Vec<ClosureParam> = Vec::new();
-@@ -4489,7 +4914,10 @@ impl<'a> Parser<'a> {
+@@ -4489,7 +4932,10 @@ impl<'a> Parser<'a> {
          if ret.is_some() && self.peek() != Tok::LBrace {
              return Err(syntax(self.span(), "expected `{` after the closure return type"));
          }
@@ -22940,7 +22994,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
          let span = start.to(self.prev_span());
          Ok(self.push_expr(Expr::Closure { is_move, is_async: false, params, ret, body }, span))
      }
-@@ -4799,6 +5227,11 @@ impl<'a> Parser<'a> {
+@@ -4799,6 +5245,11 @@ impl<'a> Parser<'a> {
                          continue;
                      }
                      if self.peek() == Tok::Await {
@@ -22952,7 +23006,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
                          if self.cfg_syntax {
                              self.bump();
                              continue;
-@@ -4982,7 +5415,7 @@ impl<'a> Parser<'a> {
+@@ -4982,7 +5433,7 @@ impl<'a> Parser<'a> {
                      // `match`, a loop, `const { .. }`) ends the arm at its
                      // `}` and needs no `,`, as in rustc; a `.` or `?`
                      // after it continues one expression that does.
@@ -22961,7 +23015,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
                      let const_block = self.peek() == Tok::Const && self.peek_at(1) == Tok::LBrace;
                      let mut block_body =
                          labeled || const_block || matches!(self.peek(), Tok::LBrace | Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For);
-@@ -5233,10 +5666,10 @@ impl<'a> Parser<'a> {
+@@ -5233,10 +5684,10 @@ impl<'a> Parser<'a> {
                  let val = if self.can_start_expr() { Some(self.expr()?) } else { None };
                  Expr::Return(val)
              }
@@ -22974,7 +23028,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
                  self.expect(Tok::Colon, "`:` after a label")?;
                  let label = Label { name, span };
                  return self.block_like_labeled(Some(label), inner_ok);
-@@ -5267,7 +5700,18 @@ impl<'a> Parser<'a> {
+@@ -5267,7 +5718,18 @@ impl<'a> Parser<'a> {
                      return self.closure_expr(start);
                  }
              }
@@ -22994,7 +23048,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
              Tok::Const => {
                  self.bump();
                  if self.peek() == Tok::LBrace {
-@@ -5309,7 +5753,7 @@ impl<'a> Parser<'a> {
+@@ -5309,7 +5771,7 @@ impl<'a> Parser<'a> {
                  self.bump();
                  Expr::Underscore
              }
@@ -23003,7 +23057,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
                  if self.peek_at(1) == Tok::Bang {
                      return self.macro_call();
                  }
-@@ -5353,10 +5797,10 @@ impl<'a> Parser<'a> {
+@@ -5353,10 +5815,10 @@ impl<'a> Parser<'a> {
      /// An optional label after `break` or `continue` (no colon follows it there).
      fn break_label(&mut self) -> Option<Label> {
          match self.peek() {
@@ -23016,7 +23070,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
                  Some(Label { name, span })
              }
              _ => None,
-@@ -5460,7 +5904,7 @@ impl<'a> Parser<'a> {
+@@ -5460,7 +5922,7 @@ impl<'a> Parser<'a> {
      /// True at a `std::mem::offset_of!` or `core::mem::offset_of!` path call.
      fn at_offset_of_path(&self) -> bool {
          let name_at = |j: usize| match self.toks.get(j).map(|t| t.tok) {
@@ -23025,7 +23079,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
              _ => None,
          };
          matches!(name_at(self.pos), Some("std" | "core"))
-@@ -5482,7 +5926,7 @@ impl<'a> Parser<'a> {
+@@ -5482,7 +5944,7 @@ impl<'a> Parser<'a> {
          let mut last_text = String::new();
          loop {
              match self.peek() {
@@ -23034,7 +23088,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
                      last_text = self.interner.get(s).to_string();
                      self.bump();
                  }
-@@ -5497,7 +5941,7 @@ impl<'a> Parser<'a> {
+@@ -5497,7 +5959,7 @@ impl<'a> Parser<'a> {
          }
          self.expect(Tok::Bang, "`!` after a macro name")?;
          // A definition names the macro before its group.
@@ -23043,7 +23097,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
              self.bump();
          }
          let close_of = |t: Tok| match t {
-@@ -5642,7 +6086,7 @@ impl<'a> Parser<'a> {
+@@ -5642,7 +6104,7 @@ impl<'a> Parser<'a> {
                      if self.peek() == close {
                          break;
                      }
@@ -23052,7 +23106,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
                          && self.peek_at(1) == Tok::Eq
                      {
                          let name_span = self.bump().span;
-@@ -5842,6 +6286,10 @@ fn macro_error(span: Span) -> Diag {
+@@ -5842,6 +6304,10 @@ fn macro_error(span: Span) -> Diag {
  }
  
  #[cfg(test)]
@@ -23063,7 +23117,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..44b7c3c274c19068eae3fc614795d616
  mod tests {
      use super::*;
      use crate::diag::FileId;
-@@ -5894,16 +6342,21 @@ mod tests {
+@@ -5894,16 +6360,21 @@ mod tests {
      /// the error is L9001, not a parser stack overflow (fx-parsehang).
      #[test]
      fn right_recursion_depth_cap() {
