@@ -5875,12 +5875,10 @@ impl FnGen<'_, '_> {
                     // Overflow checks off: wrapping math in uint64_t (no C signed
                     // overflow), truncated to the type by the cast.
                     Add | Sub | Mul if !checks => format!("(({c})((uint64_t)({a}) {} (uint64_t)({b})))", op.symbol()),
-                    // A closed proof excludes underflow on an unsigned
-                    // debit and both exceptional cases on division. Keep
-                    // the operation in its Rust operand type, including
-                    // when a C literal would otherwise promote it.
-                    Sub if !i.signed() && self.p.totality.get().is_some() =>
-                        format!("(({c})(({c})({a}) - ({c})({b})))"),
+                    // Verified unsigned credits and debits fit their type.
+                    // Keep operands at their Rust width even for C literals.
+                    Add | Sub if !i.signed() && self.p.totality.get().is_some() =>
+                        format!("(({c})(({c})({a}) {} ({c})({b})))", op.symbol()),
                     Div | Rem if self.p.totality.get().is_some() =>
                         format!("(({c})(({c})({a}) {} ({c})({b})))", op.symbol()),
                     Add => format!("lust_add_{f}({a}, {b}, {loc})"),

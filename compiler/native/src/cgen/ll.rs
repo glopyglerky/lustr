@@ -1504,10 +1504,10 @@ impl FnGen<'_, '_> {
                 let inst = match (op, float) {
                     (Add, false) if !self.p.overflow_checks && at != CTy::Bool => "add",
                     (Sub, false) if !self.p.overflow_checks && at != CTy::Bool => "sub",
-                    // Verified unsigned debits and countdown steps cannot
-                    // underflow. The proof is reset on every retained edit.
-                    (Sub, false) if matches!(at, CTy::Int(i) if !i.signed())
-                        && self.p.totality.get().is_some() => "sub",
+                    // Totality covers unsigned reservations, debits and
+                    // counted steps. Every retained edit resets this proof.
+                    (Add | Sub, false) if matches!(at, CTy::Int(i) if !i.signed())
+                        && self.p.totality.get().is_some() => if *op == Add { "add" } else { "sub" },
                     (Mul, false) if !self.p.overflow_checks && at != CTy::Bool => "mul",
                     (Add, true) => "fadd",
                     (Sub, true) => "fsub",
