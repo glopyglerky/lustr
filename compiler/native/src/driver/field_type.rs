@@ -4,6 +4,11 @@
 extern crate alloc;
 use self::alloc::{boxed::Box, vec::Vec};
 
+/// A struct with a value-namespace constructor. Braced structs have none.
+/// A zero-field tuple still takes parentheses and is distinct from a unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructCtor { Tuple, Unit }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FieldType {
     Scalar(super::ScalarType),

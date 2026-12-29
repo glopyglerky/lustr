@@ -8639,3 +8639,70 @@ pub fn take(value: Quantity) -> Bytes { value ^ 19 }
         f.compare_library_readers(name, "policy", "model", &main, &exe, b"42\n");
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_struct_constructors_preserve_type_value_and_field_identity() {
+    let f = Fixture::new("struct-constructors");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = "policy/src/lib.rs";
+    let source = r#"#![no_std]
+pub struct Number(pub u64);
+pub struct Grant<T>(pub T, pub bool);
+pub struct Ticket;
+pub struct Empty();
+pub struct Envelope { pub grant: Grant<Number>, pub ticket: Ticket }
+"#;
+    let app = r#"use model::{Grant, Number, Ticket};
+fn main() {
+    let token: Ticket = Ticket;
+    let zero = model::Empty();
+    let input = model::Envelope { grant: Grant(Number(42u64), true), ticket: token };
+    let Grant(value, allowed) = input.grant;
+    println!("{} {}", value.0, allowed);
+}
+"#;
+    f.source(provider, source);
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 true\n");
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    let reify = f.source("reify.rs", r#"const BASE: model::Number = model::Number(41);
+fn main() {
+    let wrap: fn(u64) -> model::Number = model::Number;
+    let grant: fn(model::Number, bool) -> model::Grant<model::Number> = model::Grant;
+    let val = grant(wrap(BASE.0 + 1), true);
+    println!("{} {}", val.0.0, val.1);
+}
+"#);
+    let archive = f.root.join("libpolicy.rlib");
+    let mut publish = f.command("rustc");
+    publish.env("LUSTR_DENY_RUST_DRIVER", "1").args([
+        "--crate-name", "policy", "--crate-type=rlib", "--edition=2024",
+        "-Zembed-metadata=yes", "-Cembed-bitcode=no", "--emit=link", provider, "-o",
+    ]).arg(&archive);
+    f.succeeds("embedded", &mut publish);
+    assert!(!archive.with_extension("rmeta").exists());
+    let reified = f.root.join("reified");
+    f.succeeds("sdk-constructor-pointer", Command::new(sdk).env_remove("LD_LIBRARY_PATH").arg("--edition=2024")
+        .arg("--extern").arg(format!("model={}", archive.display())).arg(&reify).arg("-o").arg(&reified));
+    assert_eq!(f.succeeds("sdk-reified", &mut Command::new(&reified)).stdout, b"42 true\n");
+    for (label, bad) in [
+        ("private", source.replace("Number(pub u64)", "Number(u64)")),
+        ("wrong-type", source.replace("Number(pub u64)", "Number(pub u32)")),
+        ("no-constructor", source.replace("struct Ticket;", "struct Ticket {}")),
+    ] {
+        f.source(provider, &bad);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            assert_eq!(out.status.code(), Some(101));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("main.rs") && !err.contains("Unintegrated"), "{err}");
+        }
+    }
+    f.source(provider, &source.replace("Number(pub u64)", "Number(pub u32)"));
+    f.source("src/main.rs", &app.replace("42u64", "17u32"));
+    f.compare_library_readers("edited", "policy", "model", &main, &exe, b"17 true\n");
+}

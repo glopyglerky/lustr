@@ -77,7 +77,8 @@ pub struct TransferDefinition {
 /// scalar identities all participate in the retained declaration generation.
 #[derive(PartialEq, Eq)]
 pub struct RecordDefinition {
-    /// None is a named record. Unit enums keep their original variant order.
+    pub constructor: Option<StructCtor>,
+    /// Unit enums keep their original variant order.
     pub variants: Option<Vec<String>>,
     pub module: Option<(String, def::DefPathHash, bool)>,
     pub name: String,
@@ -91,7 +92,7 @@ pub struct RecordDefinition {
 
 #[path = "field_type.rs"]
 mod field_type;
-pub use field_type::{FieldType, linear_transfer};
+pub use field_type::{FieldType, StructCtor, linear_transfer};
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a
 /// shared reference. A missing implementation is itself a fact.

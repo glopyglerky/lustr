@@ -98,7 +98,7 @@ pub struct UnitVariant {
 
 impl Record {
     fn width(&self) -> usize {
-        1 + self.fields.len() + self.parameters.len() + self.variants.as_ref().map_or(0, |vs| 2 * vs.len())
+        1 + usize::from(self.constructor.is_some()) + self.fields.len() + self.parameters.len() + self.variants.as_ref().map_or(0, |vs| 2 * vs.len())
     }
 }
 
@@ -166,9 +166,10 @@ fn valid_transfer(
 }
 
 /// A public nominal definition. Some(variants) is a fieldless enum,
-/// including an empty enum. None denotes a named struct.
+/// including an empty enum. Structs may also have a constructor value.
 #[derive(Clone, Debug)]
 pub struct Record {
+    pub constructor: Option<StructCtor>,
     pub variants: Option<Vec<UnitVariant>>,
     pub docs: Vec<DocComment>,
     pub definition: NamedDefinition,
@@ -187,7 +188,7 @@ pub struct RecordField {
 
 #[path = "../../../compiler/native/src/driver/field_type.rs"]
 mod field_type;
-pub use field_type::FieldType;
+pub use field_type::{FieldType, StructCtor};
 
 const MAX_FIELD_NODES: usize = 65_535;
 const MAX_FIELD_DEPTH: usize = 64;
@@ -732,6 +733,11 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         let mut field_names = BTreeSet::new();
         let mut previous = item.name_span.hi;
         let mut param_names = BTreeSet::new();
+        if record.constructor.is_some() && (record.variants.is_some()
+            || record.constructor == Some(StructCtor::Unit) && !record.fields.is_empty()
+            || record.fields.len() > u16::MAX as usize) {
+            return Err(failure("invalid struct constructor shape"));
+        }
         if let Some(variants) = &record.variants {
             if !record.parameters.is_empty() || !record.fields.is_empty() {
                 return Err(failure("invalid unit enum declaration"));
@@ -756,10 +762,16 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             }
             previous = param.span.hi;
         }
-        for field in &record.fields {
+        for (index, field) in record.fields.iter().enumerate() {
             check_docs(&field.docs, previous, field.definition.name_span.lo, file)?;
             let field = &field.definition;
-            if !named_in(field, file) || !field_names.insert(&field.name)
+            let valid = if record.constructor == Some(StructCtor::Tuple) {
+                field.name == format!("{index}") && field.span.file == file && field.name_span.file == file
+                    && field.span.lo == field.name_span.lo && field.span.lo < field.name_span.hi
+                    && field.name_span.hi <= field.span.hi
+                    && source(file).and_then(|s| s.get(field.span.lo as usize..field.span.hi as usize)).is_some()
+            } else { named_in(field, file) };
+            if !valid || !field_names.insert(&field.name)
                 || field.span.lo < previous || field.span.hi > item.span.hi
             {
                 return Err(failure("field identity, span or order differs from its struct"));

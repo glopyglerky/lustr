@@ -3,7 +3,7 @@
 use super::{Array, Context};
 use crate::identity::{function_path_hash, lifetime_path_hash, sole_impl_hash, type_path_hash, unit_constructor_hash};
 use crate::upstream::{codec::Encoder, odht_writer::HashTableOwned};
-use crate::{NamedDefinition, ProjectionFamily, ProjectionReferent, Record, Sdk, Span};
+use crate::{StructCtor, NamedDefinition, ProjectionFamily, ProjectionReferent, Record, Sdk, Span};
 use alloc::{string::String, vec::Vec};
 
 const RECEIVER: u32 = 1;
@@ -159,7 +159,12 @@ fn record_header(cx: &mut Context, id: u32, record: &Record, seed: u64, parent: 
     }
     cx.opaque.emit_usize(1);
     cx.def(id); // A struct is its own sole variant.
-    cx.opaque.emit_u8(0); // Named fields give no value-namespace constructor.
+    if let Some(ctor) = record.constructor {
+        cx.opaque.emit_raw_bytes(&[1, ctor as u8]);
+        cx.def(id + record.width() as u32 - 1);
+    } else {
+        cx.opaque.emit_u8(0);
+    }
     cx.symbol(&record.definition.name);
     cx.opaque.emit_raw_bytes(&[1, 0]); // VariantDiscr::Relative(0)
     cx.opaque.emit_usize(record.fields.len());
@@ -173,7 +178,8 @@ fn record_header(cx: &mut Context, id: u32, record: &Record, seed: u64, parent: 
         cx.opaque.emit_raw_bytes(&[0, 1, 0]); // unrestricted mutation, Safe, no default
     }
     cx.opaque.emit_raw_bytes(&[0, 0]); // Untainted, exhaustive.
-    cx.opaque.emit_raw_bytes(&[4, 0]); // AdtFlags::IS_STRUCT
+    // IS_STRUCT | HAS_CTOR
+    cx.opaque.emit_raw_bytes(&[if record.constructor.is_some() { 12 } else { 4 }, 0]);
     default_repr(cx, seed);
     cx.opaque.emit_usize(record.parameters.len());
 }
@@ -342,7 +348,7 @@ pub(super) fn encode_records(
         let seed = root.wrapping_mul(3).wrapping_add(path(record));
         (slot, seed, record, record.definition.span.file.checked_sub(1).map_or(0, |i| first_module + i))
     }).collect::<Vec<_>>();
-    for record in records {
+    for (ordinal, record) in records.iter().enumerate() {
         let index = id as usize;
         let hash = path(record);
         if path_map.insert(&hash, &id).is_some() {
@@ -403,8 +409,71 @@ pub(super) fn encode_records(
             id += record.width() as u32;
             continue;
         }
-        // Variant index zero, relative discriminant zero, no ctor, exhaustive.
-        cx.fact("variant_data", index, |cx| cx.opaque.emit_raw_bytes(&[0, 1, 0, 0, 0]));
+        let ty = cx.node(|cx| record_type(cx, id, record, seed, parent));
+        cx.table("type_of").set_position(index, ty);
+        let ctor = id + record.width() as u32 - 1;
+        cx.fact("variant_data", index, |cx| {
+            cx.opaque.emit_raw_bytes(&[0, 1, 0]); // variant zero, relative discriminant
+            if let Some(kind) = record.constructor {
+                cx.opaque.emit_raw_bytes(&[1, kind as u8]);
+                cx.local_def(ctor);
+            } else {
+                cx.opaque.emit_u8(0);
+            }
+            cx.opaque.emit_bool(false);
+        });
+        if let Some(kind) = record.constructor {
+            let path = unit_constructor_hash(hash);
+            if path_map.insert(&path, &ctor).is_some() {
+                return Err("metadata struct constructor identity collision".into());
+            }
+            if parent == 0 { children.push(ctor); } else { members[(parent - first_module) as usize].push(ctor); }
+            let i = ctor as usize;
+            let item = &record.definition;
+            Definition { index: ctor, parent: id, key: 11, kind: 36 + kind as u8, hash: path,
+                name: None, span: item.span, ident_span: Some(item.name_span) }.write(cx);
+            cx.fact("visibility", i, |cx| {
+                let restricted = record.fields.iter().any(|field| !field.public);
+                cx.opaque.emit_bool(restricted);
+                if restricted { cx.local_def(parent); }
+            });
+            cx.fact("generics_of", i, |cx| {
+                cx.opaque.emit_u8(1);
+                cx.def(id);
+                cx.opaque.emit_usize(record.parameters.len());
+                cx.opaque.emit_raw_bytes(&[0; 5]);
+            });
+            cx.fact("explicit_clauses_of", i, |cx| {
+                cx.opaque.emit_u8(1);
+                cx.def(id);
+                cx.opaque.emit_usize(0);
+            });
+            cx.array_fact("variances_of", i, &record.parameters, |cx, _| cx.opaque.emit_u8(2));
+            if kind == StructCtor::Unit {
+                cx.table("type_of").set_position(i, ty);
+            } else {
+                cx.fact("type_of", i, |cx| fn_type(cx, ctor, &record.parameters));
+                let sig = cx.node(|cx| {
+                    cx.opaque.emit_usize(0);
+                    cx.opaque.emit_usize(record.fields.len() + 1);
+                    for f in &record.fields { field_type(cx, &f.ty, &record.parameters, &inventory); }
+                    record_type(cx, id, record, seed, parent);
+                    cx.opaque.emit_raw_bytes(&[66, 255]);
+                });
+                for target in [index, i] { cx.table("fn_sig").set_position(target, sig); }
+                cx.array_fact("fn_arg_idents", i, &record.fields, |cx, _| cx.opaque.emit_u8(0));
+                cx.fact("codegen_fn_attrs", i, |cx| super::codegen_attrs(cx, false));
+                cx.table("cross_crate_inlinable").set(i, &[1]);
+                cx.fact("promoted_mir", i, |cx| cx.opaque.emit_usize(0));
+                // Reification and const evaluation require actual bodies. The
+                // same field order supplies the signature, arguments and moves.
+                let output = crate::FieldType::Record(ordinal as u32,
+                    (0..record.parameters.len() as u32).map(crate::FieldType::Parameter).collect());
+                let body = TransferBody::Constructor(record, &output);
+                cx.fact("optimized_mir", i, |cx| transfer_body(cx, ctor, &body, &inventory, false));
+                cx.fact("mir_for_ctfe", i, |cx| transfer_body(cx, ctor, &body, &inventory, true));
+            }
+        }
         let mut fields = Vec::with_capacity(record.fields.len());
         for field in &record.fields {
             let field_id = id + 1 + (fields.len() + record.parameters.len()) as u32;
@@ -438,8 +507,7 @@ pub(super) fn encode_records(
             cx.fact("type_of", field_index, |cx| field_type(cx, &field.ty, &record.parameters, &inventory));
         }
         cx.array_fact("associated_item_or_field_def_ids", index, &fields, |cx, &field| cx.local_def(field));
-        cx.fact("type_of", index, |cx| record_type(cx, id, record, seed, parent));
-        id += 1 + (fields.len() + record.parameters.len()) as u32;
+        id += record.width() as u32;
     }
     for &(template, def) in templates {
         let item = &template.definition;
@@ -456,16 +524,7 @@ pub(super) fn encode_records(
         public(cx, def);
         cx.fact("expn_that_defined", i, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
         type_parameters(cx, sdk, path_map, def, hash, &template.parameters, false)?;
-        cx.fact("type_of", i, |cx| {
-            cx.opaque.emit_u8(13); // FnDef
-            cx.def(def);
-            cx.opaque.emit_usize(0);
-            cx.opaque.emit_usize(template.parameters.len());
-            for (slot, param) in template.parameters.iter().enumerate() {
-                cx.opaque.emit_u8(1);
-                parameter_type(cx, slot as u32, &param.name);
-            }
-        });
+        cx.fact("type_of", i, |cx| fn_type(cx, def, &template.parameters));
         cx.fact("fn_sig", i, |cx| {
             cx.opaque.emit_usize(0);
             cx.opaque.emit_usize(template.inputs.len() + 1);
@@ -480,69 +539,98 @@ pub(super) fn encode_records(
         cx.fact("codegen_fn_attrs", i, |cx| super::codegen_attrs(cx, false));
         cx.table("cross_crate_inlinable").set(i, &[1]);
         cx.fact("promoted_mir", i, |cx| cx.opaque.emit_usize(0));
-        cx.fact("optimized_mir", i, |cx| transfer_body(cx, def, template, &inventory));
+        cx.fact("optimized_mir", i, |cx| transfer_body(cx, def, &TransferBody::Function(template), &inventory, false));
     }
     Ok(())
 }
 
-/// Serialize the already checked move sequence using the pinned runtime
-/// MIR schema. Both check and build need this body for native consumers.
-fn transfer_body(cx: &mut Context, def: u32, t: &crate::Template, records: &[(u32, u64, &Record, u32)]) {
-    let span = t.definition.span;
+fn fn_type(cx: &mut Context, def: u32, parameters: &[NamedDefinition]) {
+    cx.opaque.emit_u8(13);
+    cx.def(def);
+    cx.opaque.emit_usize(0);
+    cx.opaque.emit_usize(parameters.len());
+    for (slot, param) in parameters.iter().enumerate() {
+        cx.opaque.emit_u8(1);
+        parameter_type(cx, slot as u32, &param.name);
+    }
+}
+
+enum TransferBody<'a> {
+    Function(&'a crate::Template),
+    Constructor(&'a Record, &'a crate::FieldType),
+}
+
+/// Serialize the already checked move sequence using the pinned MIR schema.
+fn transfer_body(cx: &mut Context, def: u32, body: &TransferBody<'_>, records: &[(u32, u64, &Record, u32)], ctfe: bool) {
+    let (span, result, params, output, count) = match body {
+        TransferBody::Function(t) => (t.definition.span, t.result_span, &t.parameters, &t.output, t.inputs.len()),
+        TransferBody::Constructor(r, ty) => (r.definition.span, r.definition.name_span, &r.parameters, *ty, r.fields.len()),
+    };
     let info = |cx: &mut Context, s| { cx.span(s); cx.opaque.emit_u32(0); };
     let place = |cx: &mut Context, local| { cx.opaque.emit_u32(local); cx.opaque.emit_usize(0); };
     cx.opaque.emit_raw_bytes(&[1, 1]); // one block, one assignment
     info(cx, span);
     cx.opaque.emit_u8(0);
     place(cx, 0);
-    if t.inputs.len() == 1 && t.inputs[0].2 == t.output {
+    if matches!(body, TransferBody::Function(t) if count == 1 && &t.inputs[0].2 == output) {
         cx.opaque.emit_raw_bytes(&[0, 1]); // Use(Move)
         place(cx, 1);
         cx.opaque.emit_u8(0);
     } else {
-        let crate::FieldType::Record(owner, args) = &t.output else { unreachable!() };
+        let crate::FieldType::Record(owner, args) = output else { unreachable!() };
         cx.opaque.emit_raw_bytes(&[9, 2]); // Rvalue::Aggregate(Adt)
         cx.def(records[*owner as usize].0);
         cx.opaque.emit_u32(0); // variant
         cx.opaque.emit_usize(args.len());
         for ty in args {
             cx.opaque.emit_u8(1);
-            field_type(cx, ty, &t.parameters, records);
+            field_type(cx, ty, params, records);
         }
         cx.opaque.emit_raw_bytes(&[0, 0]); // no annotation or active union field
-        cx.opaque.emit_usize(t.moves.len());
-        for &slot in &t.moves {
+        cx.opaque.emit_usize(count);
+        for index in 0..count {
+            let slot = match body {
+                TransferBody::Function(t) => t.moves[index],
+                TransferBody::Constructor(..) => index as u32,
+            };
             cx.opaque.emit_u8(1); // Move
             place(cx, slot + 1);
         }
     }
     cx.opaque.emit_raw_bytes(&[0, 0, 1]); // no debug records, Some(terminator)
     info(cx, Span { lo: span.hi, ..span });
-    cx.opaque.emit_raw_bytes(&[4, 0, 2, 2, 1, 0]); // return, normal block, Runtime(Optimized), pass, Item
+    cx.opaque.emit_raw_bytes(&[4, 0, 2, if ctfe { 1 } else { 2 }, 1, 0]); // return, normal block, Runtime(Optimized), pass, Item
     cx.def(def);
     cx.opaque.emit_raw_bytes(&[0, 1]); // not promoted, one source scope
     cx.span(span);
     cx.opaque.emit_raw_bytes(&[0, 0, 0, 0]); // no parent, inlining or coroutine
-    cx.opaque.emit_usize(1 + t.inputs.len());
+    cx.opaque.emit_usize(1 + count);
     let local = |cx: &mut Context, mutable: bool, ty, s| {
         cx.opaque.emit_u8(mutable as u8);
-        field_type(cx, ty, &t.parameters, records);
+        field_type(cx, ty, params, records);
         cx.opaque.emit_u8(0);
         info(cx, s);
     };
-    local(cx, true, &t.output, t.result_span);
-    for (_, token, ty) in &t.inputs { local(cx, false, ty, *token); }
+    local(cx, true, output, result);
+    match body {
+        TransferBody::Function(t) => for (_, token, ty) in &t.inputs { local(cx, false, ty, *token); },
+        TransferBody::Constructor(r, _) => for f in &r.fields { local(cx, false, &f.ty, f.definition.span); },
+    }
     cx.opaque.emit_usize(0);
-    cx.opaque.emit_usize(t.inputs.len());
+    cx.opaque.emit_usize(count);
     cx.opaque.emit_u8(0);
-    cx.opaque.emit_usize(t.inputs.len());
-    for (i, (name, token, _)) in t.inputs.iter().enumerate() {
-        cx.symbol(name);
-        info(cx, *token);
-        cx.opaque.emit_raw_bytes(&[0, 0]);
-        place(cx, i as u32 + 1);
-        cx.opaque.emit_u8(1);
-        cx.opaque.emit_u16(i as u16 + 1);
+    if let TransferBody::Function(t) = body {
+        cx.opaque.emit_usize(count);
+        for (i, (name, token, _)) in t.inputs.iter().enumerate() {
+            cx.symbol(name);
+            info(cx, *token);
+            cx.opaque.emit_raw_bytes(&[0, 0]);
+            place(cx, i as u32 + 1);
+            cx.opaque.emit_u8(1);
+            cx.opaque.emit_u16(i as u16 + 1);
+        }
+    } else {
+        cx.opaque.emit_usize(0);
     }
     cx.span(span);
     cx.opaque.emit_raw_bytes(&[1, 0, 1, 0, 1, 0, 0, 0, 0]); // empty required/mentioned, polymorphic

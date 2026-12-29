@@ -9,7 +9,7 @@ use crate::{
     diag::{Diag, Span},
     driver,
     driver::graph::Namespace,
-    driver::imports::{CargoDefinitions, FieldType, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType},
+    driver::imports::{CargoDefinitions, FieldType, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType, StructCtor},
     intern::{Interner, Sym},
     protocol::ExternMetadata,
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
@@ -18,6 +18,14 @@ use crate::{
 use lustr_metadata_encoder::{IntegerType, Sdk, PublicKind, read_cargo_crate};
 
 use super::{Installed, Stamp, metadata_query::MetadataReader, stamp};
+
+fn struct_shape(record: &RecordDefinition) -> collect::VariantShape {
+    match record.constructor {
+        Some(StructCtor::Unit) => collect::VariantShape::Unit,
+        Some(StructCtor::Tuple) => collect::VariantShape::Tuple,
+        None => collect::VariantShape::Named,
+    }
+}
 
 fn native_field(ty: &lustr_metadata_encoder::FieldType) -> FieldType {
     use lustr_metadata_encoder::FieldType as Imported;
@@ -207,6 +215,10 @@ impl Import {
         }).collect();
         let code_free = projection.as_ref().map_or(leaf.code_free, |item| item.code_free);
         let records = leaf.records.iter().map(|record| RecordDefinition {
+            constructor: record.constructor.map(|c| match c {
+                lustr_metadata_encoder::StructCtor::Tuple => StructCtor::Tuple,
+                lustr_metadata_encoder::StructCtor::Unit => StructCtor::Unit,
+            }),
             module: record.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
             variants: record.variants.as_ref().map(|vs| vs.iter().map(|v| (*v).into()).collect()),
             name: record.name.into(),
@@ -425,7 +437,7 @@ impl Import {
             }).collect()
         } else {
             vec![collect::Variant {
-                name: info.flat, shape: collect::VariantShape::Named, fields, disc: 0, non_exhaustive: false,
+                name: info.flat, shape: struct_shape(record), fields, disc: 0, non_exhaustive: false,
             }]
         };
         program.regions.adt_fields.insert(def, variants.iter().map(|v| v.fields.iter().map(|field| field.ty).collect()).collect());
@@ -562,6 +574,24 @@ impl Import {
                 let names = variants.iter().map(|name| interner.intern(name)).collect();
                 if tables.variants.insert(id, names).is_some() {
                     return Err(Self::failure("extern enum variants conflict with an existing binding"));
+                }
+                continue;
+            }
+            if let Some(kind) = record.constructor {
+                let info = &tables.def_info[&id];
+                let module = info.module;
+                let binding = Bind { target: Target::Def(id), vis: VisKind::Pub, rank: 2, def_module: module };
+                if tables.flat[1].insert(info.flat, id).is_some()
+                    || !matches!(tables.insert(module, Namespace::Value, interner.intern(&record.name), binding), InsertOut::Changed)
+                {
+                    return Err(Self::failure("extern struct constructor conflicts with a value binding"));
+                }
+                if kind == StructCtor::Tuple {
+                    let access = record.fields.iter().map(|(_, _, public)|
+                        if *public { VisKind::Pub } else { VisKind::Priv }).collect();
+                    if tables.tuple_field_vis.insert(id, (module, access)).is_some() {
+                        return Err(Self::failure("extern tuple field visibility conflicts with an existing binding"));
+                    }
                 }
                 continue;
             }
@@ -784,12 +814,22 @@ impl driver::imports::Definitions for Import {
                 continue;
             }
             let [variant] = adt.variants.as_slice() else { return Err("extern struct variant count changed".into()); };
-            let (owner, access) = tables.field_vis.get(&def).ok_or("checked extern field visibility absent")?;
-            if tables.def_info.get(&def).is_none_or(|info| info.module != *owner)
-                || access.len() != record.fields.len() || variant.shape != collect::VariantShape::Named
+            let info = tables.def_info.get(&def).ok_or("missing extern record owner")?;
+            let named = tables.field_vis.get(&def);
+            let tuple = tables.tuple_field_vis.get(&def);
+            let valid_access = match (record.constructor, named, tuple) {
+                (None, Some((owner, fields)), None) => *owner == info.module && fields.len() == record.fields.len(),
+                (Some(StructCtor::Tuple), None, Some((owner, fields))) => *owner == info.module && fields.len() == record.fields.len(),
+                (Some(StructCtor::Unit), None, None) => record.fields.is_empty(),
+                _ => false,
+            };
+            if !valid_access || variant.shape != struct_shape(record)
+                || record.constructor.is_some() && tables.flat[1].get(&info.flat) != Some(&def)
                 || variant.fields.len() != record.fields.len()
-                || variant.fields.iter().zip(&record.fields).any(|(field, (name, ty, public))| {
-                    !matches!((*public, access.get(&field.name)), (true, Some(VisKind::Pub)) | (false, Some(VisKind::Priv)))
+                || variant.fields.iter().zip(&record.fields).enumerate().any(|(slot, (field, (name, ty, public)))| {
+                    let access = tuple.and_then(|(_, fields)| fields.get(slot))
+                        .or_else(|| named.and_then(|(_, fields)| fields.get(&field.name)));
+                    !matches!((*public, access), (true, Some(VisKind::Pub)) | (false, Some(VisKind::Priv)))
                         || program.interner.get(field.name) != name || !self.matches_field(&program.tys, field.ty, ty)
                 })
             {

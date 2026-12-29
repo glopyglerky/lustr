@@ -16653,15 +16653,20 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..013172956fff0dd13af54e6b9078c78b
      /// clear code 2, not a host build under a foreign name.
 diff --git a/src/driver/field_type.rs b/src/driver/field_type.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9921dfb52ae82c5529afcd2af25cc1284b46ded4
+index 0000000000000000000000000000000000000000..3f5339f36333eaa5e394f218904192712703c99a
 --- /dev/null
 +++ b/src/driver/field_type.rs
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,52 @@
 +//! Checked, by-value field types shared by the native declaration and
 +//! metadata layers. Each supplies its own scalar identities. Record slots
 +//! always refer to the defining crate, never to a session-local AdtId.
 +extern crate alloc;
 +use self::alloc::{boxed::Box, vec::Vec};
++
++/// A struct with a value-namespace constructor. Braced structs have none.
++/// A zero-field tuple still takes parentheses and is distinct from a unit.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum StructCtor { Tuple, Unit }
 +
 +#[derive(Clone, Debug, PartialEq, Eq)]
 +pub enum FieldType {
@@ -16956,10 +16961,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..7a0b81907838c893db5c38b1445cc1c6
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..cb7217dc9255131a56a333a2b821a75c54469fa1
+index 0000000000000000000000000000000000000000..d11fc6a5f6a2852101c9b07c77709a33438312c9
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,242 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -17039,7 +17044,8 @@ index 0000000000000000000000000000000000000000..cb7217dc9255131a56a333a2b821a75c
 +/// scalar identities all participate in the retained declaration generation.
 +#[derive(PartialEq, Eq)]
 +pub struct RecordDefinition {
-+    /// None is a named record. Unit enums keep their original variant order.
++    pub constructor: Option<StructCtor>,
++    /// Unit enums keep their original variant order.
 +    pub variants: Option<Vec<String>>,
 +    pub module: Option<(String, def::DefPathHash, bool)>,
 +    pub name: String,
@@ -17053,7 +17059,7 @@ index 0000000000000000000000000000000000000000..cb7217dc9255131a56a333a2b821a75c
 +
 +#[path = "field_type.rs"]
 +mod field_type;
-+pub use field_type::{FieldType, linear_transfer};
++pub use field_type::{FieldType, StructCtor, linear_transfer};
 +
 +/// A validated nongeneric receiver and an associated lifetime mapped to a
 +/// shared reference. A missing implementation is itself a fact.

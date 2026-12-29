@@ -9,7 +9,7 @@
 use crate::{ast, check::{self, generics::ProjectionReferent}, def, diag, ty};
 use std::collections::{BTreeMap, BTreeSet};
 use ty::TyIntern;
-use crate::driver::imports::{FieldType, ScalarType};
+use crate::driver::imports::{FieldType, ScalarType, StructCtor};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -330,6 +330,7 @@ pub(crate) struct UnitVariant {
 /// A declaration slot is shared by records, enums and all fields naming
 /// them. For an enum the variants are stored in discriminant order.
 pub(crate) struct Record {
+    pub constructor: Option<StructCtor>,
     pub variants: Option<Vec<UnitVariant>>,
     pub id: def::DefId,
     pub definition: NamedDefinition,
@@ -722,7 +723,7 @@ fn complete_enum(
     }
     Ok(Record {
         id: def, definition: NamedDefinition { name: name.into(), name_span: token, span: item.span }, docs,
-        variants: Some(variants), fields: Vec::new(), parameters: Vec::new(),
+        constructor: None, variants: Some(variants), fields: Vec::new(), parameters: Vec::new(),
     })
 }
 
@@ -755,7 +756,12 @@ fn complete_record(
     use crate::resolve::imports::VisKind;
     let unsupported = Error::Unintegrated("unrepresented record declaration or field");
     let mismatch = || Error::Failed("native struct identity or fields differ from the checked declaration");
-    let ast::VariantFields::Struct(written) = &record.fields else { return Err(unsupported); };
+    use check::collect::VariantShape;
+    let (written, shape, constructor) = match &record.fields {
+        ast::VariantFields::Struct(fs) => (fs.as_slice(), VariantShape::Named, None),
+        ast::VariantFields::Tuple(fs) => (fs.as_slice(), VariantShape::Tuple, Some(StructCtor::Tuple)),
+        ast::VariantFields::Unit => (&[][..], VariantShape::Unit, Some(StructCtor::Unit)),
+    };
     let token = record.name_span;
     let Some(name) = map.text(token.file).and_then(|s| s.get(token.lo as usize..token.hi as usize))
         else { return Err(unsupported); };
@@ -772,7 +778,7 @@ fn complete_record(
     let adt = p.adt(id);
     let [variant] = adt.variants.as_slice() else { return Err(mismatch()); };
     if def.krate != p.krate || p.adt_by_def(def) != Some(id) || adt.is_enum || adt.name != record.name
-        || variant.name != record.name || variant.shape != check::collect::VariantShape::Named
+        || variant.name != record.name || variant.shape != shape
         || variant.fields.len() != written.len()
     {
         return Err(mismatch());
@@ -784,27 +790,41 @@ fn complete_record(
     }
     let tables = p.resolved.as_ref().ok_or_else(mismatch)?;
     let info = tables.def_info.get(&def).ok_or_else(mismatch)?;
-    let (module, visibility) = tables.field_vis.get(&def).ok_or_else(mismatch)?;
+    let named = tables.field_vis.get(&def);
+    let tuple = tables.tuple_field_vis.get(&def);
+    let valid_fields = match (shape, named, tuple) {
+        (VariantShape::Named, Some((owner, fields)), None) => *owner == info.module && fields.len() == written.len(),
+        (VariantShape::Tuple, None, Some((owner, fields))) => *owner == info.module && fields.len() == written.len(),
+        (VariantShape::Unit, None, None) => true,
+        _ => false,
+    };
     if (info.module == ty::defs::ROOT_MODULE) != (token.file.0 == 0)
         || token.file.0 == 0 && name != p.interner.get(tables.display_names.get(&info.flat).copied().unwrap_or(info.flat))
     { return Err(unsupported); }
-    if !matches!(info.vis, VisKind::Pub) || info.flat != record.name || *module != info.module
-        || visibility.len() != written.len()
+    if !matches!(info.vis, VisKind::Pub) || info.flat != record.name || !valid_fields
     {
         return Err(mismatch());
     }
     let parameters = type_parameters(p, &record.generics, &p.gx.adt_generics[id.0 as usize])?;
     let mut used = BTreeSet::new();
     let mut fields = Vec::with_capacity(written.len());
-    for (field, checked) in written.iter().zip(&variant.fields) {
-        let field_name = p.interner.get(field.name);
-        if !matches!(field.vis, ast::Vis::Public | ast::Vis::Private) || !snake_case(field_name) {
+    for (index, (field, checked)) in written.iter().zip(&variant.fields).enumerate() {
+        let field_name = p.interner.get(checked.name);
+        let access = if let Some((_, fields)) = tuple {
+            // Tuple fields do not have a written name. Collection owns their index.
+            if field_name != index.to_string() { return Err(mismatch()); }
+            fields.get(index)
+        } else {
+            if checked.name != field.name { return Err(mismatch()); }
+            if !snake_case(field_name) { return Err(unsupported); }
+            named.and_then(|(_, fields)| fields.get(&field.name))
+        };
+        if !matches!(field.vis, ast::Vis::Public | ast::Vis::Private) {
             return Err(unsupported);
         }
         let public = field.vis == ast::Vis::Public;
         let docs = field.attrs.iter().map(|attr| doc_comment(p, map, token.file, attr)).collect::<Result<_, _>>()?;
-        if !matches!((public, visibility.get(&field.name)), (true, Some(VisKind::Pub)) | (false, Some(VisKind::Priv)))
-            || checked.name != field.name
+        if !matches!((public, access), (true, Some(VisKind::Pub)) | (false, Some(VisKind::Priv)))
             || checked.span != p.ast.ty_span(field.ty) || field.span.file != checked.span.file
             || field.span.ctxt != diag::CtxtId::ROOT || checked.span.ctxt != diag::CtxtId::ROOT
         {
@@ -819,7 +839,7 @@ fn complete_record(
     }
     let definition = NamedDefinition { name: name.into(), name_span: record.name_span, span: item.span };
     if used.len() != parameters.len() { return Err(unsupported); }
-    Ok(Record { id: def, definition, docs, parameters, fields, variants: None })
+    Ok(Record { id: def, definition, docs, parameters, fields, variants: None, constructor })
 }
 
 fn record_field(

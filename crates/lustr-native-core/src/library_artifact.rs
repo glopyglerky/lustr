@@ -338,6 +338,10 @@ fn mapped_templates(types: Option<&Types>) -> Vec<metadata::Template> {
 fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
     let Some(Types::Items { records, .. }) = types else { return Vec::new(); };
     records.iter().map(|record| metadata::Record {
+        constructor: record.constructor.map(|c| match c {
+            crate::driver::imports::StructCtor::Tuple => metadata::StructCtor::Tuple,
+            crate::driver::imports::StructCtor::Unit => metadata::StructCtor::Unit,
+        }),
         definition: definition(&record.definition),
         parameters: record.parameters.iter().map(definition).collect(),
         docs: mapped_docs(&record.docs),
