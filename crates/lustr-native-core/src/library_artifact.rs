@@ -261,6 +261,7 @@ fn mapped_field(ty: &crate::driver::imports::FieldType) -> metadata::FieldType {
         FieldType::Scalar(kind) => metadata::FieldType::Scalar(
             metadata::ScalarType::from_rust_name(kind.name()).expect("completed field type")),
         FieldType::Parameter(slot) => metadata::FieldType::Parameter(*slot),
+        FieldType::Array(element, len) => metadata::FieldType::Array(Box::new(mapped_field(element)), *len),
         FieldType::Tuple(items) => metadata::FieldType::Tuple(items.iter().map(mapped_field).collect()),
         FieldType::Record(owner, args) => metadata::FieldType::Record(*owner, args.iter().map(mapped_field).collect()),
     }

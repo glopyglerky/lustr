@@ -268,6 +268,16 @@ fn field_type(
     match field {
         crate::FieldType::Scalar(kind) => cx.opaque.emit_raw_bytes(kind.metadata_tags()),
         crate::FieldType::Parameter(slot) => parameter_type(cx, *slot, &parameters[*slot as usize].name),
+        crate::FieldType::Array(element, len) => {
+            cx.opaque.emit_u8(8); // TyKind::Array
+            field_type(cx, element, parameters, records);
+            // ConstKind::Value, usize, ValTree::Leaf(ScalarInt).
+            // This metadata SDK is pinned to x86_64-unknown-linux-gnu.
+            cx.opaque.emit_u8(5);
+            cx.opaque.emit_raw_bytes(&crate::IntegerType::Usize.metadata_tags());
+            cx.opaque.emit_raw_bytes(&[0, 8]);
+            cx.opaque.emit_raw_bytes(&len.to_le_bytes());
+        }
         crate::FieldType::Tuple(items) => {
             cx.opaque.emit_u8(22); // TyKind::Tuple, including the empty tuple
             cx.opaque.emit_usize(items.len());

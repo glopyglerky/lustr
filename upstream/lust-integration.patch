@@ -16076,6 +16076,27 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..b80c0e94adf4d2f5d13383326f9b6108
      /// Routing guard: a request for another crate selection never compiles in
      /// this session (code 3 before any file read), and a non-host target is a
      /// clear code 2, not a host build under a foreign name.
+diff --git a/src/driver/field_type.rs b/src/driver/field_type.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7fec99fa8a196615561b59257d71ab97caf56f68
+--- /dev/null
++++ b/src/driver/field_type.rs
+@@ -0,0 +1,15 @@
++//! Checked, by-value field types shared by the native declaration and
++//! metadata layers. Each supplies its own scalar identities. Record slots
++//! always refer to the defining crate, never to a session-local AdtId.
++extern crate alloc;
++use self::alloc::{boxed::Box, vec::Vec};
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum FieldType {
++    Scalar(super::ScalarType),
++    Tuple(Vec<FieldType>),
++    /// A resolved target usize. Length does not expand the element tree.
++    Array(Box<FieldType>, u64),
++    Parameter(u32),
++    Record(u32, Vec<FieldType>),
++}
 diff --git a/src/driver/gen_reuse.rs b/src/driver/gen_reuse.rs
 index a985aebad215015e7099d8f75e73a0f0735078cb..0212059f42297d779ee5f1d4d56eae9b576eadac 100644
 --- a/src/driver/gen_reuse.rs
@@ -16274,10 +16295,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..503a7918de8b103a39f46d4bb81b76ac
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8a87e42cee328a5a85ca02534895b1af06811741
+index 0000000000000000000000000000000000000000..32757851fa43d107ae766308329bc2dda357ed69
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,220 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -16349,14 +16370,9 @@ index 0000000000000000000000000000000000000000..8a87e42cee328a5a85ca02534895b1af
 +    pub methods: Vec<ScalarFunction>,
 +}
 +
-+#[derive(Clone, PartialEq, Eq)]
-+pub enum FieldType {
-+    Scalar(ScalarType),
-+    Tuple(Vec<FieldType>),
-+    Parameter(u32),
-+    /// Position in this provider's record inventory, never a local AdtId.
-+    Record(u32, Vec<FieldType>),
-+}
++#[path = "field_type.rs"]
++mod field_type;
++pub use field_type::FieldType;
 +
 +/// A validated nongeneric receiver and an associated lifetime mapped to a
 +/// shared reference. A missing implementation is itself a fact.

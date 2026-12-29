@@ -514,6 +514,14 @@ fn record_field(
             used.insert(slot.0);
             Ok(FieldType::Parameter(slot.0))
         }
+        ty::TyKind::Array(element, length) => {
+            let ty::ConstKind::Int(n) = p.tys.const_kind(length) else {
+                return Err(Error::Unintegrated("array field requires a resolved length"));
+            };
+            let n = u64::try_from(n).map_err(|_| Error::Unintegrated("array length exceeds target usize"))?;
+            let element = record_field(p, element, slots, parameters, used, depth + 1)?;
+            Ok(FieldType::Array(Box::new(element), n))
+        }
         ty::TyKind::Unit => Ok(FieldType::Tuple(Vec::new())),
         ty::TyKind::Tuple(items) => {
             let elements = p.tys.tys_of(items).iter().map(|&element|

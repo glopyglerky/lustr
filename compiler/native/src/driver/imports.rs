@@ -69,14 +69,9 @@ pub struct RecordDefinition {
     pub methods: Vec<ScalarFunction>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub enum FieldType {
-    Scalar(ScalarType),
-    Tuple(Vec<FieldType>),
-    Parameter(u32),
-    /// Position in this provider's record inventory, never a local AdtId.
-    Record(u32, Vec<FieldType>),
-}
+#[path = "field_type.rs"]
+mod field_type;
+pub use field_type::FieldType;
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a
 /// shared reference. A missing implementation is itself a fact.

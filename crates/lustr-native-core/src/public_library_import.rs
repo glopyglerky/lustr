@@ -24,6 +24,7 @@ fn native_field(ty: &lustr_metadata_encoder::FieldType) -> FieldType {
     match ty {
         Imported::Scalar(kind) => FieldType::Scalar(native_scalar_type(*kind)),
         Imported::Parameter(slot) => FieldType::Parameter(*slot),
+        Imported::Array(element, len) => FieldType::Array(Box::new(native_field(element)), *len),
         Imported::Tuple(items) => FieldType::Tuple(items.iter().map(native_field).collect()),
         Imported::Record(owner, args) => FieldType::Record(*owner, args.iter().map(native_field).collect()),
     }
@@ -319,6 +320,11 @@ impl Import {
         let kind = match field {
             FieldType::Scalar(scalar) => scalar.kind(),
             FieldType::Parameter(slot) => ty::TyKind::Param(ty::ParamId(*slot)),
+            FieldType::Array(element, len) => {
+                let element = self.field_ty(tys, element);
+                let length = tys.intern_const(ty::ConstKind::Int(*len as u128));
+                ty::TyKind::Array(element, length)
+            }
             FieldType::Tuple(items) if items.is_empty() => ty::TyKind::Unit,
             FieldType::Tuple(items) => {
                 let elements = items.iter().map(|item| self.field_ty(tys, item)).collect::<Vec<_>>();
@@ -337,6 +343,9 @@ impl Import {
         match (tys.kind(t), field) {
             (kind, FieldType::Scalar(scalar)) => kind == scalar.kind(),
             (ty::TyKind::Param(id), FieldType::Parameter(slot)) => id.0 == *slot,
+            (ty::TyKind::Array(element, length), FieldType::Array(field, len)) =>
+                matches!(tys.const_kind(length), ty::ConstKind::Int(n) if n == *len as u128)
+                    && self.matches_field(tys, element, field),
             (ty::TyKind::Unit, FieldType::Tuple(items)) => items.is_empty(),
             (ty::TyKind::Tuple(items), FieldType::Tuple(expected)) =>
                 tys.tys_of(items).len() == expected.len()

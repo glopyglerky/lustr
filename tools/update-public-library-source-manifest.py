@@ -24,7 +24,7 @@ FILES=[
  "compiler/native/src/cgen/rust_tests.rs","compiler/native/src/runtime/core.c","compiler/native/src/runtime/fmt.c",
  "compiler/native/src/runtime/panic.c",
  "compiler/native/src/driver/mod.rs","compiler/native/src/driver/cache.rs","compiler/native/src/driver/compile.rs","compiler/native/src/driver/session.rs",
- "compiler/native/src/ast.rs","compiler/native/src/driver/imports.rs","compiler/native/src/resolve/worklist.rs","compiler/native/src/resolve/imports.rs",
+ "compiler/native/src/ast.rs","compiler/native/src/driver/imports.rs","compiler/native/src/driver/field_type.rs","compiler/native/src/resolve/worklist.rs","compiler/native/src/resolve/imports.rs",
  "compiler/native/src/driver/purity.rs","compiler/native/src/driver/ranking.rs","compiler/native/src/driver/nonzero.rs",
  "compiler/native/src/driver/graph.rs","compiler/native/src/check/generics.rs",
  "compiler/native/src/check/mod.rs","compiler/native/src/check/closure.rs","compiler/native/src/driver/patch.rs","compiler/native/src/stdmods.rs","compiler/native/src/stdload.rs",

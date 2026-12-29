@@ -103,14 +103,9 @@ pub struct RecordField {
     pub ty: FieldType,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FieldType {
-    Scalar(ScalarType),
-    Tuple(Vec<FieldType>),
-    Parameter(u32),
-    /// Index in the same crate's ordered record inventory and its type arguments.
-    Record(u32, Vec<FieldType>),
-}
+#[path = "../../../compiler/native/src/driver/field_type.rs"]
+mod field_type;
+pub use field_type::FieldType;
 
 const MAX_FIELD_NODES: usize = 65_535;
 const MAX_FIELD_DEPTH: usize = 64;
@@ -132,6 +127,7 @@ fn valid_fields(records: &[(usize, Vec<&FieldType>)]) -> bool {
             budget -= 1;
             match field {
                 FieldType::Scalar(_) => {}
+                FieldType::Array(element, _) => stack.push((element, depth + 1)),
                 FieldType::Parameter(slot) => {
                     if *slot as usize >= *arity { return false; }
                     used |= 1 << slot;
@@ -819,7 +815,11 @@ mod field_graph_tests {
 
     #[test]
     fn by_value_cycles_include_type_arguments() {
+        use alloc::boxed::Box;
         let a = Record(0, vec![]);
+        assert!(!valid_fields(&[(0, vec![&Array(Box::new(a.clone()), 0)])]));
+        assert!(!valid_fields(&[(1, vec![&Array(Box::new(Parameter(1)), 2)])]));
+        assert!(valid_fields(&[(1, vec![&Array(Box::new(Parameter(0)), u64::MAX)])]));
         let b = Record(1, vec![]);
         let wrapped = Record(2, vec![a.clone()]);
         assert!(!valid_fields(&[(0, vec![&a])]));

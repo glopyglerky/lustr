@@ -7923,3 +7923,44 @@ fn main() {
     exercise("repair", "if cap < want { return used; } if cap - want >= used { want + used } else { used }", true);
     assert_eq!(std::fs::read_to_string(&record).unwrap().lines().count(), 4);
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_array_fields_keep_element_and_length_across_edits() {
+    let f = Fixture::new("array-records");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='provider',path='provider'}\n");
+    f.source("provider/Cargo.toml", "[package]\nname='provider'\nversion='0.1.0'\nedition='2024'\n");
+    let lib = "provider/src/lib.rs";
+    let source = "#![no_std]\npub struct Vault { pub rows: [Row<u32>; 1] }\npub struct Row<T> { pub data: [T; 2] }\n";
+    f.source(lib, source);
+    let client = r#"use model::{Row, Vault};
+fn read(v: Vault) -> u32 { v.rows[0].data[1] }
+fn main() {
+    let v = Vault { rows: [Row { data: [19u32, 42u32] }] };
+    println!("{}", read(v));
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "provider", "model", &main, &exe, b"42\n");
+
+    let mismatch = |label: &str| {
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{err}");
+            assert!(err.contains("src/main.rs") && err.contains("mismatch"), "{err}");
+        }
+    };
+    let larger = source.replace("T; 2", "T; 3");
+    f.source(lib, &larger);
+    mismatch("length");
+    let longer = client.replace("42u32]", "42u32, 43u32]").replace("data[1]", "data[2]");
+    f.source("src/main.rs", &longer);
+    f.compare_library_readers("length-repair", "provider", "model", &main, &exe, b"43\n");
+    f.source(lib, &larger.replace("Row<u32>", "Row<u64>"));
+    mismatch("element");
+    f.source("src/main.rs", &longer.replace("u32", "u64").replace("43u64", "4294967297u64"));
+    f.compare_library_readers("element-repair", "provider", "model", &main, &exe, b"4294967297\n");
+}

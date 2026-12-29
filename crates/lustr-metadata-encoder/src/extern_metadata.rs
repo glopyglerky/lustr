@@ -109,6 +109,14 @@ impl<'a> Read<'a> {
         }
     }
 
+    fn array_length(&mut self) -> Option<u64> {
+        // A const is a value here, not a type abbreviation. Its usize
+        // type may itself refer to a previously decoded type record.
+        (self.byte()? == 5 && self.integer_type()? == crate::IntegerType::Usize
+            && self.take(2)? == [0, 8]).then_some(())?;
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+
     fn local_def(&mut self) -> Option<usize> {
         (self.leb()? == 0).then_some(())?;
         self.leb()
@@ -944,6 +952,11 @@ impl<'a> FieldReader<'_, 'a> {
                     }
                     FieldType::Record(slot, args)
                 }
+                8 => {
+                    ty.byte()?;
+                    let element = self.read(ty, parameters, depth + 1)?;
+                    FieldType::Array(alloc::boxed::Box::new(element), ty.array_length()?)
+                }
                 22 => {
                     ty.byte()?;
                     let count = ty.leb()?;
@@ -1335,6 +1348,24 @@ pub fn archive_object_members(data: &[u8]) -> Option<Vec<&str>> {
 mod scalar_tests {
     use super::Read;
     use crate::{IntegerType, ScalarType};
+
+    #[test]
+    fn array_lengths_are_typed_concrete_target_values() {
+        let record = [5, 3, 0, 0, 8, 0x78, 0x56, 0x34, 0x12, 0, 0, 0, 0];
+        let mut r = Read::new(&record, 0);
+        assert_eq!(r.array_length(), Some(0x12345678));
+        assert_eq!(r.at, record.len());
+        for end in 0..record.len() {
+            assert!(Read::new(&record[..end], 0).array_length().is_none());
+        }
+        for index in 0..5 {
+            let mut wrong = record;
+            wrong[index] ^= 1;
+            assert!(Read::new(&wrong, 0).array_length().is_none());
+        }
+        let abbreviated = [3, 0, 5, 128, 1, 0, 8, 42, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(Read::new(&abbreviated, 2).array_length(), Some(42));
+    }
 
     #[test]
     fn scalar_identity_and_abbreviations_consume_exactly_the_declared_type() {
