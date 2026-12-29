@@ -8589,3 +8589,53 @@ pub fn direct<T>(a: T) -> T { a }
         }
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_scalar_aliases_publish_checked_types_and_track_local_shadowing() {
+    let f = Fixture::new("scalar-type-alias");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = "policy/src/lib.rs";
+    let source = r#"#![no_std]
+type Raw = u32;
+/// Number of available bytes.
+pub type Quantity = Raw;
+pub use Quantity as Bytes;
+pub fn take(value: Quantity) -> Bytes { value ^ 19 }
+"#;
+    let app = r#"fn main() {
+    let unit: model::Quantity = 57u32;
+    let free: model::Bytes = model::take(unit);
+    println!("{free}");
+}
+"#;
+    f.source(provider, source);
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42\n");
+    f.source(provider, &source.replace("Raw = u32", "Raw = u64"));
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("changed-{op}"), f.native_cargo().args([op, "--offline"]));
+        assert_eq!(out.status.code(), Some(101));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("E0308") && err.contains("main.rs"), "{err}");
+    }
+    f.source("src/main.rs", &app.replace("57u32", "57u64"));
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42\n");
+    f.source("src/main.rs", &app.replace("57u32", "57u64").replace("model::Bytes", "model::Raw"));
+    let out = f.invoke("private", f.native_cargo().args(["check", "--offline"]));
+    assert_eq!(out.status.code(), Some(101));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("Raw") && err.contains("main.rs"), "{err}");
+    f.source("src/main.rs", &app.replace("model::Bytes", "u32").replace("model::Quantity", "u32"));
+    for (name, binding) in [
+        ("shadowed", "#[allow(non_camel_case_types)] type u64 = u32;"),
+        ("imported", "type Word = u32; use crate::{Word as u64};"),
+        ("expanded", "macro_rules! word { () => { #[allow(non_camel_case_types)] type u64 = u32; }; } word!();"),
+    ] {
+        f.source(provider, &format!("#![no_std]\n{binding}\npub fn take(value: u64) -> u64 {{ value ^ 19 }}\n"));
+        f.compare_library_readers(name, "policy", "model", &main, &exe, b"42\n");
+    }
+}

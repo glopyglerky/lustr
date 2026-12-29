@@ -293,6 +293,7 @@ fn mapped_reexports(types: Option<&Types>) -> Vec<metadata::Reexport> {
         target: match item.target {
             ExportTarget::Function(id) => metadata::ExportTarget::Function(native_id(id)),
             ExportTarget::Constant(index) => metadata::ExportTarget::Constant(index),
+            ExportTarget::Alias(index) => metadata::ExportTarget::Alias(index),
             ExportTarget::Record(index) => metadata::ExportTarget::Record(index),
             ExportTarget::ImportedItem(id) => metadata::ExportTarget::ImportedItem(native_id(id)),
         },
@@ -313,6 +314,14 @@ fn mapped_constants(types: Option<&Types>) -> Vec<metadata::Constant> {
 fn mapped_docs(docs: &[crate::driver::library::completion::DocComment]) -> Vec<metadata::DocComment> {
     docs.iter().map(|doc| metadata::DocComment {
         span: span(doc.span), text: doc.text.clone(), block: doc.block,
+    }).collect()
+}
+
+fn mapped_aliases(types: Option<&Types>) -> Vec<metadata::Alias> {
+    let Some(Types::Items { aliases, .. }) = types else { return Vec::new(); };
+    aliases.iter().map(|alias| metadata::Alias {
+        public: alias.public, definition: definition(&alias.definition),
+        docs: mapped_docs(&alias.docs), ty: metadata::ScalarType::from_rust_name(alias.ty.name()).expect("checked alias type"),
     }).collect()
 }
 
@@ -499,6 +508,7 @@ impl Service {
             root_span: metadata::Span { file: 0, lo: 0, hi: source.len() as u32 },
             profile: self.context.profile,
             functions: &mapped_functions(functions),
+            aliases: &mapped_aliases(types),
             templates: &mapped_templates(types),
             records: &mapped_records(types),
             constants: &mapped_constants(types),
@@ -561,6 +571,7 @@ impl Service {
                 source_path:self.context.source.to_str().ok_or("source path is not Unicode")?,working_directory:&self.context.cwd,
                 modules:&mapped_modules(snapshot.types.as_deref()),
                 source:&snapshot.source,root_span:metadata::Span{file:0,lo:0,hi:snapshot.source.len() as u32},
+                aliases:&mapped_aliases(snapshot.types.as_deref()),
                 templates:&mapped_templates(snapshot.types.as_deref()),
                 records:&mapped_records(snapshot.types.as_deref()),
                 constants:&mapped_constants(snapshot.types.as_deref()),

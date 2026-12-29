@@ -177,6 +177,8 @@ pub(crate) fn encode(
         templates.push((t, next_id));
         next_id += 1 + t.parameters.len() as u32;
     }
+    let first_alias = next_id;
+    next_id += input.aliases.len() as u32;
     let mut inherent = BTreeMap::new();
     let mut impl_counts = alloc::vec![0u32; input.modules.len() + 1];
     let mut owner_impls = BTreeMap::<u32, Vec<u32>>::new();
@@ -280,6 +282,31 @@ pub(crate) fn encode(
         projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children,
             first_record, input.records, sdk, first_module, input.modules, &mut members, &templates)?;
     }
+    for (ordinal, alias) in input.aliases.iter().enumerate() {
+        let def = first_alias + ordinal as u32;
+        let i = def as usize;
+        let item = &alias.definition;
+        let hash = crate::identity::type_path_hash(stable_id, &item.name);
+        if path_map.insert(&hash, &def).is_some() { return Err("duplicate type alias identity".into()); }
+        children.push(def);
+        cx.table("def_path_hashes").set(i, &hash.to_le_bytes());
+        cx.table("def_kind").set(i, &[7]); // TyAlias
+        cx.fact("def_keys", i, |cx| {
+            cx.opaque.emit_raw_bytes(&[1, 0, 5]); // root TypeNs
+            cx.symbol(&item.name);
+            cx.opaque.emit_u32(0);
+        });
+        cx.fact("def_span", i, |cx| cx.span(item.span));
+        cx.fact("def_ident_span", i, |cx| cx.span(item.name_span));
+        cx.fact("visibility", i, |cx| {
+            if alias.public { cx.opaque.emit_u8(0); } else { cx.opaque.emit_raw_bytes(&[1, 0]); }
+        });
+        cx.fact("expn_that_defined", i, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+        cx.doc_comments(i, &alias.docs);
+        cx.fact("generics_of", i, |cx| cx.opaque.emit_raw_bytes(&[0; 7]));
+        cx.fact("explicit_clauses_of", i, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+        cx.fact("type_of", i, |cx| cx.opaque.emit_raw_bytes(alias.ty.metadata_tags()));
+    }
     // Constants use the original value namespace and a zero-argument
     // CTFE body. They have no runtime symbol, codegen unit or archive member.
     for (ordinal, constant) in input.constants.iter().enumerate() {
@@ -343,6 +370,9 @@ pub(crate) fn encode(
         for (ordinal, reexport) in input.reexports.iter().enumerate() {
             let (kind, krate, target) = match reexport.target {
                 crate::ExportTarget::Function(id) => (11, 0, *public.get(&id).ok_or("reexported function is not public")?),
+                crate::ExportTarget::Alias(slot) if input.aliases.get(slot).is_some_and(|a| a.public) =>
+                    (6, 0, first_alias + slot as u32),
+                crate::ExportTarget::Alias(_) => return Err("unavailable type alias reexport".into()),
                 crate::ExportTarget::Constant(slot) if input.constants.get(slot).is_some_and(|c| c.public) => (12, 0, first_const + slot as u32),
                 crate::ExportTarget::ImportedItem(id) => {
                     let &(kind, krate, target) = sdk.dependency_items.get(&id).ok_or("missing public dependency definition")?;

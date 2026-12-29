@@ -144,7 +144,7 @@ impl Import {
             }
             let facts = Arc::new(CargoDefinitions {
                 alias: request.alias.clone(), crate_name: interface.name.clone(), stable: interface.stable,
-                index, functions: interface.functions, constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), transitive: false, templates: Vec::new(), records: Vec::new(), projection: None,
+                index, functions: interface.functions, constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), transitive: false, aliases: Vec::new(), templates: Vec::new(), records: Vec::new(), projection: None,
             });
             return Ok(Self {
                 facts, stamp: observed,
@@ -267,6 +267,8 @@ impl Import {
                 name: c.name.into(), hash: def::DefPathHash(c.path_hash),
                 ty: native_scalar_type(c.ty), bits: c.bits,
             }).collect(),
+            aliases: leaf.aliases.iter().map(|&(name, hash, ty)|
+                (name.to_owned(), def::DefPathHash(hash), native_scalar_type(ty))).collect(),
             templates, records,
             projection,
         });
@@ -532,6 +534,9 @@ impl Import {
             let module = c.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);
             bind(module, &c.name, c.hash, ResKind::Const, Namespace::Value, 1)?;
         }
+        for (name, hash, _) in &self.facts.aliases {
+            bind(root, name, *hash, ResKind::Alias, Namespace::Type, 0)?;
+        }
         for t in &self.facts.templates {
             bind(root, &t.name, t.hash, ResKind::Fn, Namespace::Value, 1)?;
         }
@@ -577,7 +582,7 @@ impl Import {
         let Some(info) = tables.def_info.get(&id) else { return Err(Self::failure("missing reexport owner")); };
         let binding = Bind { target: Target::Def(id), vis: VisKind::Pub, rank: 2, def_module: info.module };
         let ns = match info.kind {
-            ResKind::Adt => Namespace::Type,
+            ResKind::Adt | ResKind::Alias => Namespace::Type,
             ResKind::Fn | ResKind::Const => Namespace::Value,
             _ => return Err(Self::failure("unrepresented extern reexport target")),
         };
@@ -598,6 +603,19 @@ impl driver::imports::Definitions for Import {
         if program.krate == self.facts.index || program.imported_crates.values().any(|stable| *stable == self.facts.stable)
             || program.imported_crates.insert(self.facts.index, self.facts.stable).is_some() {
             return Err(vec![Self::failure("extern crate identity is already occupied")]);
+        }
+        for (_, hash, scalar) in &self.facts.aliases {
+            let id = def::DefId { krate: self.facts.index, hash: *hash };
+            let info = program.resolved.as_ref().and_then(|t| t.def_info.get(&id))
+                .ok_or_else(|| vec![Self::failure("missing extern alias binding")])?;
+            if info.kind != ResKind::Alias || program.defs.get(id).is_some()
+                || program.aliases.insert(info.flat, program.tys.intern(scalar.kind())).is_some() {
+                return Err(vec![Self::failure("conflicting extern alias")]);
+            }
+            let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::TypeAlias, None, info.flat,
+                ty::defs::Vis::Pub, Span::default());
+            data.module = info.module;
+            program.defs.insert(id, data);
         }
         for c in &self.facts.constants {
             let id = def::DefId { krate: self.facts.index, hash: c.hash };
@@ -689,6 +707,14 @@ impl driver::imports::Definitions for Import {
     fn validate_checked(&self, program: &Program) -> Result<(), String> {
         if program.imported_crates.get(&self.facts.index) != Some(&self.facts.stable) {
             return Err("checked extern crate identity changed".into());
+        }
+        for (_, hash, scalar) in &self.facts.aliases {
+            let id = def::DefId { krate: self.facts.index, hash: *hash };
+            let flat = self.flat_definition(&program.interner, *hash);
+            if program.defs.get(id).is_none_or(|d| d.name != flat || d.kind != ty::defs::DefKind::TypeAlias)
+                || program.aliases.get(&flat).is_none_or(|&t| program.tys.kind(t) != scalar.kind()) {
+                return Err("checked alias differs from its metadata".into());
+            }
         }
         for c in &self.facts.constants {
             let id = def::DefId { krate: self.facts.index, hash: c.hash };

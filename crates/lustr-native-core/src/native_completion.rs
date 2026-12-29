@@ -199,7 +199,7 @@ pub(crate) struct NamedDefinition {
 /// Type declarations whose metadata is fully represented for this generation.
 pub(crate) enum Types {
     Family(Family),
-    Items { modules: Modules, records: Vec<Record>, templates: Vec<Template>, constants: Vec<Constant>, reexports: Vec<Reexport> },
+    Items { modules: Modules, aliases: Vec<Alias>, records: Vec<Record>, templates: Vec<Template>, constants: Vec<Constant>, reexports: Vec<Reexport> },
 }
 
 /// Original resolver identities and source snapshots. No second scan, path
@@ -218,7 +218,7 @@ impl Types {
     fn item_count(&self) -> usize {
         match self {
             Self::Family(family) => 2 + usize::from(family.implementation.is_some()),
-            Self::Items { records, constants, templates, .. } => records.len() + constants.len() + templates.len(),
+            Self::Items { aliases, records, constants, templates, .. } => aliases.len() + records.len() + constants.len() + templates.len(),
         }
     }
 }
@@ -302,6 +302,13 @@ pub(crate) struct Constant {
     pub type_span: diag::Span,
 }
 
+pub(crate) struct Alias {
+    pub public: bool,
+    pub definition: NamedDefinition,
+    pub docs: Vec<DocComment>,
+    pub ty: ScalarType,
+}
+
 pub(crate) struct Reexport {
     pub definition: NamedDefinition,
     pub target: ExportTarget,
@@ -311,6 +318,7 @@ pub(crate) enum ExportTarget {
     Function(def::DiskDefId),
     Constant(usize),
     Record(usize),
+    Alias(usize),
     ImportedItem(def::DiskDefId),
 }
 
@@ -443,6 +451,46 @@ pub(crate) fn complete_types(
         ast::ItemKind::Enum(enumeration) => complete_enum(p, map, item, enumeration),
         _ => unreachable!(),
     }).collect::<Result<Vec<_>, _>>()?;
+    let mut aliases = Vec::new();
+    let mut alias_slots = BTreeMap::new();
+    for item in &p.ast.items {
+        let ast::ItemKind::Type(alias) = &item.kind else { continue; };
+        if p.shipped_crate_at(item.span).is_some() { continue; }
+        let unsupported = Error::Unintegrated("unrepresented type alias, bounds or visibility");
+        let mismatch = || Error::Failed("type alias differs from checked binding");
+        // Primitive shadows are disambiguated by the resolver (e.g. crate$u64).
+        // Join the checked identity using that key but publish its source name.
+        let tables = p.resolved.as_ref().ok_or_else(mismatch)?;
+        let flat = p.interner.get(alias.name);
+        let name = p.interner.get(tables.display_names.get(&alias.name).copied().unwrap_or(alias.name));
+        if item.span.file.0 != 0 || !matches!(item.vis, ast::Vis::Public | ast::Vis::Private)
+            || !alias.generics.params.is_empty() || !alias.where_clause.preds.is_empty() {
+            return Err(unsupported);
+        }
+        let id = def::DefId { krate: p.krate, hash: def::item_hash(p.stable_crate, &[], def::DefKind::TypeAlias, flat, 0) };
+        let data = p.defs.get(id).ok_or_else(mismatch)?;
+        let ty = *p.aliases.get(&alias.name).ok_or_else(mismatch)?;
+        let info = tables.def_info.get(&id).ok_or_else(mismatch)?;
+        if info.module != ty::defs::ROOT_MODULE || info.flat != alias.name
+            || !matches!(info.kind, crate::resolve::imports::ResKind::Alias)
+            || matches!(info.vis, VisKind::Pub) != (item.vis == ast::Vis::Public)
+            || data.kind != ty::defs::DefKind::TypeAlias || data.name != alias.name
+            || alias_slots.insert(id, aliases.len()).is_some() { return Err(mismatch()); }
+        let mut docs = Vec::new();
+        let mut allow_lower = false;
+        for attr in &item.attrs {
+            if single_word_attribute(p, attr, alias.name_span.ctxt, "allow", "non_camel_case_types") {
+                allow_lower = true;
+            } else {
+                docs.push(doc_comment(p, map, item.span.file, attr)?);
+            }
+        }
+        if !(allow_lower || name.starts_with(|c: char| c.is_ascii_uppercase())) { return Err(unsupported); }
+        aliases.push(Alias {
+            public: item.vis == ast::Vis::Public, docs, ty: scalar_type(p.tys.kind(ty))?,
+            definition: NamedDefinition { name: name.into(), name_span: alias.name_span, span: item.span },
+        });
+    }
     let templates = inventory.transfers.iter().map(|&id| complete_template(p, map, id, &slots))
         .collect::<Result<Vec<_>, _>>()?;
     let mut constants = Vec::new();
@@ -484,7 +532,7 @@ pub(crate) fn complete_types(
     use crate::resolve::imports::{BindState, Target, VisKind};
     let root = ty::defs::ROOT_MODULE;
     let Some(tables) = p.resolved.as_ref() else {
-        if records.is_empty() && constants.is_empty() { return Ok(None); }
+        if aliases.is_empty() && templates.is_empty() && records.is_empty() && constants.is_empty() { return Ok(None); }
         return Err(Error::Failed("missing record resolver tables"));
     };
     const UNSUPPORTED: Error = Error::Unintegrated("unrepresented module or reexport");
@@ -598,10 +646,12 @@ pub(crate) fn complete_types(
                 match info.kind {
                     ResKind::Const if p.const_by_def(id).is_some() => {}
                     ResKind::Fn if p.native_fn(id).is_some() => {}
-                    ResKind::Adt if p.defs.get(id).is_some() => {}
+                    ResKind::Adt | ResKind::Alias if p.defs.get(id).is_some() => {}
                     _ => return Err(UNSUPPORTED),
                 }
                 ExportTarget::ImportedItem(def::DiskDefId { krate, hash: id.hash })
+            } else if let Some(&slot) = alias_slots.get(&id) {
+                ExportTarget::Alias(slot)
             } else if let Some(&slot) = slots.get(&id) {
                 ExportTarget::Record(slot as usize)
             } else if let Some(local) = p.local_def(id.hash).filter(|&f| p.def_id(f) == id) {
@@ -616,9 +666,9 @@ pub(crate) fn complete_types(
         }
     }
     if !origins.is_empty() { return Err(UNSUPPORTED); }
-    if templates.is_empty() && modules.declarations.is_empty() && records.is_empty() && constants.is_empty() && reexports.is_empty() { return Ok(None); }
+    if aliases.is_empty() && templates.is_empty() && modules.declarations.is_empty() && records.is_empty() && constants.is_empty() && reexports.is_empty() { return Ok(None); }
     reexports.sort_by_key(|item| item.definition.span.lo);
-    Ok(Some(Types::Items { modules, records, templates, constants, reexports }))
+    Ok(Some(Types::Items { modules, aliases, records, templates, constants, reexports }))
 }
 
 /// Join the original field tokens and visibility to the exact resolved ADT.
@@ -1171,7 +1221,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         let mut docs = Vec::new();
         let mut inline_never = false;
         for attr in &function.attrs {
-            if inline_never_attribute(p, attr) {
+            if single_word_attribute(p, attr, diag::CtxtId::ROOT, "inline", "never") {
                 if inline_never {
                     return Err(Error::Unintegrated("duplicate inlining attribute lint diagnostics"));
                 }
@@ -1442,15 +1492,15 @@ fn scalar_const(
     }
 }
 
-fn inline_never_attribute(program: &check::collect::Program, attr: &ast::Attr) -> bool {
+fn single_word_attribute(program: &check::collect::Program, attr: &ast::Attr, ctxt: diag::CtxtId, key: &str, word: &str) -> bool {
     use crate::lexer::{Delim, Tok, TokenTree};
     let [name] = attr.path.as_slice() else { return false; };
     let ast::AttrInput::List(Delim::Paren, tokens) = &attr.input else { return false; };
     let [TokenTree::Token(value)] = tokens.as_slice() else { return false; };
     matches!(attr.style, ast::AttrStyle::Outer)
-        && attr.span.file == diag::FileId(0) && attr.span.ctxt == diag::CtxtId::ROOT
-        && program.interner.get(name.name) == "inline"
-        && matches!(value.tok, Tok::Ident(symbol, false) if program.interner.get(symbol) == "never")
+        && attr.span.file == diag::FileId(0) && attr.span.ctxt == ctxt
+        && program.interner.get(name.name) == key
+        && matches!(value.tok, Tok::Ident(symbol, false) if program.interner.get(symbol) == word)
 }
 
 fn doc_comment(program: &check::collect::Program, map: &diag::SourceMap, file: diag::FileId, attr: &ast::Attr) -> Result<DocComment, Error> {

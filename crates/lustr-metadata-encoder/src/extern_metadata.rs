@@ -270,6 +270,7 @@ pub struct ScalarConstant<'a> {
 pub enum PublicKind {
     Record = 1,
     Enum = 3,
+    Alias = 6,
     Function = 11,
     Constant = 12,
 }
@@ -279,6 +280,7 @@ impl PublicKind {
         match tag {
             1 => Some(Self::Record),
             3 => Some(Self::Enum),
+            6 => Some(Self::Alias),
             11 => Some(Self::Function),
             12 => Some(Self::Constant),
             _ => None,
@@ -304,6 +306,7 @@ pub struct ScalarCrate<'a> {
     pub filename_suffix: &'a str,
     pub requires_abort: bool,
     pub functions: Vec<ScalarFunction<'a>>,
+    pub aliases: Vec<(&'a str, u64, crate::ScalarType)>,
     pub templates: Vec<TransferDefinition<'a>>,
     pub records: Vec<RecordDefinition<'a>>,
     pub dependencies: Vec<ScalarDependency<'a>>,
@@ -731,7 +734,7 @@ fn read_index<'a, 's>(
     (count == 2 && Read::new(data, mitigations).take(6)? == [0, 1, 0, 1, 0, 0]).then_some(())?;
     // No special runtime roles or specialization, symbol ABI is original V0.
     (r.take(8)? == [0, 0, 0, 0, 0, 0, 1, 0] && r.at == unhashed).then_some(())?;
-    let identity = ScalarCrate { standard: sdk.standard, code_free: false, public_items: BTreeMap::new(), constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), templates: Vec::new(), records: Vec::new(), dependencies };
+    let identity = ScalarCrate { standard: sdk.standard, code_free: false, public_items: BTreeMap::new(), constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), aliases: Vec::new(), templates: Vec::new(), records: Vec::new(), dependencies };
     Some((IndexedCrate { identity, data, tables, traits, trait_impls }, sdk))
 }
 
@@ -815,6 +818,8 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     // The target may follow its use, including in a sibling module.
     let mut declarations = Vec::new();
     let mut generic = Vec::new();
+    let mut aliases = Vec::new();
+    let mut alias_count = 0;
     let mut constants = Vec::new();
     let mut private_constants = 0;
     let mut public_targets = BTreeMap::new();
@@ -882,6 +887,27 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                     private_constants += 1;
                 }
             }
+            [7] => {
+                let name = krate.type_name(index, 0)?;
+                let hash = crate::identity::type_path_hash(krate.identity.stable_id, name);
+                (valid_identifier(name) && type_names.insert(name)
+                    && krate.value("def_path_hashes", index)? == hash.to_le_bytes()
+                    && krate.record("generics_of", index)?.take(7)? == [0; 7]
+                    && krate.record("explicit_clauses_of", index)?.take(2)? == [0, 0]
+                    && krate.value::<1>("type_alias_is_checked", index)? == [0]).then_some(())?;
+                read_doc_comments(&krate, index)?;
+                let ty = krate.record("type_of", index)?.scalar_type()?;
+                let mut visibility = krate.record("visibility", index)?;
+                match visibility.byte()? {
+                    0 => {
+                        public_targets.insert(index, (PublicKind::Alias, hash));
+                        aliases.push((name, hash, ty));
+                    }
+                    1 if visibility.leb()? == 0 => {}
+                    _ => return None,
+                }
+                alias_count += 1;
+            }
             [12] => {
                 let mut generics = krate.record("generics_of", index)?;
                 if generics.take(2)? == [0, 0] && generics.leb()? != 0 {
@@ -925,7 +951,8 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     }
     krate.identity.templates = templates;
     // Private code alone cannot be inferred to have an empty link inventory.
-    let data_items = krate.identity.templates.len() + records.len() + constants.len() + private_constants;
+    krate.identity.aliases = aliases;
+    let data_items = alias_count + krate.identity.templates.len() + records.len() + constants.len() + private_constants;
     let reexports = krate.value("module_children_reexports", 0)?;
     let prelude = if sdk.standard { "std" } else { "core" };
     if only_implicit_prelude_reexport(data, reexports, prelude) != Some(true) {
@@ -955,7 +982,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                 krate.identity.imported_exports.push((alias, dep, target, kind));
                 kind
             };
-            let namespace = if matches!(expected, PublicKind::Record | PublicKind::Enum) { &mut type_names } else { &mut names };
+            let namespace = if matches!(expected, PublicKind::Record | PublicKind::Enum | PublicKind::Alias) { &mut type_names } else { &mut names };
             namespace.insert(alias).then_some(())?;
             // Foreign kinds and indices must still join the exact owning node.
             (kind == expected && child.take(3)? == [0, 1, 0]).then_some(())?;

@@ -16956,10 +16956,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..7a0b81907838c893db5c38b1445cc1c6
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8bfef3ae7869d8adc14abf97496694a0169d3bde
+index 0000000000000000000000000000000000000000..cb7217dc9255131a56a333a2b821a75c54469fa1
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,240 @@
+@@ -0,0 +1,241 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -16993,6 +16993,7 @@ index 0000000000000000000000000000000000000000..8bfef3ae7869d8adc14abf97496694a0
 +    /// The original owner is resolved before retaining a declaration generation.
 +    pub imported_exports: Vec<(String, def::DefId)>,
 +    pub transitive: bool,
++    pub aliases: Vec<(String, def::DefPathHash, ScalarType)>,
 +    pub templates: Vec<TransferDefinition>,
 +    pub records: Vec<RecordDefinition>,
 +    pub projection: Option<ProjectionDefinition>,

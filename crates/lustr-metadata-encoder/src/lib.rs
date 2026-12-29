@@ -74,6 +74,7 @@ pub enum ExportTarget {
     Function(NativeId),
     Constant(usize),
     Record(usize),
+    Alias(usize),
     ImportedItem(NativeId),
 }
 
@@ -99,6 +100,14 @@ impl Record {
     fn width(&self) -> usize {
         1 + self.fields.len() + self.parameters.len() + self.variants.as_ref().map_or(0, |vs| 2 * vs.len())
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct Alias {
+    pub public: bool,
+    pub definition: NamedDefinition,
+    pub docs: Vec<DocComment>,
+    pub ty: ScalarType,
 }
 
 /// A checked, effect-free generic transfer. Moves map destination
@@ -511,6 +520,7 @@ pub struct Input<'a> {
     pub root_span: Span,
     pub profile: Profile,
     pub functions: &'a [Function],
+    pub aliases: &'a [Alias],
     pub templates: &'a [Template],
     pub records: &'a [Record],
     pub constants: &'a [Constant],
@@ -658,7 +668,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     if let Some(family) = projection {
         let lifetime = |name: &str, span: Span| span.file == 0 && name.strip_prefix('\'').is_some_and(identifier)
             && input.source.get(span.lo as usize..span.hi as usize) == Some(name);
-        if !input.templates.is_empty() || !input.records.is_empty() || sdk.standard || sdk.dependencies.len() != 2 || sdk.core_size_traits.is_none()
+        if !input.aliases.is_empty() || !input.templates.is_empty() || !input.records.is_empty() || sdk.standard || sdk.dependencies.len() != 2 || sdk.core_size_traits.is_none()
             || family.receiver.name == family.family.name
             || ![&family.receiver, &family.family, &family.item].into_iter().all(named)
             || !lifetime(&family.lifetime, family.lifetime_span)
@@ -758,6 +768,14 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         *end = item.span.hi;
     }
+    count = count.saturating_add(input.aliases.len());
+    for alias in input.aliases {
+        let item = &alias.definition;
+        if !named(item) || !record_names.insert((0, &item.name)) {
+            return Err(failure("invalid type alias or duplicate type binding"));
+        }
+        check_docs(&alias.docs, 0, item.name_span.lo, 0)?;
+    }
     for t in input.templates { count = count.saturating_add(1 + t.parameters.len()); }
     if count > 65_535 || count == 0 && projection.is_none() {
         return Err(failure("a bounded completed declaration inventory is required"));
@@ -803,9 +821,9 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     for export in input.reexports {
         let item = &export.definition;
         let fresh = match export.target {
-            ExportTarget::Record(_) => record_names.insert((0, &item.name)),
+            ExportTarget::Record(_) | ExportTarget::Alias(_) => record_names.insert((0, &item.name)),
             ExportTarget::ImportedItem(id) => match sdk.dependency_items.get(&id) {
-                Some((PublicKind::Record | PublicKind::Enum, _, _)) => record_names.insert((0, &item.name)),
+                Some((PublicKind::Record | PublicKind::Enum | PublicKind::Alias, _, _)) => record_names.insert((0, &item.name)),
                 Some(_) => names.insert((None, &item.name)),
                 None => return Err(failure("reexport is absent from the dependency context")),
             },

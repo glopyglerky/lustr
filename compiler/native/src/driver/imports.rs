@@ -31,6 +31,7 @@ pub struct CargoDefinitions {
     /// The original owner is resolved before retaining a declaration generation.
     pub imported_exports: Vec<(String, def::DefId)>,
     pub transitive: bool,
+    pub aliases: Vec<(String, def::DefPathHash, ScalarType)>,
     pub templates: Vec<TransferDefinition>,
     pub records: Vec<RecordDefinition>,
     pub projection: Option<ProjectionDefinition>,
