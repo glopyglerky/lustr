@@ -48,6 +48,75 @@ mod order;
 
 type Transfer<'a> = (&'a Path, &'a Path);
 
+/// Hold the same lock from the existing-generation comparison through
+/// replacement, proof logging and admission. Multiple names are still
+/// visible independently to readers that do not take the lock.
+pub(crate) struct OutputDirectory<'a> {
+    parent: &'a Path,
+    file: fs::File,
+}
+
+impl<'a> OutputDirectory<'a> {
+    pub(crate) fn lock(output: &'a Path) -> io::Result<Self> {
+        let parent = output.parent().ok_or_else(|| io::Error::other("output parent required"))?;
+        let file = fs::File::open(parent)?;
+        #[cfg(target_os = "linux")]
+        file.lock()?;
+        Ok(Self { parent, file })
+    }
+
+    /// Compare bounded chunks without allocating a second archive. Only
+    /// regular files qualify, including when a symlink points to equal bytes.
+    pub(crate) fn matches(&self, paths: &[std::path::PathBuf], expected: &[&[u8]], durable: bool) -> io::Result<bool> {
+        use std::{io::Read, os::unix::fs::MetadataExt};
+        if paths.len() != expected.len() || paths.is_empty() {
+            return Err(io::Error::other("output set and expected bytes differ"));
+        }
+        let mut buffer = Vec::new();
+        for (i, (path, bytes)) in paths.iter().zip(expected).enumerate() {
+            if path.parent() != Some(self.parent) || paths[..i].contains(path) {
+                return Err(io::Error::other("invalid output set"));
+            }
+            let before = match fs::symlink_metadata(path) {
+                Ok(meta) if meta.is_file() => meta,
+                Ok(_) => return Err(io::Error::other("output is not a regular file")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e),
+            };
+            if before.len() != bytes.len() as u64 { return Ok(false); }
+            let mut file = fs::File::open(path)?;
+            let identity = |m: &fs::Metadata| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
+            if identity(&file.metadata()?) != identity(&before) {
+                return Err(io::Error::other("output changed while opening"));
+            }
+            for chunk in bytes.chunks(64 * 1024) {
+                if buffer.len() < chunk.len() { buffer.resize(chunk.len(), 0); }
+                let probe = &mut buffer[..chunk.len()];
+                file.read_exact(probe)?;
+                if probe != chunk { return Ok(false); }
+            }
+            if durable { file.sync_all()?; }
+            if identity(&fs::symlink_metadata(path)?) != identity(&before) {
+                return Err(io::Error::other("output changed during comparison"));
+            }
+        }
+        // Matching bytes may have survived an interrupted prior publication.
+        // Confirm durability again before granting proof authority.
+        if durable { self.file.sync_all()?; }
+        Ok(true)
+    }
+
+    pub(crate) fn replace_set(&self, primary: Transfer<'_>, sidecars: &[Transfer<'_>]) -> io::Result<Replacement> {
+        if primary.1.parent() != Some(self.parent) {
+            return Err(io::Error::other("replacement outside the locked output directory"));
+        }
+        // A duplicated descriptor refers to the same locked open file
+        // description. The caller retains its handle through publication.
+        Prepared::prepare_in(primary, sidecars, self.file.try_clone()?)?
+            .commit(|from, to| fs::rename(from, to), fs::File::sync_all)
+    }
+}
+
 /// Only a preflighted batch can drive renames. The private, non-Clone
 /// token owns its directory handle and is consumed by one attempt.
 struct Prepared<'a> {
@@ -57,14 +126,14 @@ struct Prepared<'a> {
 }
 
 impl<'a> Prepared<'a> {
+    #[cfg(test)]
     fn prepare(primary: Transfer<'a>, sidecars: &'a [Transfer<'a>]) -> io::Result<Self> {
+        let directory = OutputDirectory::lock(primary.1)?;
+        Self::prepare_in(primary, sidecars, directory.file)
+    }
+
+    fn prepare_in(primary: Transfer<'a>, sidecars: &'a [Transfer<'a>], directory: fs::File) -> io::Result<Self> {
         let parent = primary.1.parent().ok_or_else(|| io::Error::other("output parent required"))?;
-        let directory = fs::File::open(parent)?;
-        // Serialize cooperating writers through the last rename and sync.
-        // There is no lockfile to replace, unlink or leave behind on crash.
-        // This does not turn several filesystem names into one atomic read.
-        #[cfg(target_os = "linux")]
-        directory.lock()?;
         let mut staged_dir = None;
         for (i, &(source, output)) in sidecars.iter().chain([&primary]).enumerate() {
             let stage = source.parent().ok_or_else(|| io::Error::other("staging directory required"))?;
@@ -121,16 +190,67 @@ impl<'a> Prepared<'a> {
     }
 }
 
-/// Sidecars must precede the single Cargo-consumable output. No caller
-/// constructs an ordering vector or receives a reusable permission to commit.
-pub(crate) fn replace_set(primary: Transfer<'_>, sidecars: &[Transfer<'_>]) -> io::Result<Replacement> {
-    Prepared::prepare(primary, sidecars)?.commit(|from, to| fs::rename(from, to), fs::File::sync_all)
+#[cfg(test)]
+fn replace_set(primary: Transfer<'_>, sidecars: &[Transfer<'_>]) -> io::Result<Replacement> {
+    OutputDirectory::lock(primary.1)?.replace_set(primary, sidecars)
 }
 
 #[cfg(test)]
 mod replacement_tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn reuse_requires_the_complete_regular_generation() {
+        let root = std::env::temp_dir().join(format!("lustr-reuse-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let out = root.join("library.rlib");
+        let meta = root.join("library.rmeta");
+        let paths = [out.clone(), meta.clone()];
+        let data = vec![7; 3 * 65536 + 9];
+        let expected: &[&[u8]] = &[&data, b"metadata"];
+        let directory = OutputDirectory::lock(&out).unwrap();
+        assert!(!directory.matches(&paths, expected, true).unwrap());
+        fs::write(&out, &data).unwrap();
+        assert!(!directory.matches(&paths, expected, true).unwrap());
+        fs::write(&meta, b"metadata").unwrap();
+        assert!(directory.matches(&paths, expected, true).unwrap());
+        for i in [0, 65535, 65536, data.len() - 1] {
+            let mut changed = data.clone();
+            changed[i] ^= 1;
+            fs::write(&out, &changed).unwrap();
+            assert!(!directory.matches(&paths, expected, false).unwrap());
+        }
+        fs::write(&out, &data[..data.len()-1]).unwrap();
+        assert!(!directory.matches(&paths, expected, false).unwrap());
+        fs::write(&out, &data).unwrap();
+        assert!(directory.matches(&paths, &expected[..1], false).is_err());
+        assert!(directory.matches(&[out.clone(), out.clone()], expected, false).is_err());
+        fs::rename(&meta, root.join("copy")).unwrap();
+        std::os::unix::fs::symlink("copy", &meta).unwrap();
+        assert!(directory.matches(&paths, expected, false).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn publication_holds_the_generation_lock_until_the_caller_finishes() {
+        let dir = std::env::temp_dir().join(format!("lustr-reuse-lock-{}", std::process::id()));
+        fs::create_dir_all(dir.join("stage")).unwrap();
+        let (source, target) = (dir.join("stage/data"), dir.join("data"));
+        fs::write(&source, b"bytes").unwrap();
+        let other = fs::File::open(&dir).unwrap();
+        let guard = OutputDirectory::lock(&target).unwrap();
+        assert!(!guard.matches(std::slice::from_ref(&target), &[b"bytes"], false).unwrap());
+        assert!(matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        assert!(matches!(guard.replace_set((&source, &target), &[]).unwrap(), Replacement::Durable));
+        assert!(matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        assert!(guard.matches(std::slice::from_ref(&target), &[b"bytes"], true).unwrap());
+        assert!(matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        drop(guard);
+        other.try_lock().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

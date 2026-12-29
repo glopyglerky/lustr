@@ -627,7 +627,11 @@ impl Owner {
                             .map(|item| Path::new(&item.artifact_identity))))?;
                 Some((hashes, record))
             } else { None };
-            let matches=paths.iter().zip(expected).all(|(path,&bytes)|fs::read(path).is_ok_and(|old|old==bytes));
+            // Always acquire the proof sink before the output directory.
+            let directory = publication::OutputDirectory::lock(&req.out)
+                .map_err(|e| format!("lock library outputs: {e}"))?;
+            let matches = directory.matches(paths, expected, evidence.is_some())
+                .map_err(|e| format!("validate existing library outputs: {e}"))?;
             report["output_reused"]=json!(matches);
             report["publication_count"]=json!(0);report["publication_state"]=json!("unchanged");
             if !matches {
@@ -639,10 +643,10 @@ impl Owner {
                     for (path,bytes) in staged.iter().zip(expected){write_new(path,bytes)?;}
                     let transfer = |i: usize| (staged[i].as_path(), paths[i].as_path());
                     let published = match paths.len() {
-                        1 => publication::replace_set(transfer(0), &[]),
-                        2 if check => publication::replace_set(transfer(1), &[transfer(0)]),
-                        2 => publication::replace_set(transfer(0), &[transfer(1)]),
-                        _ => publication::replace_set(transfer(0), &[transfer(1), transfer(2)]),
+                        1 => directory.replace_set(transfer(0), &[]),
+                        2 if check => directory.replace_set(transfer(1), &[transfer(0)]),
+                        2 => directory.replace_set(transfer(0), &[transfer(1)]),
+                        _ => directory.replace_set(transfer(0), &[transfer(1), transfer(2)]),
                     };
                     match published.map_err(|e|format!("replace library output set: {e}"))? {
                         publication::Replacement::Durable=>{
@@ -860,12 +864,14 @@ impl Owner {
                         &verified_inputs, &[digest], dependencies.iter().chain([&output]).chain(inputs.iter().skip(1))
                             .map(PathBuf::as_path).chain(executable.indirect_paths()))?
                 } else { None };
+                let directory = publication::OutputDirectory::lock(&output)
+                    .map_err(|e| format!("lock executable outputs: {e}"))?;
                 let published = if let Some(dependencies) = &dependencies {
                     let dep = stage.join(key.dep_info_name());
                     write_new(&dep, &dep_info(&[dependencies.clone(), output.clone()], &inputs, &environment)?)?;
-                    publication::replace_set((&staged.out, &output), &[(&dep, dependencies)])
+                    directory.replace_set((&staged.out, &output), &[(&dep, dependencies)])
                 } else {
-                    publication::replace_set((&staged.out, &output), &[])
+                    directory.replace_set((&staged.out, &output), &[])
                 };
                 match published.map_err(|error| format!("replace native executable: {error}"))? {
                     publication::Replacement::Durable => {}
