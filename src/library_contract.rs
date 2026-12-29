@@ -64,6 +64,10 @@ pub const fn supported_host()->bool {
 pub struct LibraryOptions {
     pub verify_pure: bool,
     pub embed_metadata: Option<bool>,
+    /// Direct --emit=metadata,link also publishes a separate .rmeta.
+    pub metadata_sidecar: bool,
+    /// Only --out-dir asks the compiler to create the destination directory.
+    pub create_out_dir: bool,
     pub force_warn_unused_crate_dependencies: bool,
     pub debug: DebugOptions,
 }
@@ -250,7 +254,7 @@ impl ExecutableExtern {
 impl ExternMetadata {
     pub fn parse(argument: &str) -> Option<Self> {
         let value = Self::parse_path(argument)?;
-        value.valid().then_some(value)
+        value.valid_library().then_some(value)
     }
 
     fn parse_path(argument: &str) -> Option<Self> {
@@ -260,6 +264,10 @@ impl ExternMetadata {
 
     fn valid(&self) -> bool {
         self.valid_path() && self.artifact.extension().is_some_and(|ext| ext == "rmeta")
+    }
+
+    fn valid_library(&self) -> bool {
+        self.valid_path() && matches!(self.artifact.extension().and_then(|ext| ext.to_str()), Some("rmeta" | "rlib"))
     }
 
     fn valid_path(&self) -> bool {
@@ -287,7 +295,7 @@ pub struct LibraryKey {
     pub search_paths: Vec<PathBuf>,
     pub external: Vec<ExternMetadata>,
     pub executable_dependencies: Option<Vec<ExecutableExtern>>,
-    /// A direct rustc executable request with one selected output.
+    /// A direct rustc request with no Cargo unit or implicit dep-info.
     pub standalone: bool,
     pub optimization: OptLevel,
     pub single_codegen_unit: bool,
@@ -312,16 +320,15 @@ impl LibraryKey {
             && self.check_cfg.iter().all(|s| cargo_check_cfg(s))
             && self.search_paths.iter().all(|p| p.is_absolute())
             && self.external.len() <= 4096
-            && self.external.iter().all(ExternMetadata::valid)
+            && self.external.iter().all(ExternMetadata::valid_library)
             && self.external.windows(2).all(|pair| pair[0].alias < pair[1].alias)
             && self.executable_dependencies.as_ref().is_none_or(|dependencies| {
                 self.external.is_empty() && dependencies.iter().all(ExecutableExtern::valid)
                     && dependencies.windows(2).all(|pair| pair[0].metadata.alias < pair[1].metadata.alias)
             })
             && (!self.custom_test || self.is_executable())
-            && (!self.standalone || (!self.custom_test
-                && self.executable_dependencies.as_ref().is_some_and(|inputs| !inputs.is_empty())))
-            && (!self.single_codegen_unit || (self.standalone && self.optimization == OptLevel::None))
+            && (!self.standalone || !self.custom_test)
+            && (!self.single_codegen_unit || (self.standalone && self.is_executable() && self.optimization == OptLevel::None))
             // The linker sees every generated unit of this package. An
             // imported rlib would also need cross-crate bitcode and a
             // compatible upstream summary, which we do not supply yet.
@@ -344,15 +351,19 @@ impl LibraryKey {
         }
     }
 
+    fn valid_direct_path(&self, output: &Path) -> bool {
+        output.is_absolute() && output.file_name().is_some()
+            && output.to_str().is_some_and(|path| !path.contains(['\0', '\n', '\r']))
+            && output != self.source_path
+            && self.external.iter().all(|input| output != input.artifact)
+            && self.executable_dependencies.iter().flatten().all(|input| {
+                output != input.metadata.artifact && input.archive.as_deref() != Some(output)
+            })
+    }
+
     pub fn executable_outputs(&self, output: &Path, check: bool) -> Option<(Option<PathBuf>, PathBuf)> {
         if self.standalone {
-            let valid = output.is_absolute() && output.file_name().is_some()
-                && output.to_str().is_some_and(|path| !path.contains(['\0', '\n', '\r']))
-                && output != self.source_path
-                && self.executable_dependencies.as_ref().is_some_and(|inputs| inputs.iter().all(|input| {
-                    output != input.metadata.artifact && input.archive.as_deref() != Some(output)
-                }));
-            return valid.then(|| (None, output.to_owned()));
+            return self.valid_direct_path(output).then(|| (None, output.to_owned()));
         }
         let name = if check { self.metadata_name() } else { self.binary_name() };
         let parent = output_parent(output, &name)?;
@@ -369,6 +380,10 @@ impl LibraryKey {
     }
 
     pub fn valid_output(&self, path: &Path, check: bool, options: LibraryOptions) -> bool {
+        if options.metadata_sidecar && (!self.standalone || self.is_executable() || check)
+            || options.create_out_dir && !self.standalone {
+            return false;
+        }
         let native_debug = options.debug.native_rust();
         if self.single_codegen_unit && options.debug != DebugOptions::default() {
             return false;
@@ -385,6 +400,10 @@ impl LibraryKey {
                 && (check || dependencies.iter().all(|dependency| {
                     dependency.archive.is_some() || dependency.is_host_macro()
                 }))
+        } else if self.standalone {
+            self.valid_direct_path(path) && (!check || options.embed_metadata.is_none())
+                && (!options.metadata_sidecar || output_parent(path, &self.archive_name())
+                    .is_some_and(|parent| self.valid_direct_path(&parent.join(self.metadata_name()))))
         } else if check {
             options.embed_metadata.is_none() && output_parent(path, &self.metadata_name()).is_some()
         } else {

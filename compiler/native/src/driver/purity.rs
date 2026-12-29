@@ -690,25 +690,28 @@ impl Checked {
         self.facts.insert(p.disk_id(id), Fact { head, body, result });
     }
 
-    pub(super) fn close(&mut self, p: &Program, front: &super::session::Front, count: usize, checked: usize) -> Result<(), String> {
-        if p.fns.len() != count || count == 0 || !p.consts.is_empty() || !p.statics.is_empty() || !p.body_consts.is_empty() {
-            return Err("generated instances, global items or missing function bodies".into());
+    pub(super) fn close(&mut self, p: &Program, declarations: Option<&super::library::Declarations>, checked: usize) -> Result<(), String> {
+        let declarations = declarations.ok_or("missing checked declaration inventory")?;
+        if let Some(reason) = declarations.unsupported {
+            return Err(format!("unproved declaration inventory: {reason}"));
+        }
+        let count = declarations.providers.len();
+        if count == 0 || !p.consts.is_empty() || !p.statics.is_empty() || !p.body_consts.is_empty() {
+            return Err("global items or missing function bodies".into());
         }
         let mut ids = BTreeMap::new();
-        for i in 0..count {
-            let id = LocalDefId(i as u32);
-            if !super::library::source_function(p, id) || ids.insert(p.disk_id(id), i).is_some() {
-                return Err("unproved or duplicate function identity".into());
+        for (i, f) in declarations.providers.iter().enumerate() {
+            if ids.insert(f.definition, i).is_some() {
+                return Err("duplicate function identity".into());
             }
         }
         self.facts.retain(|id, _| ids.contains_key(id));
         let mut graph = vec![Vec::new(); count];
         let mut blocks = 0;
-        for (&id, &i) in &ids {
-            let slot = front.fn_slot[i] as usize;
-            let fact = self.facts.get(&id).filter(|fact| fact.head == front.slot_head[slot] && fact.body == front.slot_hash[slot])
+        for (i, f) in declarations.providers.iter().enumerate() {
+            let fact = self.facts.get(&f.definition).filter(|fact| fact.head == f.head && fact.body == f.body)
                 .ok_or("no proof for the current checked body")?;
-            let proof = fact.result.as_ref().map_err(|reason| format!("{}: {reason}", p.name(p.fns[i].name)))?;
+            let proof = fact.result.as_ref().map_err(|reason| format!("{}: {reason}", p.name(p.fns[f.local.0 as usize].name)))?;
             blocks += proof.blocks;
             for call in &proof.calls {
                 graph[i].push(*ids.get(call).ok_or("missing local callee proof")?);

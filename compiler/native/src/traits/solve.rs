@@ -959,6 +959,22 @@ impl Solver {
                 // Normalize inside the trait args first, so nested
                 // projections reach selection in their simplest form.
                 let normed_args = self.normalize_args(cx, index, env, args, depth + 1);
+                // An opaque return's declared equality is available even
+                // while its own arguments are being inferred. For example,
+                // <impl Future<Output = T> as Future>::Output constrains T
+                // from the continuation, before integer fallback. Require
+                // the exact args: unifying with another call of the same
+                // opaque def would tie independent inference variables.
+                if let Some(self_ty) = cx.tys().args(normed_args).first().and_then(|g| g.as_ty())
+                    && matches!(cx.tys().kind(self_ty), TyKind::Opaque(..))
+                    && cx.tys().flags(self_ty).contains_infer()
+                    && let Some(ty) = env.iter().find_map(|pred| match pred {
+                        Predicate::AssocEq(b) if b.count == 0 && b.value.assoc == assoc.0 && b.value.trait_args == normed_args => Some(b.value.ty),
+                        _ => None,
+                    })
+                {
+                    return self.normalize_inner(cx, index, env, ty, depth + 1);
+                }
                 // A builtin assoc with no impl record (a scalar
                 // `TryFrom` pair's `Error`, fx-tryfrom).
                 if let Some(out) = cx.builtin_assoc(assoc.0, normed_args) {

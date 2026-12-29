@@ -60,6 +60,11 @@ impl<'a> Prepared<'a> {
     fn prepare(primary: Transfer<'a>, sidecars: &'a [Transfer<'a>]) -> io::Result<Self> {
         let parent = primary.1.parent().ok_or_else(|| io::Error::other("output parent required"))?;
         let directory = fs::File::open(parent)?;
+        // Serialize cooperating writers through the last rename and sync.
+        // There is no lockfile to replace, unlink or leave behind on crash.
+        // This does not turn several filesystem names into one atomic read.
+        #[cfg(target_os = "linux")]
+        directory.lock()?;
         let mut staged_dir = None;
         for (i, &(source, output)) in sidecars.iter().chain([&primary]).enumerate() {
             let stage = source.parent().ok_or_else(|| io::Error::other("staging directory required"))?;
@@ -126,6 +131,25 @@ pub(crate) fn replace_set(primary: Transfer<'_>, sidecars: &[Transfer<'_>]) -> i
 mod replacement_tests {
     use super::*;
     use std::cell::Cell;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prepared_batch_serializes_other_publishers_until_consumed() {
+        let dir = std::env::temp_dir().join(format!("lustr-batch-lock-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("stage")).unwrap();
+        let src = dir.join("stage/file");
+        let out = dir.join("file");
+        fs::write(&src, b"generation").unwrap();
+        let other = fs::File::open(&dir).unwrap();
+        let batch = Prepared::prepare((&src, &out), &[]).unwrap();
+        assert!(matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        let result = batch.commit(|a,b| fs::rename(a,b), fs::File::sync_all).unwrap();
+        assert!(matches!(result, Replacement::Durable));
+        other.try_lock().unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"generation");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn every_rename_and_sync_boundary_is_terminal_on_failure() {

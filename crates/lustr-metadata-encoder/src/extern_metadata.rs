@@ -221,7 +221,16 @@ pub struct RecordDefinition<'a> {
 }
 
 #[derive(Debug)]
+pub struct ScalarConstant<'a> {
+    pub name: &'a str,
+    pub path_hash: u64,
+    pub ty: crate::ScalarType,
+    pub bits: u64,
+}
+
+#[derive(Debug)]
 pub struct ScalarCrate<'a> {
+    pub constants: Vec<ScalarConstant<'a>>,
     pub name: &'a str,
     pub stable_id: u64,
     pub svh: [u8; 16],
@@ -633,7 +642,7 @@ fn read_index<'a>(bytes: &'a [u8], sdk: &Sdk, link: bool) -> Option<IndexedCrate
     (count == 2 && Read::new(data, mitigations).take(6)? == [0, 1, 0, 1, 0, 0]).then_some(())?;
     // No special runtime roles or specialization, symbol ABI is original V0.
     (r.take(8)? == [0, 0, 0, 0, 0, 0, 1, 0] && r.at == unhashed).then_some(())?;
-    let identity = ScalarCrate { name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), records: Vec::new(), dependencies };
+    let identity = ScalarCrate { constants: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), records: Vec::new(), dependencies };
     Some(IndexedCrate { identity, data, tables, traits, trait_impls })
 }
 
@@ -681,9 +690,27 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
         if kind == [2] { slots.insert(index, slots.len() as u32); }
         inventory.push((index, kind));
     }
+    let mut constants = Vec::new();
     let mut fields = FieldReader { krate: &krate, slots, remaining: crate::MAX_FIELD_NODES };
     for (index, kind) in inventory {
         match kind {
+            [13] => {
+                let mut key = krate.record("def_keys", index)?;
+                (key.byte()? == 1 && key.leb()? == 0 && key.byte()? == 6).then_some(())?;
+                let name = key.symbol()?;
+                let path_hash = crate::identity::function_path_hash(krate.identity.stable_id, name);
+                (valid_identifier(name) && names.insert(name) && key.leb()? == 0
+                    && krate.value("def_path_hashes", index)? == path_hash.to_le_bytes()
+                    && krate.record("visibility", index)?.byte()? == 0
+                    && krate.array("attributes", index)?.1 == 0
+                    && krate.record("generics_of", index)?.take(7)? == [0; 7]
+                    && krate.record("explicit_clauses_of", index)?.take(2)? == [0; 2]).then_some(())?;
+                let ty = krate.record("type_of", index)?.scalar_type()?;
+                let crate::ScalarBody::Expression(steps) = read_const_body(&krate, index, &[], ty)? else { return None; };
+                let [crate::ScalarStep::Literal(kind, bits)] = steps.as_slice() else { return None; };
+                (*kind == ty && ty.valid_bits(*bits)).then_some(())?;
+                constants.push(ScalarConstant { name, path_hash, ty, bits: *bits });
+            }
             [12] => {
                 if let Some(function) = read_scalar_function(&krate, index)? {
                     names.insert(function.name).then_some(())?;
@@ -699,7 +726,9 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
         }
     }
     // Private code alone cannot be inferred to have an empty link inventory.
-    (records.is_empty() || !functions.is_empty() || records.len() == child_count).then_some(())?;
+    let data_items = records.len() + constants.len();
+    krate.identity.constants = constants;
+    (data_items == 0 || !functions.is_empty() || data_items == child_count).then_some(())?;
     if ordinals.iter().copied().ne(0..ordinals.len() as u32) { return None; }
     crate::valid_fields(&records.iter().map(|record| (
         record.parameters.len(), record.fields.iter().map(|(_, ty)| ty).collect(),

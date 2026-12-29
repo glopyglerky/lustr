@@ -266,8 +266,17 @@ fn mapped_field(ty: &crate::driver::imports::FieldType) -> metadata::FieldType {
     }
 }
 
+fn mapped_constants(types: Option<&Types>) -> Vec<metadata::Constant> {
+    let Some(Types::Items { constants, .. }) = types else { return Vec::new(); };
+    constants.iter().map(|c| metadata::Constant {
+        definition: definition(&c.definition),
+        ty: metadata::ScalarType::from_rust_name(c.ty.name()).expect("checked constant type"),
+        bits: c.bits, type_span: span(c.type_span), value_span: span(c.value_span),
+    }).collect()
+}
+
 fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
-    let Some(Types::Records(records)) = types else { return Vec::new(); };
+    let Some(Types::Items { records, .. }) = types else { return Vec::new(); };
     records.iter().map(|record| metadata::Record {
         definition: definition(&record.definition),
         parameters: record.parameters.iter().map(definition).collect(),
@@ -427,6 +436,7 @@ impl Service {
             profile: self.context.profile,
             functions: &mapped_functions(functions),
             records: &mapped_records(types),
+            constants: &mapped_constants(types),
             emitted: &[],
             backend_helpers: &[],
             objects: &[],
@@ -471,6 +481,7 @@ impl Service {
                 source_path:self.context.source.to_str().ok_or("source path is not Unicode")?,working_directory:&self.context.cwd,
                 source:&snapshot.source,root_span:metadata::Span{lo:0,hi:snapshot.source.len() as u32},
                 records:&mapped_records(snapshot.types.as_deref()),
+                constants:&mapped_constants(snapshot.types.as_deref()),
                 profile:self.context.profile,functions:&functions,emitted:&instances,backend_helpers:&helpers,objects:&objects};
             let sdk = dependency_context.unwrap_or(&self.sdk);
             let encoded = if let Some(Types::Family(family)) = snapshot.types.as_deref() {

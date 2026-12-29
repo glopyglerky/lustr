@@ -48,6 +48,7 @@ pub(crate) struct Inventory {
     provider_impls: usize,
     provider_traits: usize,
     provider_const_fns: usize,
+    provider_declarations: usize,
 }
 
 impl Inventory {
@@ -128,6 +129,7 @@ impl Inventory {
         if !stubs.is_empty() { return Err(invalid); }
         for item in &p.ast.items {
             if p.shipped_crate_at(item.span).is_some() { continue; }
+            counts.provider_declarations += declaration_width(item);
             match &item.kind {
                 ast::ItemKind::Struct(_) => counts.provider_structs += 1,
                 ast::ItemKind::Enum(_) => counts.provider_enums += 1,
@@ -159,6 +161,13 @@ impl Inventory {
     }
 }
 
+fn declaration_width(item: &ast::Item) -> usize {
+    match &item.kind {
+        ast::ItemKind::Impl(imp) => imp.fns.len().max(1),
+        _ => 1,
+    }
+}
+
 fn method_templates_only(p: &check::collect::Program, source: &str) -> bool {
     let [(lo, hi, ty::lang::ShippedCrate::Core)] = p.shipped_ranges.as_slice() else { return false; };
     let start = source.len() + usize::from(!source.ends_with('\n'));
@@ -182,16 +191,26 @@ pub(crate) struct NamedDefinition {
 /// Type declarations whose metadata is fully represented for this generation.
 pub(crate) enum Types {
     Family(Family),
-    Records(Vec<Record>),
+    Items { records: Vec<Record>, constants: Vec<Constant> },
 }
 
 impl Types {
     fn item_count(&self) -> usize {
         match self {
             Self::Family(family) => 2 + usize::from(family.implementation.is_some()),
-            Self::Records(records) => records.len(),
+            Self::Items { records, constants } => records.len() + constants.len(),
         }
     }
+}
+
+/// The collector has already type-checked and evaluated the initializer.
+/// Store its checked primitive value, never a textual reconstruction.
+pub(crate) struct Constant {
+    pub definition: NamedDefinition,
+    pub ty: ScalarType,
+    pub bits: u64,
+    pub value_span: diag::Span,
+    pub type_span: diag::Span,
 }
 
 pub(crate) struct Record {
@@ -241,6 +260,25 @@ pub(crate) fn standard_library(p: &check::collect::Program) -> Result<bool, Erro
     Ok(standard)
 }
 
+fn scalar_bits(ty: ScalarType, value: &ty::consteval::ConstValue) -> Option<u64> {
+    use ty::consteval::ConstValue;
+    match (ty, value) {
+        (ScalarType::Integer(kind), ConstValue::Int(n)) if kind.bits() <= 64
+            && ty::consteval::truncate_to_int(*n, kind) == *n =>
+            Some(*n as u64 & (u64::MAX >> (64 - kind.bits()))),
+        (ScalarType::Char, ConstValue::Char(c)) => Some(*c as u64),
+        (ScalarType::Bool, ConstValue::Bool(b)) => Some(u64::from(*b)),
+        _ => None,
+    }
+}
+
+pub(super) fn checked_constant(
+    kind: ty::TyKind, value: &ty::consteval::ConstValue,
+) -> Option<ExpressionResolution> {
+    let ty = scalar_type(kind).ok()?;
+    Some(ExpressionResolution::Constant(ty, scalar_bits(ty, value)?))
+}
+
 pub(crate) fn complete_types(
     p: &check::collect::Program, map: &diag::SourceMap, source: &str,
 ) -> Result<Option<Types>, Error> {
@@ -262,7 +300,35 @@ pub(crate) fn complete_types(
     }
     let records = declarations.into_iter().map(|(item, record)| complete_record(p, item, record, &slots))
         .collect::<Result<Vec<_>, _>>()?;
-    if records.is_empty() { return Ok(None); }
+    let mut constants = Vec::new();
+    let unsupported = Error::Unintegrated("unrepresented constant declaration or initializer");
+    let mismatch = || Error::Failed("checked constant identity changed");
+    for item in &p.ast.items {
+        let ast::ItemKind::Const(c) = &item.kind else { continue; };
+        let (Some(name), Some(value)) = (c.name, c.value) else { return Err(unsupported); };
+        let text = p.interner.get(name);
+        if item.vis != ast::Vis::Public || !item.attrs.is_empty()
+            // Free initializers have no body read set yet. Refuse to lose
+            // a dependency when an initializer can read another crate.
+            || !p.imported_crates.is_empty()
+            || !text.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+        { return Err(unsupported); }
+        let index = *p.const_names.get(&name).ok_or_else(mismatch)? as usize;
+        let checked = p.consts.get(index).ok_or_else(mismatch)?;
+        let id = p.const_defs.get(index).ok_or_else(mismatch)?;
+        if id.krate != p.krate || checked.name != name
+            || id.hash != def::item_hash(p.stable_crate, &[], def::DefKind::Const, text, 0)
+            || checked.qualif != ty::constqual::Qualif::NONE {
+            return Err(mismatch());
+        }
+        let ty = scalar_type(p.tys.kind(checked.ty))?;
+        let Some(bits) = scalar_bits(ty, &checked.value) else { return Err(unsupported); };
+        constants.push(Constant {
+            definition: NamedDefinition { name: text.into(), name_span: c.name_span, span: item.span },
+            ty, bits, value_span: p.ast.expr_span(value), type_span: p.ast.ty_span(c.ty),
+        });
+    }
+    if records.is_empty() && constants.is_empty() { return Ok(None); }
     // Flattening leaves reexports and modules in the resolver rather than
     // in the item list. Never publish a record with a missing public alias.
     use crate::resolve::imports::{BindState, Target, VisKind};
@@ -282,7 +348,7 @@ pub(crate) fn complete_types(
             }
         }
     }
-    Ok(Some(Types::Records(records)))
+    Ok(Some(Types::Items { records, constants }))
 }
 
 /// Join the original field tokens and visibility to the exact resolved ADT.
@@ -603,6 +669,7 @@ pub(crate) enum ExpressionResolution {
     IntegerMethod(usize),
     CeilingHalf,
     LiteralInteger(ty::IntTy),
+    Constant(ScalarType, u64),
     Other,
 }
 
@@ -638,7 +705,8 @@ impl View<'_> {
     fn identifier_span(&self, name: crate::intern::Sym, span: diag::Span) -> Option<diag::Span> { (self.identifier)(name, span) }
 }
 
-pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types>) -> Result<Vec<Function>, Error> {
+pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types: Option<&Types>) -> Result<Vec<Function>, Error> {
+    let generated = inventory.is_none();
     let p = prepared.program();
     let syntax = &p.ast;
     if has_bare_carriage_return(prepared.source()) {
@@ -650,13 +718,14 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
     if !syntax.stmt_items.is_empty()
         || !syntax.anon_consts.is_empty()
         || !syntax.paren_tys.is_empty()
-        || !p.consts.is_empty()
+        || p.consts.len() != p.const_defs.len()
+        || p.const_defs.iter().filter(|id| id.krate == p.krate).count() != match types { Some(Types::Items { constants, .. }) => constants.len(), _ => 0 }
         || !p.statics.is_empty()
         || !p.body_consts.is_empty()
         || !p.body_items.is_empty()
         || !p.body_type_items.is_empty()
         || !p.std_fns.is_empty()
-        || !p.shipped_ranges.is_empty() && (generated || !method_templates_only(p, prepared.source()))
+        || generated && !p.shipped_ranges.is_empty()
         || generated && !p.imported_crates.is_empty()
     {
         return Err(Error::Unintegrated("non-function definitions, nested syntax or additional lint obligations"));
@@ -665,24 +734,15 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
         return Err(Error::Failed("native root policy differs from its admitted source"));
     }
     let type_items = types.map_or(0, Types::item_count);
-    // Keep original AST indices. The only excluded items are the validated
-    // compiler method block above. Every provider item must still be covered.
-    let mut declarations = 0;
-    let mut shipped_methods = 0;
-    for item in &syntax.items {
-        if !generated && !p.shipped_ranges.is_empty() && p.shipped_crate_at(item.span).is_some() {
-            let ast::ItemKind::Impl(imp) = &item.kind else { return Err(Error::Failed("unexpected shipped item")); };
-            shipped_methods += imp.fns.len();
-            continue;
-        }
-        declarations += match &item.kind {
-            ast::ItemKind::Impl(imp) => imp.fns.len().max(1),
-            _ => 1,
-        };
-    }
+    // A retained library has already joined every slot (including stubs
+    // and shipped methods) to the scan. The generated object interface has
+    // no shipped items, imports or synthetic bodies and covers every slot.
     let bodies = prepared.accepted_bodies().len();
-    let stubs = if shipped_methods == 0 { 0 } else { p.gx.trait_method_stubs.len() };
-    if declarations != bodies + type_items || p.fns.len() != bodies + shipped_methods + stubs {
+    let (declarations, functions) = match inventory {
+        Some(facts) => (facts.provider_declarations, facts.provider_scanned),
+        None => (syntax.items.iter().map(declaration_width).sum(), p.fns.len()),
+    };
+    if declarations != bodies + type_items || functions != bodies {
         return Err(Error::Unintegrated("the checked functions and type declarations do not cover the complete declaration set"));
     }
     let mut functions = Vec::new();
@@ -709,7 +769,7 @@ pub(crate) fn complete(prepared: View<'_>, generated: bool, types: Option<&Types
         let mut span = item.span;
         if let (ast::ItemKind::Impl(imp), Some(k)) = (&item.kind, method) {
             let unsupported = Error::Unintegrated("inherent method requires a public single-field scalar record and by-value self");
-            let (Some(owner), Some(this), Some(Types::Records(records))) =
+            let (Some(owner), Some(this), Some(Types::Items { records, .. })) =
                 (info.owner, &function.self_param, types) else { return Err(unsupported); };
             let name = p.interner.get(p.adt(owner).name);
             let record = records.iter().find(|r| r.definition.name == name).ok_or(Error::Unintegrated("method receiver was not completed"))?;
@@ -936,6 +996,7 @@ fn scalar_const(
             let mask = (1u128 << int.bits()) - 1;
             Some((ScalarType::Integer(int), (value.wrapping_neg() & mask) as u64))
         }
+        (ast::Expr::Path(_), Some(ExpressionResolution::Constant(ty, bits))) => Some((ty, bits)),
         (ast::Expr::Bool(value), _) => Some((ScalarType::Bool, u64::from(*value))),
         (ast::Expr::Char(value), _) => Some((ScalarType::Char, u64::from(*value))),
         _ => None,
@@ -1180,6 +1241,8 @@ fn expression(
         {
             expression(p, body, *expr, depth + 1, Position::Value, reads)?;
         }
+        ast::Expr::Path(path) if path.iter().all(|segment| !segment.has_args())
+            && matches!(actual, Resolution::Constant(..)) => {}
         ast::Expr::Path(path) if path.len() == 1 && !path[0].has_args() => match actual {
             Resolution::Parameter(parameter) => {
                 reads.parameters.insert(parameter);

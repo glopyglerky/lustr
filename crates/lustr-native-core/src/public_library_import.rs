@@ -106,7 +106,9 @@ impl Import {
         let path = &request.artifact;
         let before = stamp(path)?;
         let bytes: Arc<[u8]> = std::fs::read(path).map_err(|e| format!("read extern input {}: {e}", path.display()))?.into();
-        let from_archive = executable && path.extension().is_some_and(|ext| ext == "rlib");
+        // A library can also receive an explicit archive through --extern.
+        // Use the supplied bytes, never a neighboring metadata sidecar.
+        let from_archive = path.extension().is_some_and(|ext| ext == "rlib");
         let data: &[u8] = if from_archive { super::executable::embedded_metadata(&bytes)? } else { &bytes };
         let local = if executable {
             read_executable_crate(data, sdk)
@@ -115,6 +117,9 @@ impl Import {
             read_scalar_crate(data, sdk).map(|leaf| (leaf, None))
         };
         let Some((leaf, projection)) = local else {
+            if from_archive && !executable {
+                return Err("library --extern archive lacks a supported full embedded interface".into());
+            }
             let Some((reader, search_paths, linking)) = reader else {
                 return Err("extern artifact has no represented interface in the pinned SDK".into());
             };
@@ -139,7 +144,7 @@ impl Import {
             }
             let facts = Arc::new(CargoDefinitions {
                 alias: request.alias.clone(), crate_name: interface.name.clone(), stable: interface.stable,
-                index, functions: interface.functions, records: Vec::new(), projection: None,
+                index, functions: interface.functions, constants: Vec::new(), records: Vec::new(), projection: None,
             });
             return Ok(Self {
                 facts, stamp: observed,
@@ -201,7 +206,7 @@ impl Import {
             name: dep.name.into(), svh: dep.svh, suffix: dep.filename_suffix.into(),
         }).collect();
         let code_free = projection.as_ref().is_some_and(|item| item.code_free)
-            || !leaf.records.is_empty() && leaf.functions.is_empty()
+            || (!leaf.records.is_empty() || !leaf.constants.is_empty()) && leaf.functions.is_empty()
                 && leaf.records.iter().all(|record| record.methods.is_empty());
         let records = leaf.records.iter().map(|record| RecordDefinition {
             name: record.name.into(),
@@ -238,6 +243,10 @@ impl Import {
             stable: def::StableCrateHash(leaf.stable_id),
             index,
             functions,
+            constants: leaf.constants.iter().map(|c| driver::imports::ScalarConstant {
+                name: c.name.into(), hash: def::DefPathHash(c.path_hash),
+                ty: native_scalar_type(c.ty), bits: c.bits,
+            }).collect(),
             records,
             projection,
         });
@@ -439,6 +448,9 @@ impl driver::imports::Definitions for Import {
             tables.display_names.insert(flat, interner.intern(&format!("{}::{name}", self.facts.alias)));
             Ok(())
         };
+        for c in &self.facts.constants {
+            bind(&c.name, c.hash, ResKind::Const, Namespace::Value, 1)?;
+        }
         for function in &self.facts.functions {
             bind(&function.name, function.hash, ResKind::Fn, Namespace::Value, 1)?;
         }
@@ -463,6 +475,24 @@ impl driver::imports::Definitions for Import {
         if program.krate == self.facts.index || program.imported_crates.values().any(|stable| *stable == self.facts.stable)
             || program.imported_crates.insert(self.facts.index, self.facts.stable).is_some() {
             return Err(vec![Self::failure("extern crate identity is already occupied")]);
+        }
+        for c in &self.facts.constants {
+            let id = def::DefId { krate: self.facts.index, hash: c.hash };
+            let invalid = || vec![Self::failure("invalid imported constant binding")];
+            let info = program.resolved.as_ref().and_then(|t| t.def_info.get(&id)).ok_or_else(invalid)?;
+            if program.defs.get(id).is_some() || program.const_names.contains_key(&info.flat)
+                || program.const_by_def(id).is_some() { return Err(invalid()); }
+            let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::Const, None, info.flat,
+                ty::defs::Vis::Pub, Span::default());
+            data.module = info.module;
+            let value = c.value().ok_or_else(invalid)?;
+            let ty = program.tys.intern(c.ty.kind());
+            program.defs.insert(id, data);
+            program.const_defs.push(id);
+            program.const_names.insert(info.flat, program.consts.len() as u32);
+            program.consts.push(crate::check::collect::ConstItem {
+                name: info.flat, ty, value, qualif: ty::constqual::Qualif::NONE, value_fp: Default::default(),
+            });
         }
         for (owner, function) in self.callables() {
             let id = def::DefId { krate: self.facts.index, hash: function.hash };
@@ -518,6 +548,17 @@ impl driver::imports::Definitions for Import {
     fn validate_checked(&self, program: &Program) -> Result<(), String> {
         if program.imported_crates.get(&self.facts.index) != Some(&self.facts.stable) {
             return Err("checked extern crate identity changed".into());
+        }
+        for c in &self.facts.constants {
+            let id = def::DefId { krate: self.facts.index, hash: c.hash };
+            let flat = self.flat_definition(&program.interner, c.hash);
+            let slot = *program.const_names.get(&flat).ok_or("missing imported constant")? as usize;
+            let value = program.consts.get(slot).ok_or("missing imported constant value")?;
+            if program.const_defs.get(slot) != Some(&id) || value.name != flat
+                || program.tys.kind(value.ty) != c.ty.kind() || c.value().as_ref() != Some(&value.value)
+                || value.qualif != ty::constqual::Qualif::NONE {
+                return Err("checked imported constant changed".into());
+            }
         }
         for (owner, function) in self.callables() {
             let id = def::DefId { krate: self.facts.index, hash: function.hash };

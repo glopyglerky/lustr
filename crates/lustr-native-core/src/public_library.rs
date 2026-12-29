@@ -50,8 +50,47 @@ impl ImportFailure {
 // to carry a proof is never an authority. Both halves of a linked input
 // must match a pair actually proved and published together by this worker.
 type VerifiedInput = (String, Option<String>);
-static VERIFIED: std::sync::Mutex<std::collections::BTreeSet<VerifiedInput>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+// Evict one generation at a time. Republishing an identity renews its
+// lifetime. Removing an older overlapping set must not revoke the new one.
+#[derive(Default)]
+struct VerifiedGenerations {
+    generations: std::collections::VecDeque<Vec<VerifiedInput>>,
+    live: BTreeMap<VerifiedInput, usize>,
+}
+
+impl VerifiedGenerations {
+    fn admit(&mut self, generation: Vec<VerifiedInput>, limit: usize) {
+        for key in &generation { *self.live.entry(key.clone()).or_default() += 1; }
+        self.generations.push_back(generation);
+        while self.generations.len() > limit {
+            for key in self.generations.pop_front().unwrap() {
+                let refs = self.live.get_mut(&key).unwrap();
+                *refs -= 1;
+                if *refs == 0 { self.live.remove(&key); }
+            }
+        }
+    }
+}
+
+static VERIFIED: std::sync::LazyLock<std::sync::Mutex<VerifiedGenerations>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+#[test]
+fn proof_eviction_keeps_overlapping_generations_but_never_cross_pairs() {
+    let mut grants = VerifiedGenerations::default();
+    let key = |archive: Option<&str>| ("metadata".to_owned(), archive.map(String::from));
+    grants.admit(vec![key(None), key(Some("one"))], 2);
+    grants.admit(vec![key(None), key(Some("two"))], 2);
+    grants.admit(vec![("other".into(), Some("three".into()))], 2);
+    assert!(grants.live.contains_key(&key(None)));
+    assert!(grants.live.contains_key(&key(Some("two"))));
+    assert!(!grants.live.contains_key(&key(Some("one"))));
+    assert!(!grants.live.contains_key(&key(Some("three"))));
+    grants.admit(vec![("new".into(), None)], 2);
+    assert!(!grants.live.contains_key(&key(None)));
+    assert!(!grants.live.contains_key(&key(Some("two"))));
+}
 
 fn require_verified(import: &imports::Import, archive: Option<&[u8]>) -> Result<VerifiedInput, String> {
     let metadata = import.embedded_archive.as_ref().map_or_else(
@@ -59,29 +98,79 @@ fn require_verified(import: &imports::Import, archive: Option<&[u8]>) -> Result<
     );
     let archive = archive.map(hash);
     let identity = (metadata, archive);
-    if !VERIFIED.lock().map_err(|_| "verification state unavailable")?.contains(&identity) {
+    if !VERIFIED.lock().map_err(|_| "verification state unavailable")?.live.contains_key(&identity) {
         return Err(format!("verification requires a current proof of {} in this worker", import.facts.alias));
     }
     Ok(identity)
 }
 
-fn record_proof(req: &driver::Request, proof: &driver::purity::Certificate,
-                source_sha256: &str, inputs: &[VerifiedInput], outputs: &[&[u8]]) -> Result<(), String> {
-    if let Some((_, path)) = req.client.env.iter().flatten().find(|(k, _)| k == "LUSTR_PROOF_PATH") {
-        let mut out = fs::OpenOptions::new().create(true).append(true).open(path)
-            .map_err(|e| format!("write verification record: {e}"))?;
-        writeln!(out, "{}", json!({
+/// Reserve the requested evidence sink before changing any Cargo output.
+/// A record describes the bytes prepared by this request, never a later
+/// generation read back from a shared output pathname.
+struct ProofRecord {
+    file: fs::File,
+    line: Vec<u8>,
+}
+
+impl ProofRecord {
+    fn prepare<'a>(
+        req: &'a driver::Request, proof: &driver::purity::Certificate,
+        source_sha256: &str, inputs: &[VerifiedInput], digests: &[String],
+        outputs: impl IntoIterator<Item = &'a Path>,
+    ) -> Result<Option<Self>, String> {
+        let Some((_, path)) = req.client.env.iter().flatten().find(|(k, _)| k == "LUSTR_PROOF_PATH")
+            else { return Ok(None); };
+        let path = Path::new(path);
+        let failure = |e| format!("write verification record: {e}");
+        let canonical = |p: &Path| -> Result<PathBuf, String> {
+            let name = p.file_name().ok_or("missing verification filename")?;
+            let parent = p.parent().filter(|v| !v.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            Ok(parent.canonicalize().map_err(failure)?.join(name))
+        };
+        let target = canonical(path)?;
+        let previous = match fs::symlink_metadata(&target) {
+            Ok(m) if m.is_file() => Some((m.dev(), m.ino())),
+            Ok(_) => return Err("verification record must be a regular file".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(failure(e)),
+        };
+        let key = req.session.library.as_ref().ok_or("verification requires artifact context")?;
+        let externs = key.external.iter().map(|input| input.artifact.as_path())
+            .chain(key.executable_dependencies.iter().flatten().flat_map(|input| {
+                std::iter::once(input.metadata.artifact.as_path()).chain(input.archive.as_deref())
+            }));
+        for other in outputs.into_iter().chain([req.file.as_path()]).chain(externs) {
+            if canonical(other)? == target || previous.is_some_and(|id|
+                fs::metadata(other).is_ok_and(|m| (m.dev(), m.ino()) == id)) {
+                return Err("verification record aliases a compiler input or output".into());
+            }
+        }
+        let file = fs::OpenOptions::new().create(true).append(true).open(&target).map_err(failure)?;
+        let open = file.metadata().map_err(failure)?;
+        if !open.is_file() || open.nlink() != 1 || previous.is_some_and(|id| id != (open.dev(), open.ino())) {
+            return Err("verification record has multiple links or changed during preparation".into());
+        }
+        let mut line = serde_json::to_vec(&json!({
             "schema": "lustr-purity-v1", "crate": req.session.library.as_ref().unwrap().crate_name,
             "mode": if req.cmd == driver::Cmd::Check { "check" } else { "build" },
             "root_source_sha256": source_sha256,
             "dependencies": inputs.iter().map(|(metadata, archive)|
                 json!({"metadata_input_sha256":metadata, "archive_sha256":archive})).collect::<Vec<_>>(),
             "functions": proof.functions, "blocks": proof.blocks, "checked": proof.checked,
-            "artifact_sha256": outputs.iter().map(|data| hash(data)).collect::<Vec<_>>(),
+            "artifact_sha256": digests,
             "scope": "scalar-ir-total-pure", "backend_verified": false,
-        })).map_err(|e| format!("write verification record: {e}"))?;
+        })).map_err(|e| format!("encode verification record: {e}"))?;
+        line.push(b'\n');
+        Ok(Some(Self { file, line }))
     }
-    Ok(())
+
+    fn commit(mut self) -> Result<(), String> {
+        // Multiple compiler processes may share one Cargo proof log. Release
+        // the lock on close, including any early return on an I/O error.
+        self.file.lock().and_then(|()| self.file.write_all(&self.line))
+            .and_then(|()| self.file.sync_data())
+            .map_err(|e| format!("write verification record: {e}"))
+    }
 }
 
 fn hash(bytes:&[u8])->String {Sha256::digest(bytes).iter().map(|b|format!("{b:02x}")).collect()}
@@ -215,7 +304,9 @@ impl Owner {
         let installed=INSTALLED.get_or_init(Installed::load).clone()?;
         installed.unchanged()?;
         let imported = if !key.external.is_empty() {
-            if req.session.krate.manifest_path.is_none() { return Err("extern metadata requires the actual Cargo unit".into()); }
+            if req.session.krate.manifest_path.is_none() && !key.standalone {
+                return Err("extern metadata requires the actual Cargo unit".into());
+            }
             Some(libraries::LibraryImports::open(&key.external, &installed, &key.search_paths)?)
         } else { None };
         let context=Context{crate_name:key.crate_name.clone(),metadata:key.metadata.clone(),extra_filename:key.extra_filename.clone(),
@@ -295,14 +386,20 @@ impl Owner {
             .and_then(|(_,tail)|tail.split_whitespace().nth(19).map(str::to_owned)))).clone()).flatten();
         let profile=req.session.profile;
         let check = req.cmd == driver::Cmd::Check;
-        let emits: &[&str] = if check { &["dep-info", "metadata"] } else { &["link", "metadata", "dep-info"] };
+        let emits: &[&str] = match (key.standalone, check) {
+            (true, true) => &["metadata"],
+            (true, false) if req.library_options.metadata_sidecar => &["link", "metadata"],
+            (true, false) => &["link"],
+            (false, true) => &["dep-info", "metadata"],
+            (false, false) => &["link", "metadata", "dep-info"],
+        };
         let mut report=if observed {json!({"schema":"lustr-public-scalar-library-v1","owner_pid":std::process::id(),"owner_start":owner_start,
             "request_index":serial,"session_identity":self.identity,"native_context":req.session.describe(),
             "library_options":{"embed_metadata":req.library_options.embed_metadata,
                 "force_warn_unused_crate_dependencies":req.library_options.force_warn_unused_crate_dependencies},
             "context":{"crate_name":key.crate_name,"metadata":key.metadata,"extra_filename":key.extra_filename,
                 "source_path":key.source_path,"cwd":key.working_directory,"target":req.session.target_triple,"edition":"2024",
-                "emits":if check { &["dep-info", "metadata"][..] } else { &["dep-info", "metadata", "link"][..] },"sdk_receipt_sha256":key.sdk_receipt,
+                "emits":if key.standalone || check { emits } else { &["dep-info", "metadata", "link"][..] },"sdk_receipt_sha256":key.sdk_receipt,
                 "profile":{"panic_abort":profile.panic_abort,"overflow_checks":profile.overflow_checks,"debug_assertions":profile.debug_assertions},
             "cfg":key.cfg,"check_cfg":key.check_cfg,"search_dirs":key.search_paths},
             "source_path":req.file,"sdk_receipt_sha256":key.sdk_receipt,"status":3,"phase":"native-prepare",
@@ -377,10 +474,10 @@ impl Owner {
             let types = state.completed_types();
             let functions = state.completed_functions()
                 .ok_or("native library returned no completed declarations")?;
-            // One pass over completed calls determines both dependency lints
-            // and the exact ordered set of crates in the emitted metadata.
-            let used: std::collections::BTreeSet<_> = functions.iter().flat_map(|f| f.calls())
-                .map(|id| id.krate).collect();
+            // A folded imported constant leaves no call or relocation.
+            // Carry its checked dependency into linting and the metadata SDK.
+            let used: std::collections::BTreeSet<_> = functions.iter().flat_map(|f| f.calls().iter().copied())
+                .chain(state.constant_inputs()).map(|id| id.krate).collect();
             let base = if state.standard {
                 self.installed.standard.as_deref().ok_or("standard metadata SDK receipt is not installed")?
             } else { &self.installed.sdk };
@@ -411,12 +508,14 @@ impl Owner {
             };
             let check_paths;
             let build_paths;
-            let paths: &[PathBuf] = if check {
+            let paths: &[PathBuf] = if key.standalone && !req.library_options.metadata_sidecar {
+                std::slice::from_ref(&req.out)
+            } else if check {
                 check_paths = key.check_outputs(&req.out).ok_or("requested metadata output plan changed")?;
                 &check_paths
             } else {
                 build_paths = key.outputs(&req.out).ok_or("requested library output plan changed")?;
-                &build_paths
+                &build_paths[..emits.len()]
             };
             if let Some(start)=artifact_start{report["timings_ns"]["artifact"]=json!(start.elapsed().as_nanos().min(u64::MAX as u128) as u64);}
             report["phase"]=json!("publication");
@@ -424,18 +523,33 @@ impl Owner {
             // The admitted completion proves exactly one original source file,
             // no imported source and no env!/include! reads.
             let input=req.client.shown.as_deref().unwrap_or(&req.file);
-            let dep=dep_info(paths,&[input.to_path_buf()],&BTreeMap::new())?;
+            let dep = if key.standalone {
+                prepare_direct_outputs(req, paths)?;
+                Vec::new()
+            } else {
+                dep_info(paths,&[input.to_path_buf()],&BTreeMap::new())?
+            };
             let check_bytes;
             let build_bytes;
             let expected: &[&[u8]] = if let Some(metadata) = &checked_metadata {
                 check_bytes = [dep.as_slice(), metadata.as_slice()];
-                &check_bytes
+                &check_bytes[usize::from(key.standalone)..]
             } else {
                 let artifact = linked.as_ref().expect("successful library build has linked artifacts");
                 let raw = artifact.files.get(&format!("{}.rmeta", key.crate_name)).ok_or("raw metadata is absent")?;
                 build_bytes = [artifact.archive.as_slice(), raw.as_slice(), dep.as_slice()];
-                &build_bytes
+                &build_bytes[..emits.len()]
             };
+            let evidence = if let Some(proof) = &proof {
+                // Standalone link-only publication must not authorize raw
+                // metadata which only existed inside the encoder.
+                let published = if key.standalone { expected } else if check { &expected[1..] } else { &expected[..2] };
+                let hashes = published.iter().map(|bytes| hash(bytes)).collect::<Vec<_>>();
+                let record = ProofRecord::prepare(req, proof,
+                    verified_source.as_deref().ok_or("missing verified library input")?,
+                    &verified_inputs, &hashes, paths.iter().map(PathBuf::as_path))?;
+                Some((hashes, record))
+            } else { None };
             let matches=paths.iter().zip(expected).all(|(path,&bytes)|fs::read(path).is_ok_and(|old|old==bytes));
             report["output_reused"]=json!(matches);
             report["publication_count"]=json!(0);report["publication_state"]=json!("unchanged");
@@ -447,10 +561,11 @@ impl Owner {
                     let staged=paths.iter().map(|p|staging.join(p.file_name().unwrap())).collect::<Vec<_>>();
                     for (path,bytes) in staged.iter().zip(expected){write_new(path,bytes)?;}
                     let transfer = |i: usize| (staged[i].as_path(), paths[i].as_path());
-                    let published = if check {
-                        publication::replace_set(transfer(1), &[transfer(0)])
-                    } else {
-                        publication::replace_set(transfer(0), &[transfer(1), transfer(2)])
+                    let published = match paths.len() {
+                        1 => publication::replace_set(transfer(0), &[]),
+                        2 if check => publication::replace_set(transfer(1), &[transfer(0)]),
+                        2 => publication::replace_set(transfer(0), &[transfer(1)]),
+                        _ => publication::replace_set(transfer(0), &[transfer(1), transfer(2)]),
                     };
                     match published.map_err(|e|format!("replace library output set: {e}"))? {
                         publication::Replacement::Durable=>{
@@ -473,18 +588,21 @@ impl Owner {
             if matches && let Some(artifact) = &linked {
                 self.artifacts.published(artifact.clone());session.library_published();
             }
-            if let Some(proof) = proof {
-                let metadata = hash(expected[1]);
-                let archive = (!check).then(|| hash(expected[0]));
-                let mut verified = VERIFIED.lock().map_err(|_| "verification state unavailable")?;
-                if verified.len() > 8192 { verified.clear(); }
-                verified.insert((metadata.clone(), None));
-                if let Some(archive) = archive {
-                    verified.insert((metadata, Some(archive.clone())));
-                    verified.insert((archive.clone(), Some(archive)));
+            if let Some((hashes, record)) = evidence {
+                // A failed evidence write must never grant import authority.
+                if let Some(record) = record { record.commit()?; }
+                let metadata = if check { Some(hashes[0].clone()) } else { hashes.get(1).cloned() };
+                let archive = (!check).then(|| hashes[0].clone());
+                let mut grants = Vec::with_capacity(4);
+                if let Some(metadata) = metadata {
+                    grants.push((metadata.clone(), None));
+                    if archive.is_some() { grants.push((metadata, archive.clone())); }
                 }
-                drop(verified);
-                record_proof(req, &proof, verified_source.as_deref().ok_or("missing verified library input")?, &verified_inputs, if check { &expected[1..2] } else { &expected[..2] })?;
+                if let Some(archive) = archive && req.library_options.embed_metadata != Some(false) {
+                    grants.push((archive.clone(), None));
+                    grants.push((archive.clone(), Some(archive)));
+                }
+                VERIFIED.lock().map_err(|_| "verification state unavailable")?.admit(grants, 4096);
             }
             if observed {report["outputs"]=output_records(paths,expected,emits);}
             if let Some(start)=publication_start{report["timings_ns"]["publication"]=json!(start.elapsed().as_nanos().min(u64::MAX as u128) as u64);}
@@ -540,6 +658,9 @@ impl Owner {
     }
 
     pub(crate) fn compile_stdin(req: &driver::Request, session: &mut driver::Session, source: driver::StdinSource) -> driver::Response {
+        if req.session.library.as_ref().is_some_and(|key| !key.is_executable()) {
+            return failed(req, &ImportFailure::Invalid("library metadata requires a file source".into()));
+        }
         match Self::new(req) {
             Ok(mut owner) => owner.compile_executable(req, session, REQUESTS.fetch_add(1, Ordering::Relaxed) + 1, Some(source)),
             Err(error) => failed(req, &error),
@@ -563,15 +684,7 @@ impl Owner {
             let (dependencies, output) = key.executable_outputs(&req.out, check).ok_or("executable output plan changed")?;
             let filename = output.file_name().ok_or("executable output filename absent")?;
             let parent = output.parent().ok_or("executable output parent absent")?;
-            if key.standalone {
-                let destination = parent.canonicalize().map_err(|error| format!("resolve executable output directory: {error}"))?.join(filename);
-                let imports = key.executable_dependencies.as_deref().unwrap_or_default();
-                let inputs = std::iter::once(req.file.as_path()).chain(
-                    imports.iter().flat_map(|input| std::iter::once(input.metadata.artifact.as_path()).chain(input.archive.as_deref())));
-                if inputs.filter_map(|input| input.canonicalize().ok()).any(|input| input == destination) {
-                    return Err("executable output is also a compiler input".into());
-                }
-            }
+            if key.standalone { prepare_direct_outputs(req, std::slice::from_ref(&output))?; }
             let stage = parent.join(format!(".lustr-executable-{}-{serial}", std::process::id()));
             let staged_output = stage.join(filename);
             fs::create_dir(&stage).map_err(|error| format!("stage native executable: {error}"))?;
@@ -656,6 +769,20 @@ impl Owner {
                     let bytes = fs::read(&staged.out).map_err(|error|error.to_string())?.into();
                     Some(BinaryArtifact { source, debug: req.library_options.debug, module_sources, environment: environment.clone(), shown:req.client.shown.clone(), mode, bytes })
                 } else { None };
+                let evidence = if let Some(proof) = proof
+                    && req.client.env.iter().flatten().any(|(k, _)| k == "LUSTR_PROOF_PATH") {
+                    let digest = if let Some(artifact) = &completed {
+                        hash(&artifact.bytes)
+                    } else if reused {
+                        hash(&self.binary_output.as_ref().ok_or("missing reused executable")?.bytes)
+                    } else {
+                        hash(&fs::read(&staged.out).map_err(|e| format!("read verified artifact: {e}"))?)
+                    };
+                    ProofRecord::prepare(req, &proof,
+                        verified_source.as_deref().ok_or("missing verified executable input")?,
+                        &verified_inputs, &[digest], dependencies.iter().chain([&output]).chain(inputs.iter().skip(1))
+                            .map(PathBuf::as_path))?
+                } else { None };
                 let published = if let Some(dependencies) = &dependencies {
                     let dep = stage.join(key.dep_info_name());
                     write_new(&dep, &dep_info(&[dependencies.clone(), output.clone()], &inputs, &environment)?)?;
@@ -668,11 +795,7 @@ impl Owner {
                     publication::Replacement::Incomplete { replaced, error } => return Err(format!("executable publication stopped after {replaced} files: {error}")),
                     publication::Replacement::DurabilityUnknown(error) => return Err(format!("executable publication durability unknown: {error}")),
                 }
-                if let Some(proof) = proof {
-                    if req.client.env.iter().flatten().any(|(k, _)| k == "LUSTR_PROOF_PATH") {
-                        record_proof(req, &proof, verified_source.as_deref().ok_or("missing verified executable input")?, &verified_inputs, &[&fs::read(&output).map_err(|e| format!("read verified artifact: {e}"))?])?;
-                    }
-                }
+                if let Some(record) = evidence { record.commit()?; }
                 let outputs = dependencies.iter().map(|path| (path, "dep-info")).chain([(&output, emit)]);
                 if let Some(completed) = completed { self.binary_output = Some(completed); }
                 if req.json {
@@ -714,6 +837,32 @@ fn version_supported(req:&driver::Request)->bool {
         None=>std::env::var_os("RUSTC_FORCE_RUSTC_VERSION").is_none_or(|value|value==VERSION),
     }
 }
+fn prepare_direct_outputs(req: &driver::Request, paths: &[PathBuf]) -> Result<(), String> {
+    let key = req.session.library.as_ref().ok_or("missing direct artifact context")?;
+    let parent = req.out.parent().ok_or("output directory absent")?;
+    if req.library_options.create_out_dir {
+        fs::create_dir_all(parent).map_err(|error| format!("create output directory: {error}"))?;
+    }
+    let inputs = std::iter::once(&req.file).chain(key.external.iter().map(|input| &input.artifact))
+        .chain(key.executable_dependencies.iter().flatten().flat_map(|input| {
+            std::iter::once(&input.metadata.artifact).chain(input.archive.iter())
+        }));
+    for path in paths {
+        // Check before the exact-byte reuse fast path as well as replacement.
+        let output = match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => return Err("output is not a regular file".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("inspect output: {error}")),
+        };
+        if inputs.clone().filter_map(|input| fs::metadata(input).ok())
+            .any(|input| (input.dev(), input.ino()) == (output.dev(), output.ino())) {
+            return Err("output is also a compiler input".into());
+        }
+    }
+    Ok(())
+}
+
 fn output_records(paths:&[PathBuf],expected:&[&[u8]],emits:&[&str])->Value{
     json!(paths.iter().zip(expected).zip(emits).map(|((path,bytes),emit)|
         json!({"path":path,"sha256":hash(bytes),"size":bytes.len(),"emit":emit})).collect::<Vec<_>>())

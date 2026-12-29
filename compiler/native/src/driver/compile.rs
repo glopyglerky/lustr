@@ -2855,6 +2855,7 @@ impl OwnedBody {
 }
 
 struct CheckedRequest {
+    declarations: Option<Box<super::library::Declarations>>,
     program: collect::Program,
     results: Vec<(Option<OwnedBody>, Vec<Diag>)>,
     reemit: Vec<(usize, OwnedBody)>,
@@ -5135,9 +5136,22 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     // Const providers may require totality for their metadata even when no
     // proof was requested. Keep the same IR ownership and body hashes as the
     // explicit contract. An unsuccessful inference grants no extra operations.
+    // Reconcile exactly once, after collection has finished generating
+    // instances and before either proof closure or publication can succeed.
+    // Ordinary unchecked executables do not pay for this inventory.
+    let declarations = if diags.is_empty() && (library || req.library_options.verify_pure) {
+        let original = caches.library.as_ref().map_or(src.as_str(), |state| &*state.source);
+        match super::library::declarations(&program, front, original, fn_count) {
+            Ok(facts) => Some(Box::new(facts)),
+            Err(error) => return Preparation::Failed(Response {
+                code: 3, stderr: format!("native declaration reconciliation: {error:?}\n"),
+                ..Default::default()
+            }),
+        }
+    } else { None };
     let infer_const = library && program.imported_crates.is_empty()
-        && fn_count != 0 && program.fns.len() == fn_count
-        && program.fns.iter().any(|f| f.is_const);
+        && declarations.as_ref().is_some_and(|d| d.unsupported.is_none()
+            && d.providers.iter().any(|f| program.fns[f.local.0 as usize].is_const));
     if req.library_options.verify_pure || infer_const {
         caches.purity.certificate = None;
         for (&i, (body, _)) in work.iter().zip(&results) {
@@ -5148,7 +5162,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
             }
         }
         if diags.is_empty() {
-            let proof = caches.purity.close(&program, front, fn_count, work.len());
+            let proof = caches.purity.close(&program, declarations.as_deref(), work.len());
             if !req.library_options.verify_pure {
                 caches.purity.certificate = None;
             } else if let Err(reason) = proof {
@@ -5236,7 +5250,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
         }
     }
     let state = CheckedRequest {
-        program, results, reemit, map, source: src, path, work, fn_count, fn_lines_all, body_hashes_all,
+        declarations, program, results, reemit, map, source: src, path, work, fn_count, fn_lines_all, body_hashes_all,
         inst_ids, mode, check_fp, verified, reads_reused, reads_invalidated, reemitted, mixed, release,
         foreign, visits, timer: t,
         imported_dependencies, imported_emission, build_outputs,
@@ -5244,7 +5258,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     Preparation::Ready(PreparedRequest { request: req, session, state: Some(state) })
 }
 
-fn stage_imported_objects(dir: &Path, objects: &[Arc<[u8]>]) -> Result<Vec<PathBuf>, String> {
+fn stage_imported_objects(dir: &Path, objects: &[super::imports::ImportedObject]) -> Result<Vec<PathBuf>, String> {
     if !objects.is_empty() {
         std::fs::create_dir_all(dir).map_err(|error| format!("create imported object scope: {error}"))?;
     }
@@ -5261,7 +5275,7 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
     let cargo_codegen = cargo_codegen(req, state.program.import_llvm);
     let cargo_test = req.session.library.as_ref().filter(|key| req.session.krate.test && !key.custom_test);
     let CheckedRequest {
-        mut program, results, reemit, map, source: src, path, work, fn_count, fn_lines_all, body_hashes_all,
+        declarations, mut program, results, reemit, map, source: src, path, work, fn_count, fn_lines_all, body_hashes_all,
         inst_ids, mode, check_fp, verified, reads_reused, reads_invalidated, reemitted, mixed, release,
         foreign, visits, timer: mut t, imported_dependencies: _imported_dependencies, imported_emission,
         build_outputs: _build_outputs,
@@ -5306,7 +5320,8 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
         }
     } else { None };
     let library_functions = if caches.library.is_some() {
-        match super::library::complete(&program, &map, &src, front, caches, verified, fn_count)
+        match declarations.ok_or(super::library::completion::Error::Failed("missing checked declarations"))
+            .and_then(|facts| super::library::complete(&program, &map, &src, caches, verified, *facts))
             .and_then(|definitions| {
                 if req.cmd != Cmd::Check {
                     super::library::completion::require_library_scalar_abi(&definitions.functions)?;

@@ -73,6 +73,7 @@ pub(crate) struct State {
 #[derive(Clone)]
 pub(crate) struct Completed {
     pub functions: Arc<Vec<Function>>,
+    constant_inputs: Arc<BTreeSet<def::DiskDefId>>,
     types: Option<Arc<completion::Types>>,
 }
 
@@ -149,6 +150,11 @@ impl State {
     pub(crate) fn completed_functions(&self) -> Option<&[Function]> {
         let (generation, definitions) = self.completed.as_ref()?;
         (*generation == self.generation).then_some(definitions.functions.as_slice())
+    }
+
+    pub(crate) fn constant_inputs(&self) -> impl Iterator<Item = def::DiskDefId> + '_ {
+        self.completed.iter().filter(|(generation, _)| *generation == self.generation)
+            .flat_map(|(_, definitions)| definitions.constant_inputs.iter().copied())
     }
 
     pub(crate) fn completed_types(&self) -> Option<&completion::Types> {
@@ -305,6 +311,16 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
                 _ => Resolution::Other,
             }
         }
+        check::Res::None if checked.const_exprs[offset].is_some()
+            && matches!(p.ast.exprs.get(checked.expr_base as usize + offset), Some(ast::Expr::Path(_))) =>
+        {
+            // The checker's value and Sig read belong to this exact body
+            // generation. A const path is never resolved again by spelling.
+            let expr = ast::ExprId(checked.expr_base + offset as u32);
+            checked.const_value(expr).and_then(|value|
+                completion::checked_constant(checked.tys.kind(checked.ty(expr)), value)
+            ).unwrap_or(Resolution::Other)
+        }
         check::Res::None => Resolution::None,
         check::Res::Local(local) => checked.param_locals.iter().position(|param|param==local).map_or(Resolution::Local(*local),Resolution::Parameter),
         check::Res::Fn(function) if (function.0 as usize)<p.fns.len() => Resolution::Function(p.disk_id(*function)),
@@ -423,26 +439,86 @@ pub(super) fn rebuild<'p>(p:&'p check::collect::Program, id:def::LocalDefId, fro
     (super::ir_cache::ir_fingerprint(p,&body,map,line)==cached.ir_fp).then_some(body)
 }
 
-pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, source: &str, front: &Front, caches: &Caches, verified: u64, fn_count: usize)
+/// A single checked generation. Slots index retained facts, local IDs index
+/// this Program and disk IDs survive collection-order changes. No consumer
+/// may treat the ordinal in this vector as any of those identities.
+pub(super) struct ProviderBody {
+    pub local: def::LocalDefId,
+    pub definition: def::DiskDefId,
+    pub slot: usize,
+    pub head: u64,
+    pub body: u64,
+}
+
+pub(super) struct Declarations {
+    pub providers: Vec<ProviderBody>,
+    pub unsupported: Option<&'static str>,
+    inventory: Box<completion::Inventory>,
+    scanned: usize,
+}
+
+pub(super) fn declarations(p: &check::collect::Program, front: &Front, source: &str, scanned: usize)
+    -> Result<Declarations, completion::Error> {
+    use completion::Error::Failed;
+    if front.fn_loc.len() != scanned || front.fn_slot.len() != p.fns.len() {
+        return Err(Failed("native scan or collected slot inventory changed"));
+    }
+    let (inventory, locals) = completion::Inventory::reconcile(p, &front.fn_loc)?;
+    let unsupported = inventory.unsupported(p, source, locals.len());
+    let providers = locals.into_iter().map(|local| {
+        let slot = front.fn_slot[local.0 as usize] as usize;
+        let definition = p.disk_id(local);
+        if front.slot_of.get(&definition).map(|&s| s as usize) != Some(slot) {
+            return Err(Failed("native declaration slot identity changed"));
+        }
+        Ok(ProviderBody {
+            local, definition, slot,
+            head: *front.slot_head.get(slot).ok_or(Failed("missing declaration head"))?,
+            body: *front.slot_hash.get(slot).ok_or(Failed("missing declaration body"))?,
+        })
+    }).collect::<Result<Vec<_>, _>>()?;
+    Ok(Declarations { providers, unsupported, inventory, scanned })
+}
+
+pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, source: &str, caches: &Caches, verified: u64, declarations: Declarations)
     -> Result<Completed, completion::Error> {
     let state=caches.library.as_ref().ok_or(completion::Error::Failed("missing library session"))?;
-    if front.fn_loc.len() != fn_count || front.fn_slot.len() != p.fns.len() {
-        return Err(completion::Error::Failed("native scan or collected slot inventory changed"));
-    }
-    let (inventory, providers) = completion::Inventory::reconcile(p, &front.fn_loc)?;
+    let Declarations { providers, unsupported, inventory, scanned } = declarations;
     // Validate all retained provider facts, even for a wider crate that
     // still requires additional forms of metadata. Never renumber locals.
-    let mut bodies = Vec::with_capacity(providers.len());
-    for id in providers {
-        let n = id.0 as usize;
-        let f = &p.fns[n];
-        let disk = p.disk_id(id);
-        let slot = front.fn_slot[n] as usize;
+    let cached = state.completed.as_ref().filter(|(generation, _)| *generation == state.generation);
+    // Every generation must pass the same identity and read checks. Only
+    // fresh representable generations need cloned body or dependency facts.
+    let materialize = cached.is_none() && unsupported.is_none();
+    let mut bodies = if materialize { Vec::with_capacity(providers.len()) } else { Vec::new() };
+    let mut constant_inputs = BTreeSet::new();
+    let track_constants = materialize && !p.imported_crates.is_empty() && p.const_defs.iter().any(|id| id.krate != p.krate);
+    for ProviderBody { local: id, definition: disk, slot, head, body } in providers {
+        let f = &p.fns[id.0 as usize];
         let stored=state.bodies.get(&disk).ok_or(completion::Error::Failed("native retained body has no checked metadata facts"))?;
         if caches.ok.get(slot)!=Some(&true) || caches.slot_reads.get(slot).and_then(Option::as_ref)
             .is_none_or(|r|r.verified[usize::from(p.gx.walk_instances)]!=verified)
-            || stored.body_hash!=front.slot_hash[slot] || stored.head_hash!=front.slot_head[slot] {
+            || stored.body_hash != body || stored.head_hash != head {
             return Err(completion::Error::Failed("native retained metadata facts do not match the current validated body reads"));
+        }
+        if track_constants {
+            // Reuse the exact checked read set. Value imports are metadata
+            // dependencies but never object-level calls or relocation edges.
+            use crate::driver::graph::{BindingRes, ReadKey};
+            for key in caches.slot_reads[slot].as_ref().unwrap().keys(&caches.read_keys) {
+                let def = match key {
+                    ReadKey::Sig(def) => *def,
+                    ReadKey::Binding(key) => match p.binding_res_at(key) {
+                        BindingRes::Def(def) => def,
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                if let Some(&krate) = p.imported_crates.get(&def.krate)
+                    && p.const_by_def(def).is_some() {
+                    constant_inputs.insert(def::DiskDefId { krate, hash: def.hash });
+                }
+            }
         }
         let f=f.def(&p.ast);
         if stored.facts.expressions.len()!=f.exprs.1.saturating_sub(f.exprs.0) as usize {
@@ -451,18 +527,20 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
         if stored.facts.bindings.len()!=f.pats.1.saturating_sub(f.pats.0) as usize {
             return Err(completion::Error::Failed("native retained pattern range changed without a check"));
         }
+        let body = f.body.ok_or(completion::Error::Unintegrated("bodyless function metadata"))?;
+        if !materialize { continue; }
         let mut current=stored.facts.clone(); current.local=id;
-        current.body=f.body.ok_or(completion::Error::Unintegrated("bodyless function metadata"))?;
+        current.body=body;
         current.expr_base=f.exprs.0;
         current.pat_base=f.pats.0;
         bodies.push(current);
     }
-    if let Some(reason) = inventory.unsupported(p, &state.source, bodies.len()) {
+    if let Some(reason) = unsupported {
         return Err(completion::Error::UnintegratedInventory {
-            reason, files: map.file_count(), scanned: fn_count, collected: p.fns.len(), inventory,
+            reason, files: map.file_count(), scanned, collected: p.fns.len(), inventory,
         });
     }
-    if let Some((generation, definitions))=&state.completed && *generation==state.generation {
+    if let Some((_, definitions)) = cached {
         return Ok(definitions.clone());
     }
     let types = completion::complete_types(p, map, source)?.map(Arc::new);
@@ -477,8 +555,8 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
             .then_some(diag::Span {hi,..span})
     };
     let functions = completion::complete(completion::View {program:p,source,map,bodies:&bodies,identifier:&identifier},
-        false, types.as_deref())?;
-    Ok(Completed { functions: Arc::new(functions), types })
+        Some(&inventory), types.as_deref())?;
+    Ok(Completed { functions: Arc::new(functions), types, constant_inputs: Arc::new(constant_inputs) })
 }
 
 pub(super) fn remember(caches: &mut Caches, definitions: Completed, standard: bool) {

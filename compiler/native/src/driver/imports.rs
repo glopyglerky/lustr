@@ -26,8 +26,32 @@ pub struct CargoDefinitions {
     pub stable: def::StableCrateHash,
     pub index: def::CrateId,
     pub functions: Vec<ScalarFunction>,
+    pub constants: Vec<ScalarConstant>,
     pub records: Vec<RecordDefinition>,
     pub projection: Option<ProjectionDefinition>,
+}
+
+/// The value participates in the retained declaration generation, even when
+/// the provider's exported names and type signatures did not change.
+#[derive(PartialEq, Eq)]
+pub struct ScalarConstant {
+    pub name: String,
+    pub hash: def::DefPathHash,
+    pub ty: ScalarType,
+    pub bits: u64,
+}
+
+impl ScalarConstant {
+    pub(crate) fn value(&self) -> Option<ty::consteval::ConstValue> {
+        use ty::consteval::{ConstValue, truncate_to_int};
+        match self.ty {
+            ScalarType::Integer(kind) if kind.bits() <= 64 && (self.bits as u128) < 1u128 << kind.bits() =>
+                Some(ConstValue::Int(truncate_to_int(i128::from(self.bits), kind))),
+            ScalarType::Char => Some(ConstValue::Char(char::from_u32(self.bits.try_into().ok()?)?)),
+            ScalarType::Bool if self.bits <= 1 => Some(ConstValue::Bool(self.bits != 0)),
+            _ => None,
+        }
+    }
 }
 
 /// A nominal type with default representation. Order, names and exact
@@ -117,11 +141,57 @@ pub(crate) enum Generation {
 #[derive(Debug)]
 pub struct Unintegrated(pub &'static str);
 
+/// Hold the actual checked allocation alive until the link finishes. Archive
+/// members share their immutable dependency bytes, including across retained
+/// builds. No borrowed compiler arena or mutable filesystem path is retained.
+#[derive(Clone)]
+pub struct ImportedObject {
+    bytes: Arc<[u8]>,
+    range: std::ops::Range<usize>,
+}
+
+impl ImportedObject {
+    pub(crate) fn member(bytes: &Arc<[u8]>, (offset, size): (u64, u64)) -> Result<Self, String> {
+        let invalid = "invalid imported object range";
+        let start = usize::try_from(offset).map_err(|_| invalid)?;
+        let end = usize::try_from(offset.checked_add(size).ok_or(invalid)?).map_err(|_| invalid)?;
+        // A thin archive has no owned object bytes.
+        if start == 0 || start >= end || end > bytes.len() { return Err(invalid.into()); }
+        Ok(Self { bytes: bytes.clone(), range: start..end })
+    }
+}
+
+impl From<Arc<[u8]>> for ImportedObject {
+    fn from(bytes: Arc<[u8]>) -> Self {
+        Self { range: 0..bytes.len(), bytes }
+    }
+}
+
+impl AsRef<[u8]> for ImportedObject {
+    fn as_ref(&self) -> &[u8] { &self.bytes[self.range.clone()] }
+}
+
+#[cfg(test)]
+#[test]
+fn imported_member_borrows_its_checked_archive_until_last_use() {
+    let bytes: Arc<[u8]> = Arc::from(&b"!firstsecond"[..]);
+    let first = ImportedObject::member(&bytes, (1, 5)).unwrap();
+    let second = ImportedObject::member(&bytes, (6, 6)).unwrap();
+    assert_eq!(first.as_ref().as_ptr(), bytes[1..].as_ptr());
+    for range in [(0, 1), (1, 0), (6, 7), (u64::MAX, 2)] {
+        assert!(ImportedObject::member(&bytes, range).is_err());
+    }
+    drop(bytes);
+    assert_eq!(first.as_ref(), b"first");
+    drop(first);
+    assert_eq!(second.as_ref(), b"second");
+}
+
 /// Owned code generation for one already checked imported request. The plan
 /// contains no borrowed compiler arenas and is consumed exactly once by Build.
 /// Checking or abandoning a prepared request drops it without executing it.
 pub trait Emission: Send {
-    fn emit(self: Box<Self>) -> Result<Vec<std::sync::Arc<[u8]>>, String>;
+    fn emit(self: Box<Self>) -> Result<Vec<ImportedObject>, String>;
 }
 
 /// Facts and code belonging to an authoritative imported compiler context.

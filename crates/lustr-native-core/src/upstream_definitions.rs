@@ -153,10 +153,10 @@ struct OwnedEmission {
 }
 
 impl driver::imports::Emission for OwnedEmission {
-    fn emit(self: Box<Self>) -> Result<Vec<Arc<[u8]>>, String> {
+    fn emit(self: Box<Self>) -> Result<Vec<driver::imports::ImportedObject>, String> {
         let Self { mut objects, adapters } = *self;
         if let Some(adapters) = adapters { objects.push(adapters.emit()?); }
-        Ok(objects)
+        Ok(objects.into_iter().map(Into::into).collect())
     }
 }
 
@@ -502,6 +502,7 @@ impl driver::imports::Definitions for Provider {
             stable: self.stable,
             index: self.root.krate,
             functions,
+            constants: Vec::new(),
             records: Vec::new(),
             projection: None,
         })])

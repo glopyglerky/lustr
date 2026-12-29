@@ -63,6 +63,16 @@ pub struct Parameter {
     pub ty: ScalarType,
 }
 
+/// A checked, evaluated root constant with no runtime initializer.
+#[derive(Clone, Debug)]
+pub struct Constant {
+    pub definition: NamedDefinition,
+    pub ty: ScalarType,
+    pub bits: u64,
+    pub type_span: Span,
+    pub value_span: Span,
+}
+
 /// A public named struct with default Rust representation and direct fields.
 #[derive(Clone, Debug)]
 pub struct Record {
@@ -408,6 +418,7 @@ pub struct Input<'a> {
     pub profile: Profile,
     pub functions: &'a [Function],
     pub records: &'a [Record],
+    pub constants: &'a [Constant],
     pub emitted: &'a [EmittedFunction],
     pub backend_helpers: &'a [String],
     /// Canonically ordered producer objects; definitions partition `emitted`.
@@ -501,7 +512,6 @@ fn identifier(name: &str) -> bool {
 fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&ProjectionFamily>) -> Result<(), String> {
     let failure = |reason: &str| format!("native metadata completion: {reason}");
     if !identifier(input.crate_name)
-        || input.metadata.is_empty()
         || input.metadata.len() > 128
         || !input.metadata.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
     {
@@ -559,7 +569,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     }
     let mut record_names = BTreeSet::new();
     let mut end = 0;
-    let mut count = input.functions.len();
+    let mut count = input.functions.len().saturating_add(input.constants.len());
     for record in input.records {
         count = count.saturating_add(1).saturating_add(record.fields.len());
         let item = &record.definition;
@@ -596,6 +606,17 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     }
     let mut definitions = BTreeMap::new();
     let mut names = BTreeSet::new();
+    let mut previous = 0;
+    for c in input.constants {
+        let item = &c.definition;
+        if projection.is_some() || !named(item) || !names.insert((None, &item.name))
+            || item.span.lo < previous || !c.ty.valid_bits(c.bits)
+            || c.type_span.lo <= item.name_span.hi || c.type_span.lo >= c.type_span.hi
+            || c.value_span.lo < c.type_span.hi || c.value_span.lo >= c.value_span.hi
+            || c.value_span.hi > item.span.hi
+        { return Err(failure("constant type, value or span differs from checked declaration")); }
+        previous = item.span.hi;
+    }
     let mut implementation: Option<(&String, &Span)> = None;
     let mut last_span_end = 0;
     for function in input.functions {

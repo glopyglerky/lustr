@@ -312,7 +312,8 @@ impl Ctx<'_> {
         let p = self.p;
         let mut found: Vec<Ty> = Vec::new();
         collect_opaques_deep(p.gx.opaque_hidden.as_map(), &mut self.tys, t, &mut found);
-        for o in found {
+        let mut nested = Vec::new();
+        for o in found.into_iter().rev() {
             if let TyKind::Opaque(od, _) = self.tys.kind(o)
                 && let Some(info) = p.gx.opaques.get(&od)
             {
@@ -327,6 +328,16 @@ impl Ctx<'_> {
                     let h = subst(&mut self.tys, h, &a);
                     let mut cts = Vec::new();
                     collect_closures(&self.tys, h, &mut cts);
+                    // An enclosing closure's registered signature already
+                    // names the inner instance's closures. Normalize the
+                    // nested opaque to those same ids before comparing
+                    // associated types, not just at body-end zonk.
+                    if o != t && !cts.is_empty() && !self.tys.flags(o).contains_infer()
+                        && let Some(template) = p.local_def(info.owner.hash)
+                        && let Some(map) = self.resolved_closures(template, args, h, &nested)
+                    {
+                        nested.extend(map);
+                    }
                     for ct in cts {
                         let ct = self.reveal_here(ct);
                         if let TyKind::Closure(d, _) = self.tys.kind(ct)
@@ -344,7 +355,19 @@ impl Ctx<'_> {
         if !self.opaque_calls.contains(&t) {
             self.opaque_calls.push(t);
         }
-        self.reveal_here(t)
+        let revealed = self.reveal_here(t);
+        if nested.is_empty() { revealed } else { map_closure_defs(&mut self.tys, revealed, &nested) }
+    }
+
+    fn resolved_closures(&mut self, template: LocalDefId, args: ArgsId, h: Ty, map: &[(Ty, DefId)]) -> Option<Vec<(Ty, DefId)>> {
+        let p = self.p;
+        let args = self.tys.args(args).to_vec();
+        let args: Vec<_> = args.into_iter().map(|g| map_arg_closures(&mut self.tys, g, map)).collect();
+        let inst = generics::instance_for(p, &self.tys, template, &args).filter(|&i| i != template)?;
+        // An instance made this discovery round may still be waiting
+        // for its body check to register closure kinds and signatures.
+        let m = instance_closure_map(p, &self.tys, h, template, p.def_id(inst));
+        m.iter().all(|(_, d)| p.gx.closures.contains_key(d)).then_some(m)
     }
 
     /// Body end: the closure map (`instance_closure_map`) of each generic
@@ -402,20 +425,10 @@ impl Ctx<'_> {
                 return;
             }
             met.push((od, args, cts));
-            let args: Vec<GenericArg> = self.tys.args(args).to_vec();
-            let args: Vec<GenericArg> = args.into_iter().map(|g| map_arg_closures(&mut self.tys, g, &map)).collect();
-            let Some(inst) = generics::instance_for(p, &self.tys, template, &args).filter(|&i| i != template) else {
+            let Some(m) = self.resolved_closures(template, args, h, &map) else {
                 self.out.closure_map_pending = true;
                 continue;
             };
-            // An instance another body made this round is not checked
-            // yet, so its closures have no kind or signature (`std::iter::
-            // from_fn(..)` could not select `next`): check again after it.
-            let m = instance_closure_map(p, &self.tys, h, template, p.def_id(inst));
-            if m.iter().any(|(_, d)| p.gx.closures.get(d).is_none()) {
-                self.out.closure_map_pending = true;
-                continue;
-            }
             map.extend(m);
         }
         self.closure_map = map;

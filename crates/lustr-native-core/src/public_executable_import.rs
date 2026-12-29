@@ -9,7 +9,7 @@ use crate::{
     check::collect::Program,
     def,
     diag::Diag,
-    driver::imports::{CargoDefinitions, Definitions, Dependency, Emission},
+    driver::imports::{CargoDefinitions, Definitions, Dependency, Emission, ImportedObject},
     intern::Interner,
     library_artifact::unit_object,
     protocol::{ExecutableExtern, ExternMetadata},
@@ -28,7 +28,7 @@ pub(super) struct ExecutableImports {
     crates: Vec<ExecutableCrate>,
     direct: usize,
     searched: Vec<(PathBuf, Option<Stamp>)>,
-    objects: Vec<Arc<[u8]>>,
+    objects: Vec<ImportedObject>,
     rust_debug: bool,
     import_llvm: bool,
     macros: Option<Arc<HostMacros>>,
@@ -115,7 +115,7 @@ impl ExecutableImports {
                 }
                 let mut available = BTreeSet::new();
                 for code in archive_objects(&bytes, definitions)? {
-                    let observed = unit_object::symbols(code)?;
+                    let observed = unit_object::symbols(code.as_ref())?;
                     for symbol in observed.defined {
                         if !defined.insert(symbol) {
                             return Err("Cargo archive definitions collide".into());
@@ -123,7 +123,7 @@ impl ExecutableImports {
                     }
                     available.extend(observed.functions);
                     required.extend(observed.undefined);
-                    objects.push(Arc::from(code));
+                    objects.push(code);
                 }
                 if !definitions.exported_symbols().all(|symbol| available.contains(symbol.as_bytes())) {
                     return Err("Cargo archive lacks the actual public metadata symbol".into());
@@ -279,15 +279,15 @@ pub(super) fn embedded_metadata(bytes: &[u8]) -> Result<&[u8], String> {
     archive_section(member.data(bytes).map_err(|e| e.to_string())?, ".rmeta")
 }
 
-fn archive_objects<'a>(bytes: &'a [u8], definitions: &Import) -> Result<Vec<&'a [u8]>, String> {
-    let archive = ArchiveFile::parse(bytes).map_err(|e| e.to_string())?;
+fn archive_objects<'a>(bytes: &'a Arc<[u8]>, definitions: &Import) -> Result<Vec<ImportedObject>, String> {
+    let archive = ArchiveFile::parse(bytes.as_ref()).map_err(|e| e.to_string())?;
     let mut members = archive.members();
     let mut section = |name: &[u8], section: &str| -> Result<&'a [u8], String> {
         let member = members.next().ok_or("missing Rust archive metadata member")?.map_err(|e| e.to_string())?;
         if member.name() != name {
             return Err("unexpected Rust archive metadata member".into());
         }
-        archive_section(member.data(bytes).map_err(|e| e.to_string())?, section)
+        archive_section(member.data(bytes.as_ref()).map_err(|e| e.to_string())?, section)
     };
     let metadata = section(b"lib.rmeta", ".rmeta")?;
     if !archive_metadata_matches(&definitions.metadata, metadata, &definitions.identity.name) {
@@ -305,7 +305,7 @@ fn archive_objects<'a>(bytes: &'a [u8], definitions: &Import) -> Result<Vec<&'a 
         if name.as_bytes() != member.name() || !name.ends_with(".o") || !seen.insert(name) {
             return Err("actual Cargo archive objects differ from the Rust link metadata".into());
         }
-        objects.push(member.data(bytes).map_err(|e| e.to_string())?);
+        objects.push(ImportedObject::member(bytes, member.file_range())?);
     }
     if members.next().is_some() {
         return Err("Cargo archive has unrepresented object inventory".into());
@@ -373,9 +373,9 @@ impl Definitions for ExecutableImports {
     }
 }
 
-struct Objects(Vec<Arc<[u8]>>);
+struct Objects(Vec<ImportedObject>);
 impl Emission for Objects {
-    fn emit(self: Box<Self>) -> Result<Vec<Arc<[u8]>>, String> {
+    fn emit(self: Box<Self>) -> Result<Vec<ImportedObject>, String> {
         Ok(self.0)
     }
 }

@@ -3001,6 +3001,12 @@ impl<'a> Parser<'a> {
             // Rebind inside the move closure so unpolled cancellation
             // releases the parameters with the frame, never at creation.
             let mut captures = Vec::new();
+            if let Some(receiver) = &self_param {
+                let span = receiver.span;
+                let pat = self.push_pat(Pat::Binding { name: self.known.self_value, mutable: receiver.mutable, by_ref: false }, span);
+                let value = self.push_expr(Expr::SelfValue, span);
+                captures.push(Stmt::Let { pat, ty: None, init: Some(value), els: None, attrs: vec![], span });
+            }
             for (i, param) in params.iter_mut().enumerate() {
                 if !param.attrs.is_empty() {
                     return Err(async_error(param.span));
@@ -3018,7 +3024,7 @@ impl<'a> Parser<'a> {
                 let value = self.push_expr(Expr::Path(vec![PathSeg::plain(param.name)]), param.span);
                 captures.push(Stmt::Let { pat, ty: None, init: Some(value), els: None, attrs: vec![], span: param.span });
             }
-            let future = self.async_frame(body, e0 as usize, true, Some(output), span, captures);
+            let future = self.async_frame(body, e0 as usize, true, Some((output, &generics)), span, captures);
             let block = self.push_block(Block { inner_attrs: vec![], stmts: vec![], tail: Some(future), tail_attrs: vec![], span });
             let mut path = self.future_path("Future");
             path.last_mut().unwrap().args = GenericArgs::Angle(vec![GenericArg::Binding {
@@ -3345,9 +3351,20 @@ impl<'a> Parser<'a> {
             if trait_ref.is_some() && vis != Vis::Private && !self.cfg_syntax {
                 return Err(vis_not_permitted(vis_start.to(self.prev_span())));
             }
+            let async_span = if trait_ref.is_none() && !self.cfg_syntax && self.peek() == Tok::Async && self.peek_at(1) == Tok::Fn {
+                Some(self.bump().span)
+            } else {
+                None
+            };
             match self.peek() {
                 Tok::Fn => {
-                    let mut def = self.fn_def()?;
+                    let mut def = self.fn_def_inner_mode(false, async_span.is_some())?;
+                    if let Some(span) = async_span {
+                        if generics.params.is_empty() && def.generics.params.is_empty() {
+                            return Err(async_error(span));
+                        }
+                        def.qual.is_async = true;
+                    }
                     def.vis = vis;
                     let mut attrs = parsed.attrs;
                     attrs.extend(def.attrs);
@@ -4666,6 +4683,8 @@ impl<'a> Parser<'a> {
         for &arg in args {
             if let Expr::Path(path) = self.ast.expr(arg) && let [seg] = path.as_slice() {
                 taken.insert(seg.name);
+            } else if matches!(self.ast.expr(arg), Expr::SelfValue) {
+                taken.insert(self.known.self_value);
             }
         }
     }
@@ -4742,7 +4761,25 @@ impl<'a> Parser<'a> {
     // Split statement and tail awaits from right to left.
     // A continuation returns the next frame, except the last one which
     // returns the user's output. Only the outer thunk runs on first poll.
-    fn async_frame(&mut self, body: BlockId, first: usize, is_move: bool, ret: Option<TyId>, span: Span, captures: Vec<Stmt>) -> ExprId {
+    fn async_frame(
+        &mut self,
+        body: BlockId,
+        first: usize,
+        is_move: bool,
+        signature: Option<(TyId, &Generics)>,
+        span: Span,
+        captures: Vec<Stmt>,
+    ) -> ExprId {
+        let ret = signature.map(|(ty, _)| ty);
+        // A rigid output parameter needs no return coercion. If no
+        // local survives a tail await, Forward can own that child
+        // directly. An empty identity continuation would otherwise have
+        // identical captures at every instantiation of the generic fn.
+        let forward_output = signature.is_some_and(|(ty, generics)| {
+            let TyExpr::Path(path) = self.ast.ty(ty) else { return false };
+            let [seg] = path.as_slice() else { return false };
+            generics.params.iter().any(|p| matches!(p, GenericParam::Type { name, .. } if *name == seg.name))
+        });
         let block = &mut self.ast.blocks[body.0 as usize];
         block.stmts.splice(..0, captures);
         let mut stmts = std::mem::take(&mut block.stmts);
@@ -4755,6 +4792,26 @@ impl<'a> Parser<'a> {
                 | Some(Stmt::Let { init: Some(expr), attrs, .. }) if attrs.is_empty() => *expr,
                 None if tail_attrs.is_empty() && tail.is_some() => tail.unwrap(),
                 _ => continue,
+            };
+            // A unary call evaluates its callee *before* the argument.
+            // Save that value in the prefix and keep the call itself in
+            // the continuation: the child may reassign a fn pointer.
+            let mut saved_callee = None;
+            let expr = if let Expr::Call { callee, args } = self.ast.expr(expr)
+                && matches!(self.ast.expr(*callee), Expr::Path(_))
+                && let [arg] = args.as_slice()
+                && matches!(self.ast.expr(*arg), Expr::Await(_))
+            {
+                let (callee, arg) = (*callee, *arg);
+                let span = self.ast.expr_span(callee);
+                let name = self.interner.intern("$await_callee");
+                let pat = self.push_pat(Pat::Binding { name, mutable: false, by_ref: false }, span);
+                saved_callee = Some(Stmt::Let { pat, ty: None, init: Some(callee), els: None, attrs: vec![], span });
+                let saved = self.push_expr(Expr::Path(vec![PathSeg::plain(name)]), span);
+                self.ast.exprs[expr.0 as usize] = Expr::Call { callee: saved, args: vec![arg] };
+                arg
+            } else {
+                expr
             };
             let site = self.ast.expr_spans[expr.0 as usize];
             let child = if let Expr::Await(child) = *self.ast.expr(expr) {
@@ -4774,6 +4831,13 @@ impl<'a> Parser<'a> {
             } else {
                 continue;
             };
+            let mut continuation = self.async_locals(&stmts[..index], child);
+            if forward_output && tail == Some(expr) && continuation.is_empty() && matches!(self.ast.expr(expr), Expr::Await(_)) {
+                self.ast.exprs[expr.0 as usize] = Expr::Unit;
+                tail = Some(child);
+                suspended = true;
+                continue;
+            }
             let result = self.interner.intern("$await_output");
             // Yield an rvalue so a wildcard drops the result at the end
             // of this statement. Keep the original pattern, type and else.
@@ -4784,8 +4848,8 @@ impl<'a> Parser<'a> {
             self.ast.exprs[expr.0 as usize] = Expr::Block(moved);
             let pat = self.push_pat(Pat::Binding { name: result, mutable: false, by_ref: false }, site);
             let params = vec![ClosureParam { pat, ty: None, attrs: vec![], span: site }];
-            let mut continuation = self.async_locals(&stmts[..index], child);
             continuation.extend(stmts.drain(index..));
+            stmts.extend(saved_callee);
             let rest = self.push_block(Block {
                 inner_attrs: vec![], stmts: continuation, tail, tail_attrs: std::mem::take(&mut tail_attrs), span,
             });
@@ -6220,6 +6284,10 @@ fn macro_error(span: Span) -> Diag {
         "User macros and most built-in macros expand before parsing. This form (such as format_args!) has no expanded form in the subset yet.",
     )
 }
+
+#[cfg(test)]
+#[path = "async_method_tests.rs"]
+mod async_method_tests;
 
 #[cfg(test)]
 mod tests {

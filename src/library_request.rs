@@ -1,4 +1,4 @@
-//! Parse the actual Rust compiler request used by the pinned Cargo leaf unit.
+//! Parse direct Rust compiler requests and the pinned Cargo unit options.
 //! Unsupported options remain refusals; this adapter never reads Rust source.
 use crate::{
     Native,
@@ -22,7 +22,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     let mut out_dir = None;
     let mut output_file = None;
     let mut no_color = false;
-    let mut emits = None;
+    let mut emits = Vec::new();
     let mut error_format = None;
     let mut json = None;
     let mut cfg = BTreeSet::new();
@@ -60,12 +60,15 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         else if arg == "--edition" || arg.starts_with("--edition=") { unique(&mut edition,"--edition")?; }
         else if arg == "--target" || arg.starts_with("--target=") { unique(&mut target,"--target")?; }
         else if arg == "--out-dir" || arg.starts_with("--out-dir=") { unique(&mut out_dir,"--out-dir")?; }
-        else if arg == "-o" && output_file.is_none() { i += 1; output_file = Some(args.get(i)?.clone()); }
+        else if let Some(path) = arg.strip_prefix("-o") {
+            if output_file.is_some() { return None; }
+            output_file = Some(if path.is_empty() { i += 1; args.get(i)?.clone() } else { path.into() });
+        }
         else if arg == "--color" || arg.starts_with("--color=") {
             if no_color || value("--color")? != "never" { return None; }
             no_color = true;
         }
-        else if arg == "--emit" || arg.starts_with("--emit=") { unique(&mut emits,"--emit")?; }
+        else if arg == "--emit" || arg.starts_with("--emit=") { emits.extend(value("--emit")?.split(',')); }
         else if arg == "--error-format" || arg.starts_with("--error-format=") { unique(&mut error_format,"--error-format")?; }
         else if arg == "--json" || arg.starts_with("--json=") { unique(&mut json,"--json")?; }
         else if arg == "--check-cfg" || arg.starts_with("--check-cfg=") { check_cfg.push(value("--check-cfg")?.to_owned()); }
@@ -77,8 +80,11 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
             search_paths.push(std::path::absolute(value.strip_prefix("dependency=")?).ok()?);
         } else if arg == "-g" {
             options.debug.info = DebugInfo::Full;
-        } else if arg == "-C" || arg.starts_with("-C") {
-            let value = if arg == "-C" { i += 1; args.get(i)?.to_str()? } else { &arg[2..] };
+        } else if arg == "-O" {
+            if codegen.insert("opt-level".into(), "2".into()).is_some() { return None; }
+        } else if arg.starts_with("-C") || arg == "--codegen" || arg.starts_with("--codegen=") {
+            let value = if arg.starts_with("--") { value("--codegen")? }
+                else if arg == "-C" { i += 1; args.get(i)?.to_str()? } else { &arg[2..] };
             let (key,value) = value.split_once('=')?;
             match key {
                 // Rust resolves -g and the explicit level in argument order.
@@ -101,7 +107,8 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
                         return None;
                     }
                 };
-                if options.embed_metadata.is_some() { return None; }
+                // cargo rustc appends the user's override after its own
+                // -Zembed-metadata=no. Validate every value, then use the last.
                 options.embed_metadata = Some(setting);
             }
         } else if arg == "--warn" || arg.starts_with("--warn=") {
@@ -130,20 +137,36 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     }
     let custom_test = custom_test && !test;
     let test_target = test || custom_test;
-    let standalone = !test_target && !externs.is_empty() && matches!(kind.as_deref(), None | Some("bin"))
-        && matches!(emits.as_deref(), None | Some("link" | "metadata"));
-    if unstable_options && (!standalone || std::env::var_os("RUSTC_BOOTSTRAP").is_some_and(|value| value == "-1")) {
+    let library = matches!(kind.as_deref(), Some("lib" | "rlib"));
+    let binary = matches!(kind.as_deref(), None | Some("bin"));
+    if !(library || binary) || (test_target && library) || (allow_dead_code_pub_in_binary && !test_target)
+        || edition.as_deref() != Some("2024") || target.as_deref().is_some_and(|v| v != TARGET) { return None; }
+    let mut explicit_emit_path = false;
+    if let [field] = emits.as_mut_slice() && let Some((emit, path)) = field.split_once('=') {
+        if path.is_empty() || output_file.is_some() { return None; }
+        output_file = Some(path.into());
+        explicit_emit_path = true;
+        *field = emit;
+    }
+    // Plain binary requests keep the lightweight direct driver. Cargo's
+    // multi-output units always include dep-info, even when passed via rustc.
+    let standalone = !test_target && !emits.contains(&"dep-info")
+        && (library || !externs.is_empty() || name.is_some() || out_dir.is_some() || explicit_emit_path
+            || (output_file.is_some() && emits == ["metadata"]));
+    if (unstable_options && !standalone) || ((unstable_options || options.embed_metadata.is_some())
+        && std::env::var_os("RUSTC_BOOTSTRAP").is_some_and(|value| value == "-1")) {
         return None;
     }
-    let binary = standalone || test_target || kind.as_deref() == Some("bin");
-    let represented_kind = if standalone || test_target { matches!(kind.as_deref(), None | Some("bin")) }
-        else { matches!(kind.as_deref(), Some("bin" | "lib" | "rlib")) };
-    if !represented_kind || (allow_dead_code_pub_in_binary && !test_target) || edition.as_deref() != Some("2024")
-        || target.as_deref().is_some_and(|v| v != TARGET) { return None; }
-    let emit = if standalone { emits.unwrap_or_else(|| "link".into()) } else { emits? };
-    let fields = emit.split(',').collect::<Vec<_>>();
-    let check = match (fields.len(), fields.into_iter().collect::<BTreeSet<_>>()) {
-        (1, fields) if standalone => fields.contains("metadata"),
+    if !standalone && !test_target && kind.is_none() { return None; }
+    if standalone && emits.is_empty() { emits.push("link"); }
+    let check = match (emits.len(), emits.into_iter().collect::<BTreeSet<_>>()) {
+        (1, fields) if standalone && fields.contains("metadata") => true,
+        (1, fields) if standalone && fields.contains("link") => false,
+        (2, fields) if standalone && library && fields == BTreeSet::from(["link", "metadata"]) => {
+            if output_file.is_some() { return None; }
+            options.metadata_sidecar = true;
+            false
+        }
         (2, fields) if binary && fields == BTreeSet::from(["dep-info", "link"]) => false,
         (2, fields) if fields == BTreeSet::from(["dep-info", "metadata"]) => true,
         (3, fields) if !binary && fields == BTreeSet::from(["dep-info", "metadata", "link"]) => false,
@@ -177,7 +200,10 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     match (thin_lto, codegen.remove("embed-bitcode").as_deref()) {
         (true, None | Some("yes"|"on"|"true"|"y")) => {}
         (false, Some("no"|"off"|"false"|"n")) => {}
-        (false, None) if standalone => {}
+        // A linked Rust library embeds LLVM bitcode by default. Until
+        // native objects carry that bitcode, require an explicit opt-out.
+        (false, None) if standalone && (binary || check) => {}
+        (false, Some("yes"|"on"|"true"|"y")) if standalone && check => {}
         _ => return None,
     }
     let optimization = match codegen.remove("opt-level") {
@@ -203,7 +229,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     }
     let source = source?;
     let stdin = source == "-";
-    if stdin && !standalone { return None; }
+    if stdin && (!standalone || library) { return None; }
     let source = if stdin { "<anon>".to_owned() } else { source };
     let source_path = std::path::absolute(&source).ok()?;
     let name = match name {
@@ -216,6 +242,12 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         (Vec::new(), Some(executable_externs(externs, check)?))
     } else {
         let mut dependencies = externs.into_iter().map(ExternMetadata::parse).collect::<Option<Vec<_>>>()?;
+        // Cargo's explicit --extern archives are supplied by the selected
+        // compiler unit, not discovered by the manifest graph adapter.
+        if !standalone && dependencies.iter().any(|input| input.artifact.extension().is_some_and(|ext| ext == "rlib"))
+            && (std::env::var_os("CARGO_MANIFEST_PATH").is_none() || std::env::var("CARGO_CRATE_NAME").ok()? != name) {
+            return None;
+        }
         dependencies.sort_by(|a, b| a.alias.cmp(&b.alias));
         if dependencies.windows(2).any(|pair| pair[0].alias == pair[1].alias) { return None; }
         (dependencies, None)
@@ -227,10 +259,12 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     if !context.valid() { return None; }
     if !standalone && std::env::var("CARGO_CRATE_NAME").is_ok_and(|v|v != context.crate_name) { return None; }
     let output = if standalone {
+        options.create_out_dir = out_dir.is_some() && output_file.is_none();
         match (output_file, out_dir) {
-            (Some(path), None) if path != "-" => std::path::absolute(path).ok()?,
+            (Some(path), None) if path != "-" && (explicit_emit_path || context.extra_filename.is_empty()) =>
+                std::path::absolute(path).ok()?,
             (None, dir) => std::path::absolute(dir.unwrap_or_else(|| ".".into())).ok()?
-                .join(if check { context.metadata_name() } else { context.binary_name() }),
+                .join(if check { context.metadata_name() } else if binary { context.binary_name() } else { context.archive_name() }),
             (Some(_), _) => return None,
         }
     } else {
@@ -242,7 +276,9 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     let mut native = vec![(if check { "check" } else { "build" }).into(),source,"-o".into(),output.to_str()?.into(),
         "--target".into(),TARGET.into(),"-C".into(),panic.into()];
     if standalone {
-        native.push("--lustr-standalone-executable".into());
+        native.push(if binary { "--lustr-standalone-executable" } else { "--lustr-standalone-library" }.into());
+        if options.metadata_sidecar { native.push("--lustr-metadata-sidecar".into()); }
+        if options.create_out_dir { native.push("--lustr-create-out-dir".into()); }
     } else if binary {
         let target = std::env::var("CARGO_BIN_NAME").unwrap_or_else(|_| context.crate_name.clone());
         if !context.matches_target_name(&target) { return None; }

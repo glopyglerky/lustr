@@ -16,11 +16,13 @@ impl FromStableHash for Hash64 {
 pub(crate) fn stable_crate_id(name: &str, metadata: &str, cfg_version: &str) -> u64 {
     let mut hasher = StableSipHasher128::new();
     name.hash(&mut hasher);
-    // The admitted request has one explicit metadata value. There is no order
-    // or duplicate to erase; this is StableCrateId::new's sorted unique input.
+    // A direct invocation can omit -Cmetadata. The empty list contributes
+    // the domain separator but no length or data for a nonexistent entry.
     hasher.write(b"metadata");
-    hasher.write_usize(metadata.len());
-    hasher.write(metadata.as_bytes());
+    if !metadata.is_empty() {
+        hasher.write_usize(metadata.len());
+        hasher.write(metadata.as_bytes());
+    }
     hasher.write(b"lib");
     // Compiler identity is an explicit retained SDK input, never a daemon's
     // mutable RUSTC_FORCE_RUSTC_VERSION environment value.
@@ -154,6 +156,7 @@ mod tests {
     #[test]
     fn original_pinned_reference_crate_identity_is_preserved() {
         assert_eq!(stable_crate_id("consumer", "native_consumer_v1", "1.102.0-nightly (5b7b37aef 2026-11-08)"), 5585881185830709363);
+        assert_eq!(stable_crate_id("provider", "", "1.102.0-nightly (5b7b37aef 2026-11-08)"), 9424528099930306404);
     }
 
     #[test]

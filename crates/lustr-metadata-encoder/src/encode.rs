@@ -251,6 +251,35 @@ pub(crate) fn encode(
     if !input.records.is_empty() {
         projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children, first_record, input.records, sdk)?;
     }
+    // Root constants use the original value namespace and a zero-argument
+    // CTFE body. They have no runtime symbol, codegen unit or archive member.
+    for (ordinal, constant) in input.constants.iter().enumerate() {
+        let index = next_id + inherent.len() as u32 + ordinal as u32;
+        let item = &constant.definition;
+        let hash = function_path_hash(stable_id, &item.name);
+        if path_map.insert(&hash, &index).is_some() {
+            return Err("metadata constant DefPathHash collision".into());
+        }
+        children.push(index);
+        let i = index as usize;
+        cx.table("def_path_hashes").set(i, &hash.to_le_bytes());
+        cx.fact("def_keys", i, |cx| {
+            cx.opaque.emit_u8(1); cx.local_def(0);
+            cx.opaque.emit_u8(6); cx.symbol(&item.name); cx.opaque.emit_u32(0);
+        });
+        cx.table("def_kind").set(i, &[13]); // DefKind::Const in pinned table.rs
+        cx.fact("def_span", i, |cx| cx.span(item.span));
+        cx.fact("def_ident_span", i, |cx| cx.span(item.name_span));
+        cx.fact("visibility", i, |cx| cx.opaque.emit_u8(0));
+        cx.fact("generics_of", i, |cx| cx.opaque.emit_raw_bytes(&[0; 7]));
+        cx.fact("explicit_clauses_of", i, |cx| cx.opaque.emit_raw_bytes(&[0; 2]));
+        cx.fact("type_of", i, |cx| cx.opaque.emit_raw_bytes(constant.ty.metadata_tags()));
+        cx.fact("const_conditions", i, |cx| cx.opaque.emit_raw_bytes(&[0; 2]));
+        cx.fact("promoted_mir", i, |cx| cx.opaque.emit_usize(0));
+        let program = crate::ScalarBody::Expression(vec![crate::ScalarStep::Literal(constant.ty, constant.bits)]);
+        cx.fact("mir_for_ctfe", i, |cx| const_body(cx, index, item.span, &[], constant.ty, &program,
+            constant.value_span, constant.type_span));
+    }
     cx.array_fact("module_children_non_reexports", 0, &children, |cx, &id| cx.local_def(id));
     cx.table("def_kind").set(0, &[1]); // FixedSizeEncoding: Mod + 1.
     cx.fact("def_span", 0, |cx| cx.span(input.root_span));
@@ -321,7 +350,7 @@ pub(crate) fn encode(
                 cx.opaque.emit_usize(0);
             });
             cx.fact("promoted_mir", index, |cx| cx.opaque.emit_usize(0));
-            cx.fact("mir_for_ctfe", index, |cx| const_body(cx, def_index, function, program, *value, *ret));
+            cx.fact("mir_for_ctfe", index, |cx| const_body(cx, def_index, function.span, &function.parameters, function.result, program, *value, *ret));
         } else {
             cx.table("constness").set(index, &[1]); // NotConst
         }
@@ -710,7 +739,7 @@ mod path_tests {
 /// Encode a completed scalar expression as one typed basic block.
 /// Pinned rustc_middle::mir::Body, Runtime(PostCleanup). Every temporary
 /// has one write before its first use. The last write targets RETURN_PLACE.
-fn const_body(cx: &mut Context, def: u32, f: &crate::Function, program: &crate::ScalarBody, value: Span, ret: Span) {
+fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter], result: crate::ScalarType, program: &crate::ScalarBody, value: Span, ret: Span) {
     let location = |cx: &mut Context, span| {
         cx.span(span);
         cx.opaque.emit_u32(0); // outermost SourceScope
@@ -750,7 +779,7 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, program: &crate::
     for (i, &step) in ops.iter().enumerate() {
         location(cx, value);
         cx.opaque.emit_u8(0);
-        place(cx, if i + 1 == ops.len() { 0 } else { f.parameters.len() + 1 + i });
+        place(cx, if i + 1 == ops.len() { 0 } else { params.len() + 1 + i });
         match step {
             crate::ScalarStep::Literal(ty, bits) => {
                 cx.opaque.emit_u8(0); // Rvalue::Use
@@ -774,7 +803,7 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, program: &crate::
     }
     cx.opaque.emit_u8(0); // no trailing records
     cx.opaque.emit_u8(1); // Some(terminator)
-    location(cx, Span { lo: f.span.hi, hi: f.span.hi });
+    location(cx, Span { lo: item.hi, hi: item.hi });
     cx.opaque.emit_u8(4); // TerminatorKind::Return
     cx.opaque.emit_u8(0); // not a cleanup
     cx.opaque.emit_u8(2); // MirPhase::Runtime
@@ -784,24 +813,24 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, program: &crate::
     cx.def(def);
     cx.opaque.emit_u8(0); // not a promoted body
     cx.opaque.emit_usize(1); // scopes
-    cx.span(f.span);
+    cx.span(item);
     cx.opaque.emit_raw_bytes(&[0, 0, 0]); // no parent or inlining
     cx.opaque.emit_u8(0); // no coroutine
-    cx.opaque.emit_usize(1 + f.parameters.len() + ops.len().saturating_sub(1));
+    cx.opaque.emit_usize(1 + params.len() + ops.len().saturating_sub(1));
     let local = |cx: &mut Context, mutable, ty: crate::ScalarType, span| {
         cx.opaque.emit_u8(u8::from(mutable));
         cx.opaque.emit_raw_bytes(ty.metadata_tags());
         cx.opaque.emit_u8(0); // no user type projection
         location(cx, span);
     };
-    local(cx, true, f.result, ret);
-    for p in &f.parameters { local(cx, false, p.ty, p.span); }
+    local(cx, true, result, ret);
+    for p in params { local(cx, false, p.ty, p.span); }
     for op in ops.iter().take(ops.len().saturating_sub(1)) { local(cx, true, op.result(), value); }
     cx.opaque.emit_usize(0); // canonical user annotations
-    cx.opaque.emit_usize(f.parameters.len());
+    cx.opaque.emit_usize(params.len());
     cx.opaque.emit_u8(0); // no spread argument
-    cx.opaque.emit_usize(f.parameters.len());
-    for (i, p) in f.parameters.iter().enumerate() {
+    cx.opaque.emit_usize(params.len());
+    for (i, p) in params.iter().enumerate() {
         cx.symbol(&p.name);
         location(cx, p.span);
         cx.opaque.emit_u8(0); // no composite fragment
@@ -810,7 +839,7 @@ fn const_body(cx: &mut Context, def: u32, f: &crate::Function, program: &crate::
         cx.opaque.emit_u8(1);
         cx.opaque.emit_u16((i + 1) as u16);
     }
-    cx.span(f.span);
+    cx.span(item);
     cx.opaque.emit_u8(1); // required constants known
     cx.opaque.emit_usize(0);
     cx.opaque.emit_u8(0); // no mentioned items

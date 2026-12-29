@@ -167,7 +167,7 @@ impl Definitions for Projection {
 // A checked associated type carries no runtime code into the link.
 struct NoObjects;
 impl Emission for NoObjects {
-    fn emit(self: Box<Self>) -> Result<Vec<Arc<[u8]>>, String> { Ok(Vec::new()) }
+    fn emit(self: Box<Self>) -> Result<Vec<driver::imports::ImportedObject>, String> { Ok(Vec::new()) }
 }
 
 struct Query {

@@ -690,6 +690,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     let mut library_external = Vec::new();
     let mut executable_artifacts = false;
     let mut standalone = false;
+    let mut standalone_library = false;
     let mut single_codegen_unit = false;
     let mut thin_lto = false;
     let mut executable_test = false;
@@ -735,6 +736,12 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
             "--lustr-library-extern-metadata" => library_external.push(ExternMetadata::parse(it.next()?)?),
             "--lustr-executable-artifacts" if !executable_artifacts => executable_artifacts = true,
             "--lustr-standalone-executable" if !standalone => standalone = true,
+            "--lustr-standalone-library" if !standalone => {
+                standalone = true;
+                standalone_library = true;
+            }
+            "--lustr-metadata-sidecar" if !library_options.metadata_sidecar => library_options.metadata_sidecar = true,
+            "--lustr-create-out-dir" if !library_options.create_out_dir => library_options.create_out_dir = true,
             "--lustr-thin-lto" if !thin_lto => thin_lto = true,
             "--lustr-single-codegen-unit" if !single_codegen_unit => single_codegen_unit = true,
             "--lustr-executable-test" if !executable_test && !custom_test => executable_test = true,
@@ -882,7 +889,14 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     if let Some(p) = crate_flags.manifest_path.take() {
         crate_flags.manifest_path = Some(abs(&p));
     }
+    // A direct Rust invocation selects its own crate. In particular, --lib
+    // would search the source's ancestors for an unrelated Cargo manifest.
+    if standalone && (standalone_library == executable_artifacts || crate_flags.lib || crate_flags.bin.is_some()
+        || crate_flags.manifest_path.is_some() || crate_flags.package.is_some()) {
+        return None;
+    }
     let mut session = session_key_for(&file, crate_flags, net);
+    if standalone_library { session.krate.target_kind = "lib".into(); }
     if let Some(abort) = panic_abort {
         session.profile.panic_abort = abort;
     }
@@ -1041,6 +1055,7 @@ pub fn encode(r: &Request) -> Vec<u8> {
     path_field(&mut out, Some(&s.krate.root));
     put_field(&mut out, s.target_triple.as_bytes());
     put_field(&mut out, match &s.library {
+        Some(library) if library.standalone && !library.is_executable() => b"7",
         Some(library) if library.standalone => b"5",
         Some(library) if library.custom_test => b"4",
         Some(library) if library.is_executable() => b"3",
@@ -1060,7 +1075,7 @@ pub fn encode(r: &Request) -> Vec<u8> {
         for value in &library.check_cfg { put_field(&mut out,value.as_bytes()); }
         put_field(&mut out,library.search_paths.len().to_string().as_bytes());
         for path in &library.search_paths { path_field(&mut out,Some(path)); }
-        if !library.external.is_empty() {
+        if !library.external.is_empty() || (library.standalone && !library.is_executable()) {
             put_field(&mut out, library.external.len().to_string().as_bytes());
             for dependency in &library.external {
             put_field(&mut out, dependency.alias.as_bytes());
@@ -1076,11 +1091,13 @@ pub fn encode(r: &Request) -> Vec<u8> {
             }
         }
         put_field(&mut out,match r.library_options.embed_metadata {None=>b"-",Some(true)=>b"1",Some(false)=>b"0"});
-        // The old values 0 and 1 still mean ordinary compilation.
-        // Older daemons reject the additional bit instead of ignoring it.
+        // The low bits keep the previous lint/verification encoding.
+        // Older daemons reject new output flags instead of ignoring them.
         let flags = u8::from(r.library_options.force_warn_unused_crate_dependencies)
-            | (u8::from(r.library_options.verify_pure) << 1);
-        put_field(&mut out, &[b'0' + flags]);
+            | (u8::from(r.library_options.verify_pure) << 1)
+            | (u8::from(r.library_options.metadata_sidecar) << 2)
+            | (u8::from(r.library_options.create_out_dir) << 3);
+        put_field(&mut out, &[b"0123456789abcdef"[flags as usize]]);
         put_field(&mut out,&r.library_options.debug.encode());
         put_field(&mut out,library.optimization.value().as_bytes());
         // These modes are mutually exclusive. Keep existing encodings
@@ -1137,7 +1154,7 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
     let mut library_options = LibraryOptions::default();
     let library = match get_field(r)?.as_slice() {
         b"0" => None,
-        mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6") => {
+        mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6" | b"7") => {
             let crate_name=text(get_field(r)?)?; let metadata=text(get_field(r)?)?;
             let extra_filename=text(get_field(r)?)?; let sdk_receipt=text(get_field(r)?)?;
             let source_path=path(get_field(r)?); let working_directory=path(get_field(r)?);
@@ -1149,9 +1166,9 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
             let search_paths=(0..count).map(|_|Some(path(get_field(r)?))).collect::<Option<Vec<_>>>()?;
             let external = if mode == b"2" {
                 vec![ExternMetadata { alias: text(get_field(r)?)?, artifact: path(get_field(r)?) }]
-            } else if mode == b"6" {
+            } else if matches!(mode, b"6" | b"7") {
                 let count: usize = text(get_field(r)?)?.parse().ok()?;
-                if count == 0 || count > 4096 { return None; }
+                if (count == 0 && mode == b"6") || count > 4096 { return None; }
                 (0..count).map(|_| Some(ExternMetadata { alias: text(get_field(r)?)?, artifact: path(get_field(r)?) }))
                     .collect::<Option<Vec<_>>>()?
             } else { Vec::new() };
@@ -1165,18 +1182,20 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
             } else { None };
             library_options.embed_metadata=match get_field(r)?.as_slice() {b"-"=>None,b"1"=>Some(true),b"0"=>Some(false),_=>return None};
             let flags = match get_field(r)?.as_slice() {
-                &[c @ b'0'..=b'3'] => c - b'0',
+                &[c] => (c as char).to_digit(16)?,
                 _ => return None,
             };
             library_options.force_warn_unused_crate_dependencies = flags & 1 != 0;
             library_options.verify_pure = flags & 2 != 0;
+            library_options.metadata_sidecar = flags & 4 != 0;
+            library_options.create_out_dir = flags & 8 != 0;
             library_options.debug=DebugOptions::decode(&get_field(r)?)?;
             let optimization=OptLevel::parse(&text(get_field(r)?)?)?;
             let (single_codegen_unit, thin_lto) = match get_field(r)?.as_slice() {
                 b"0" => (false, false), b"1" => (true, false), b"2" => (false, true), _ => return None,
             };
             let custom_test = mode == b"4";
-            let standalone = mode == b"5";
+            let standalone = matches!(mode, b"5" | b"7");
             if custom_test && f[5] != "1" { return None; }
             if standalone && (f[5] == "1" || !manifest.is_empty()) { return None; }
             let library=LibraryKey{crate_name,metadata,extra_filename,source_path,working_directory,cfg,check_cfg,search_paths,external,executable_dependencies,standalone,optimization,single_codegen_unit,thin_lto,custom_test,sdk_receipt};
