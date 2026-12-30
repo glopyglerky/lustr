@@ -351,7 +351,7 @@
     "crates/lustr-metadata-sdk/src/lib.rs": "b311d353a8f8d1e59efdf48abc573e99f2e3ce56f75a3a655886c36159467d8b",
     "tools/build-native-toolchain.rs": "8b33805a92bccf5dbaed8ff066e367bf6b285eddfec8eddf5bdb9c2fc0de499f",
     "tools/native-test-runtime.rs": "928a07c0e01caaa520b6bdb6e0746e5c047f34e47a7574fc416d70ed30685ed7",
-    "tools/install-native-metadata-sdk.py": "6a5e8f7728888dfb7e24ab05389ce0675a0ebbb8cd22f7a7582c9e467717b0e2",
+    "tools/install-native-metadata-sdk.py": "caaefdf6344ace8e5b9b23ca776c080b48908b585278bca85bf011f50cc5df89",
     "tools/check-exclusive-coverage.py": "d59c271ae380d1350f83ec04e8dd5eeaa1a60d1088ea6d399c542435aca8eade",
     "tools/update-public-library-source-manifest.py": "0da752ed862e274f827534ab48113983b9c67e57ae5f2c4fd68bc80a9ca37dfd",
     "upstream/metadata-artifact-tools.json": "d1bd48f3b362645dce89172ce862f66189a1847c26e443f1861f9222021af9ff",
