@@ -25,6 +25,16 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 30, `2ea632fb`. P2/P3 now include requested BLAKE3 source
+checksums in Cargo dep-info. The retained checker includes inherited
+unsafe-code restrictions in the function identity. Previously an edit
+adding a crate prohibition could reuse a passing body with zero checks.
+The [installed suite](evidence/native-verification-20261230/installed-2ea632fb.json)
+covers the original allowed dereference, the rejected edit and recovery.
+All 157 installed contracts passed with the source-built Linux debug
+package. The suite exercises the installed driver component where applicable.
+The native edit and checksum cases explicitly deny driver delegation.
+
 December 29, `ba57db88` through `f720ed84`. P1/P2 use one field type
 definition for native declarations and Rust metadata. [Both readers](evidence/native-verification-20261229/arrays-ba57db88.json)
 check arrays of generic records and invalidate either a changed length
@@ -492,6 +502,17 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 30, `2ea632fb`. The regressions from `dd8646c6` included
+obsolete mixed-driver expectations, a missing native checksum option and
+a negative probe for a now supported scalar pointer read. The new probe
+requires L0404 under an explicit prohibition. Direct metadata reads,
+retained owner identity, changed-body checks, transitive dependency
+invalidation and source-level debug records are checked independently.
+For a spaced include path the native compiler supplies an extra checksum
+verified against the same SDK input bytes. The local Apple Silicon tests
+cover planning and prerequisites. Hosted sanitizer checks and matched
+performance qualification remain separate gates.
 
 December 29, `2a0414d3`. The [installed run](evidence/native-verification-20261229/installed-2a0414d3.json)
 exercised 102 passing tests. The 21 failures and one early macro return
