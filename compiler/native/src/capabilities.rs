@@ -1624,7 +1624,7 @@ const REJECTED: &[(&str, &str)] = &[
     ("known attributes lust does not handle yet, such as `target_feature`, `crate_name`, `no_implicit_prelude`, and unsafe ones like `#[unsafe(no_mangle)]` (named in the message)", "L0522"),
     ("`deny` and `forbid` of a lint lust does not check (named in the message)", "L0531"),
     ("deriving traits other than Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, and Default (named in the message)", "L0403"),
-    ("`unsafe` blocks and functions", "L0404"),
+    ("`unsafe` blocks under `#![forbid(unsafe_code)]`", "L0404"),
     ("`async` methods and closures", "L0405"),
     ("moving a field out of a struct or enum (a fallback that no known program reaches)", "L9001"),
     ("`extend` with items of type `&T` into a VecDeque, BTreeSet, BTreeMap, IndexMap, or IndexSet whose element a later use fixes to `T` (their `Extend<&T>`)", "L9001"),

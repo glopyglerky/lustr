@@ -751,6 +751,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
             "--lustr-executable-test" if !executable_test && !custom_test => executable_test = true,
             "--lustr-custom-test" if !executable_test && !custom_test => custom_test = true,
             "--lustr-executable-extern" => executable_dependencies.push(ExecutableExtern::parse(it.next()?, it.next()?)?),
+            "--lustr-library-checksum-blake3" if !library_options.checksum_blake3 => library_options.checksum_blake3 = true,
             "--lustr-library-embed-metadata" if library_options.embed_metadata.is_none() => library_options.embed_metadata = Some(rustc_bool(it.next()?)?),
             "--lustr-library-force-warn-unused-crate-dependencies" if !library_options.force_warn_unused_crate_dependencies => library_options.force_warn_unused_crate_dependencies = true,
             "--lustr-library-debug-options" if !library_debug_supplied => {
@@ -1102,7 +1103,8 @@ pub fn encode(r: &Request) -> Vec<u8> {
             | (u8::from(r.library_options.verify_pure) << 1)
             | (u8::from(r.library_options.metadata_sidecar) << 2)
             | (u8::from(r.library_options.create_out_dir) << 3);
-        put_field(&mut out, &[b"0123456789abcdef"[flags as usize]]);
+        let encoded = [b'1', b"0123456789abcdef"[flags as usize]];
+        put_field(&mut out, if r.library_options.checksum_blake3 { &encoded } else { &encoded[1..] });
         put_field(&mut out,&r.library_options.debug.encode());
         put_field(&mut out,library.optimization.value().as_bytes());
         // Keep previous unit modes byte-for-byte. An older worker rejects
@@ -1192,6 +1194,10 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
             library_options.embed_metadata=match get_field(r)?.as_slice() {b"-"=>None,b"1"=>Some(true),b"0"=>Some(false),_=>return None};
             let flags = match get_field(r)?.as_slice() {
                 &[c] => (c as char).to_digit(16)?,
+                &[b'1', c] => {
+                    library_options.checksum_blake3 = true;
+                    (c as char).to_digit(16)?
+                }
                 _ => return None,
             };
             library_options.force_warn_unused_crate_dependencies = flags & 1 != 0;
@@ -2205,10 +2211,12 @@ mod tests {
             for warn in [false, true] {
                 req.library_options.verify_pure = verify;
                 req.library_options.force_warn_unused_crate_dependencies = warn;
-                let back = read_request(&mut std::io::Cursor::new(encode(&req))).unwrap();
-                assert_eq!(back.session, req.session);
-                assert_eq!(back.library_options.verify_pure, verify);
-                assert_eq!(back.library_options.force_warn_unused_crate_dependencies, warn);
+                for checksum in [false, true] {
+                    req.library_options.checksum_blake3 = checksum;
+                    let back = read_request(&mut std::io::Cursor::new(encode(&req))).unwrap();
+                    assert_eq!(back.session, req.session);
+                    assert_eq!(back.library_options, req.library_options);
+                }
             }
         }
         let library = req.session.library.as_mut().unwrap();

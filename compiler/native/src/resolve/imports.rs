@@ -467,6 +467,18 @@ pub struct AdapterCrate {
 }
 
 impl ResolvedTables {
+    /// The checker and the retained declaration key must observe the same
+    /// module policy, including restrictions inherited from a parent.
+    pub(crate) fn denies_unsafe(&self, module: ModuleId) -> bool {
+        let mut current = Some(module);
+        while let Some(id) = current {
+            let info = &self.modules[id.0 as usize];
+            if info.deny_unsafe { return true; }
+            current = info.parent;
+        }
+        false
+    }
+
     /// True when a glob of its std module imports the std type `name`
     /// into `module` (W-STD-A).
     pub fn std_glob_imports(&self, module: ModuleId, name: &str, interner: &Interner) -> bool {

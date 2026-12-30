@@ -32,7 +32,11 @@ pub fn needs_rust_query(args: &[OsString], host: &str) -> bool {
     if !information_query(args) {
         return false;
     }
-    args.windows(2).any(|pair| {
+    args.iter().enumerate().any(|(i, arg)| {
+        let Some(flag) = arg.to_str().and_then(|s| s.strip_prefix("-Z")) else { return false };
+        let option = if flag.is_empty() { args.get(i + 1).and_then(|s| s.to_str()) } else { Some(flag) };
+        option != Some("checksum-hash-algorithm=blake3") || std::env::var_os("RUSTC_BOOTSTRAP").is_some_and(|v| v == "-1")
+    }) || args.windows(2).any(|pair| {
         pair[0] == "--target" && pair[1] != host && pair[1] != WASM
             || pair[0] == "--print" && pair[1].to_str().is_none_or(|kind| !native_print(kind))
             || matches!(pair[0].to_str(), Some("-C" | "--codegen"))
@@ -40,7 +44,6 @@ pub fn needs_rust_query(args: &[OsString], host: &str) -> bool {
     }) || args.iter().filter_map(|arg| arg.to_str()).any(|arg| {
         arg.strip_prefix("--target=").is_some_and(|target| target != host && target != WASM)
             || arg.strip_prefix("--print=").is_some_and(|kind| !native_print(kind))
-            || arg.starts_with("-Z")
             || arg.strip_prefix("-C").filter(|option| !option.is_empty())
                 .or_else(|| arg.strip_prefix("--codegen="))
                 .is_some_and(|option| discovery_codegen_option(option).is_err())
@@ -94,6 +97,9 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
             "--target" if target.is_none() => target = Some(value(arg)?),
             "--cfg" | "--check-cfg" => cfg_options.extend([arg, value(arg)?]),
             "-C" | "--codegen" => discovery_codegen_option(value(arg)?)?,
+            // Checksum selection only affects emitted dep-info.
+            "-Zchecksum-hash-algorithm=blake3" => {}
+            "-Z" if value(arg)? == "checksum-hash-algorithm=blake3" => {}
             // Cargo's target discovery sets this diagnostic level.
             "-Wwarnings" => {}
             arg if arg.starts_with("--print=") => prints.push(&arg[8..]),

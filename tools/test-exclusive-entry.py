@@ -177,14 +177,23 @@ def main():
                 ("discovery", ["--print=target-cpus"]),
                 ("macro", ["--crate-type=proc-macro", source]),
                 ("macro-split", ["--crate-type", "proc-macro", source]),
-                ("unit", ["--edition=2021", "--emit=obj", source]),
             ]:
                 result = run("strict-" + label, request, 2, [], "disabled", tool="rustc")
                 assert not result.stdout
+            # The represented unit belongs to the retained library. With
+            # LUST_NO_DAEMON it must fail before dispatching any child.
+            obj = root / "strict-unit.o"
+            result = run("strict-unit", ["--edition=2021", "--emit=obj", source, "-o", obj],
+                         3, [], "the represented library requires its retained owner", tool="rustc")
+            assert not result.stdout and not obj.exists()
             denials = [json.loads(line) for line in (root / "denials").read_text().splitlines()]
-            assert len(denials) == 4 and all(d["event"] == "driver-denied" for d in denials)
+            assert len(denials) == 3 and all(d["event"] == "driver-denied" for d in denials)
             sysroot = run("strict-sysroot", ["--print=sysroot"], 0, [], tool="rustc")
             assert Path(sysroot.stdout.decode().strip()) == package.resolve()
+            for label, flag in [("joined", ["-Zchecksum-hash-algorithm=blake3"]),
+                                ("split", ["-Z", "checksum-hash-algorithm=blake3"])]:
+                query = run("strict-checksum-" + label, ["--print=sysroot", *flag], 0, [], tool="rustc")
+                assert query.stdout == sysroot.stdout
             names = run("strict-artifacts", ["--print=file-names", "--crate-name=probe",
                         "--crate-type=bin,cdylib,proc-macro,staticlib"], 0, [], tool="rustc")
             assert names.stdout.splitlines() == [b"probe"]

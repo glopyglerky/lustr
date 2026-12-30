@@ -639,7 +639,17 @@ impl Owner {
                 prepare_direct_outputs(req, paths, &inputs[1..])?;
                 Vec::new()
             } else {
-                dep_info(paths, &inputs, &BTreeMap::new())?
+                let mut checksums = Checksums::new();
+                if req.library_options.checksum_blake3 {
+                    record_checksum(&mut checksums, &inputs[0], state.source.as_bytes());
+                    if let Some(map) = modules {
+                        for (i, path) in inputs.iter().enumerate().skip(1) {
+                            let text = map.text(crate::diag::FileId(i as u32)).ok_or("missing module checksum input")?;
+                            record_checksum(&mut checksums, path, text.as_bytes());
+                        }
+                    }
+                }
+                dep_info(paths, &inputs, &BTreeMap::new(), &checksums)?
             };
             let check_bytes;
             let build_bytes;
@@ -816,6 +826,7 @@ impl Owner {
                 let mut source = None;
                 let mut inputs = vec![req.client.shown.as_deref().unwrap_or(&req.file).to_owned()];
                 let mut environment = BTreeMap::new();
+                let mut checksums = Checksums::new();
                 let mut unused = Vec::new();
                 let mut response = {
                     let macro_request = executable.macro_request();
@@ -830,7 +841,11 @@ impl Owner {
                                     verified_modules = Some(prepared.source_map().clone());
                                 }
                             }
-                            let observed = prepared.executable_source_inputs()?;
+                            let checksum = req.library_options.checksum_blake3;
+                            if checksum { record_checksum(&mut checksums, &inputs[0], prepared.source().as_bytes()); }
+                            let observed = prepared.executable_source_inputs(checksum.then_some(
+                                |path: &Path, bytes: &[u8]| record_checksum(&mut checksums, path, bytes)
+                            ))?;
                             inputs.extend(observed.files);
                             environment = observed.environment;
                             if req.json && req.library_options.force_warn_unused_crate_dependencies {
@@ -918,7 +933,7 @@ impl Owner {
                     .map_err(|e| format!("lock executable outputs: {e}"))?;
                 let published = if let Some(dependencies) = &dependencies {
                     let dep = stage.join(key.dep_info_name());
-                    write_new(&dep, &dep_info(&[dependencies.clone(), output.clone()], &inputs, &environment)?)?;
+                    write_new(&dep, &dep_info(&[dependencies.clone(), output.clone()], &inputs, &environment, &checksums)?)?;
                     directory.replace_set((&staged.out, &output), &[(&dep, dependencies)])
                 } else {
                     directory.replace_set((&staged.out, &output), &[])
@@ -1003,7 +1018,15 @@ fn output_records(paths:&[PathBuf],expected:&[&[u8]],emits:&[&str])->Value{
 }
 /// Original Rust 5b7b37 rustc_interface::passes::escape_dep_filename and
 /// write_out_deps layout, applied to the actual completed source/output list.
-fn dep_info(outputs: &[PathBuf], sources: &[PathBuf], environment: &BTreeMap<String, Option<String>>) -> Result<Vec<u8>, String> {
+// Derive dep-info from the sources the retained owner actually checked.
+type Checksums = BTreeMap<PathBuf, (blake3::Hash, usize)>;
+
+fn record_checksum(checksums: &mut Checksums, path: &Path, bytes: &[u8]) {
+    checksums.insert(path.to_owned(), (blake3::hash(bytes), bytes.len()));
+}
+
+fn dep_info(outputs: &[PathBuf], sources: &[PathBuf], environment: &BTreeMap<String, Option<String>>,
+            checksums: &Checksums) -> Result<Vec<u8>, String> {
     let escape = |path: &Path| {
         let path = path.to_str().ok_or("dep-info path is not Unicode")?;
         if path.contains(['\n', '\r', '\0']) {
@@ -1044,6 +1067,9 @@ fn dep_info(outputs: &[PathBuf], sources: &[PathBuf], environment: &BTreeMap<Str
             }
             text.push('\n');
         }
+    }
+    for (path, (digest, len)) in checksums {
+        text.push_str(&format!("# checksum:blake3={digest} file_len:{len} {}\n", escape(path)?));
     }
     Ok(text.into_bytes())
 }

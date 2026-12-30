@@ -3127,6 +3127,63 @@ fn main() {
 "#;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+// A linked native runtime contributes hundreds of unrelated symbols. Tie
+// source names to the actual text addresses recorded by Lustr instead.
+fn native_debug_functions(f: &Fixture, label: &str, exe: &Path, names: &[&str]) {
+    let debug = f.succeeds(&format!("{label}-debug-records"),
+        Command::new("readelf").args(["--debug-dump=info", "--wide"]).arg(exe));
+    let listing = f.succeeds(&format!("{label}-text"), Command::new("nm").arg(exe));
+    let symbols = String::from_utf8(listing.stdout).unwrap();
+    let info = String::from_utf8(debug.stdout).unwrap();
+    for name in names {
+        let unit = info.split("Compilation Unit @").find(|unit| {
+            unit.lines().any(|line| line.contains("DW_AT_producer") && line.ends_with(" Lustr"))
+                && unit.contains("src/main.rs")
+                && unit.lines().any(|line| line.contains("DW_AT_language") && line.contains("(Rust)"))
+                && unit.split("(DW_TAG_subprogram)").skip(1).any(|entry| {
+                    let field = |key: &str| entry.lines().take_while(|line| !line.contains("Abbrev Number:"))
+                        .find(|line| line.contains(key)).and_then(|line| line.split_whitespace().last());
+                    if field("DW_AT_name") != Some(*name) { return false; }
+                    let linkage = field("DW_AT_linkage_name").unwrap();
+                    let id = linkage.strip_prefix("fl_").unwrap();
+                    assert_eq!(id.len(), 16);
+                    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+                    // Optimized code may put the name in a separate abstract
+                    // declaration. The compilation unit still owns the PC.
+                    let address = field("DW_AT_low_pc").or_else(|| unit.split("(DW_TAG_subprogram)").next()?
+                        .lines().find(|line| line.contains("DW_AT_low_pc"))?.split_whitespace().last());
+                    let pc = u64::from_str_radix(address.unwrap().trim_start_matches("0x"), 16).unwrap();
+                    symbols.lines().any(|line| {
+                        let mut fields = line.split_whitespace();
+                        fields.next().and_then(|a| u64::from_str_radix(a, 16).ok()) == Some(pc)
+                            && matches!(fields.next(), Some("T" | "t")) && fields.next() == Some(linkage)
+                    })
+                })
+        });
+        assert!(unit.is_some(), "{label}: missing native code for {name}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn retained_cargo(f: &Fixture) -> Command {
+    let mut command = f.native_cargo();
+    command.env("LUSTR_WORK_PATH", f.root.join("work.jsonl")).env("LUST_DAEMON_IDLE", "120");
+    command
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn native_work(f: &Fixture, name: &str) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(f.root.join("work.jsonl")).unwrap();
+    let events: Vec<_> = text.lines().map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap())
+        .inspect(|e| assert_eq!(e["event"], "native", "{e}"))
+        .filter(|e| e["crate"] == name).collect();
+    assert!(!events.is_empty(), "{text}");
+    let owner = events[0]["pid"].as_u64().unwrap();
+    assert!(events.iter().all(|e| e["pid"] == owner), "{events:?}");
+    events
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 fn async_method(source: &str) -> String {
     assert_eq!(source.matches("std::future::ready(").count(), 1);
     let mut mixed = source.replace("std::future::ready(", "Reply::ready(");
@@ -3177,6 +3234,47 @@ fn cargo_compiles_the_original_async_callers_without_the_rust_driver() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, LUSTR_TEST_ORACLE and binutils"]
+fn cargo_dep_info_checksums_match_the_sdk_for_changed_inputs() {
+    let f = Fixture::new("native-dependency-checksums");
+    f.source("Cargo.toml", "[package]\nname='checksums'\nversion='0.1.0'\nedition='2024'\n[workspace]\n");
+    let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
+    let flags = "-Zchecksum-hash-algorithm=blake3";
+    let checksums = |text: &str| {
+        text.lines().filter(|line| line.starts_with("# checksum:") && line.contains(" src/"))
+            .map(str::to_owned).collect::<std::collections::BTreeSet<_>>()
+    };
+    let compare = |label: &str, kind: &str, path: &str, count: usize| {
+        f.succeeds(label, retained_cargo(&f).env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env("RUSTFLAGS", flags).args(["build", "--offline"])
+            .arg(if kind == "lib" { "--lib" } else { "--bin=checksums" }));
+        let sdk = f.root.join("expected.d");
+        f.succeeds(&format!("{label}-oracle"), Command::new(&rust).current_dir(&f.root)
+            .env_remove("LD_LIBRARY_PATH").args(["--edition=2024", "--crate-type", kind, flags,
+                "--emit=dep-info=expected.d", path]));
+        let expected = checksums(&std::fs::read_to_string(sdk).unwrap());
+        assert_eq!(expected.len(), count);
+        let units = f.root.join("target/debug/build/checksums");
+        let actual = std::fs::read_dir(units).unwrap().filter_map(Result::ok).flat_map(|unit| {
+            std::fs::read_dir(unit.path().join("out")).into_iter().flatten().filter_map(Result::ok)
+        }).filter(|file| file.path().extension().is_some_and(|ext| ext == "d"))
+          .map(|file| checksums(&std::fs::read_to_string(file.path()).unwrap()))
+          .find(|lines| lines.iter().any(|line| line.ends_with(path))).expect("Cargo dependency checksums");
+        assert_eq!(actual, expected, "{label}");
+    };
+    f.source("src/main.rs", "fn main() { println!(\"{}\", include_str!(\"value.txt\")); }\n");
+    f.source("src/value.txt", "first\n");
+    compare("include", "bin", "src/main.rs", 2);
+    f.source("src/value.txt", "second\n");
+    compare("include-edit", "bin", "src/main.rs", 2);
+    f.source("src/lib.rs", "#![no_std]\npub fn get() -> u64 { 42 }\n");
+    compare("library", "lib", "src/lib.rs", 1);
+    f.source("src/lib.rs", "#![no_std]\npub fn get() -> u64 { 43 }\n");
+    compare("library-edit", "lib", "src/lib.rs", 1);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, LUSTR_TEST_ORACLE and binutils"]
 fn ordinary_cargo_compiles_a_native_function_with_rust_async_code() {
     let f = Fixture::new("cargo-async-composition");
     f.source("Cargo.toml", "[package]\nname=\"async_program\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
@@ -3185,7 +3283,7 @@ fn ordinary_cargo_compiles_a_native_function_with_rust_async_code() {
     let path = f.source("src/main.rs", source);
     let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     let cargo = |name: &str, original: bool, mixed: bool| {
-        let mut command = f.command("cargo");
+        let mut command = retained_cargo(&f);
         command.env("CARGO_TARGET_DIR", f.root.join(name));
         if mixed {
             command.env("CARGO_PROFILE_DEV_DEBUG", "0");
@@ -3221,22 +3319,9 @@ fn ordinary_cargo_compiles_a_native_function_with_rust_async_code() {
             .and_then(|name| name.strip_prefix("f_")).is_some_and(|suffix| {
                 suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
             })).collect();
-        assert_eq!(native.len(), usize::from(!original), "{name}");
+        assert_eq!(native.is_empty(), original, "{name}");
         if matches!(name, "default" | "optimized-debug") {
-            let debug = f.succeeds(&format!("{name}-native-debug-records"),
-                Command::new("readelf").args(["--debug-dump=info", "--wide"]).arg(&exe));
-            let info = String::from_utf8_lossy(&debug.stdout);
-            let native_unit = info.split("Compilation Unit @").find(|unit|
-                unit.lines().any(|line| line.contains("DW_AT_producer") && line.contains("Lustr")))
-                .expect("Lust produced a Rust debug compilation unit");
-            let address = u64::from_str_radix(native[0].split_whitespace().next().unwrap(), 16).unwrap();
-            assert!(native_unit.lines().any(|line| line.contains("DW_AT_language") && line.contains("(Rust)"))
-                && native_unit.contains("apply_mask")
-                && native_unit.contains("src/main.rs"), "{native_unit}");
-            assert!(native_unit.lines().filter(|line| line.contains("DW_AT_low_pc")).any(|line| {
-                line.split_whitespace().last().and_then(|hex| hex.strip_prefix("0x"))
-                    .and_then(|hex| u64::from_str_radix(hex, 16).ok()) == Some(address)
-            }), "{native_unit}");
+            native_debug_functions(&f, name, &exe, &["apply_mask"]);
         }
     }
     let artifact = f.succeeds("test-build", cargo("tests", false, false)
@@ -3258,7 +3343,7 @@ fn ordinary_cargo_compiles_a_native_function_with_rust_async_code() {
     assert!(String::from_utf8_lossy(&result.stdout).contains("tests::native_value_in_the_rust_test_harness ... ok"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
     let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
-    assert!(trace.contains("\"entry\":\"rust-complement\""), "{trace}");
+    assert!(trace.lines().all(|row| row == r#"{"engine":"lust","entry":"daemon"}"#), "{trace}");
 
     for (name, edit, diagnostic) in [
         ("bad-native", source.replace("input ^ 19", "input ^ false"), "L0113"),
@@ -3318,9 +3403,6 @@ fn native_value_in_the_rust_test_harness() {
     assert!(String::from_utf8_lossy(&debug.stdout).lines().any(|line| line.contains("DW_AT_producer") && line.contains("Lustr")));
 
     let trace_path = f.root.join("trace.jsonl");
-    let before = std::fs::read_to_string(&trace_path).unwrap();
-    assert!(before.contains("\"entry\":\"retained-rust-link-captured\""),
-        "ordinary release did not capture Rust link inputs: {before}");
     let edited = source.replace("input ^ 19", "input ^ 18");
     for (name, optimized) in [("default", false), ("optimized-debug", true)] {
         let run = || {
@@ -3333,11 +3415,13 @@ fn native_value_in_the_rust_test_harness() {
         };
         f.source("src/main.rs", source);
         assert_eq!(f.succeeds(&format!("{name}-before-debug-edit"), &mut run()).stdout, b"42\n");
-        let start = std::fs::metadata(&trace_path).unwrap().len() as usize;
+        let start = native_work(&f, "async_program").len();
         f.source("src/main.rs", &edited);
         assert_eq!(f.succeeds(&format!("{name}-debug-edit"), &mut run()).stdout, b"43\n");
-        let after = std::fs::read_to_string(&trace_path).unwrap();
-        assert!(after[start..].contains("\"entry\":\"retained-rust-link\""), "{name}: {}", &after[start..]);
+        let after = native_work(&f, "async_program");
+        assert_eq!(after.len(), start + 1);
+        native_debug_functions(&f, &format!("{name}-edited"), &f.root.join(name)
+            .join(if optimized { "release" } else { "debug" }).join("async_program"), &["apply_mask"]);
     }
 
     let checksum_run = || {
@@ -3357,12 +3441,21 @@ fn native_value_in_the_rust_test_harness() {
         let start = std::fs::metadata(&trace_path).unwrap().len() as usize;
         f.source("src/main.rs", source);
         assert_eq!(f.succeeds("checksum-before-edit", &mut checksum_run()).stdout, b"42\n");
+        let oracle_checksum = |label: &str| {
+            f.succeeds(label, Command::new(&rust).current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+                .args(["--edition=2024", "-Zchecksum-hash-algorithm=blake3", "--emit=dep-info=oracle.d", "src/main.rs"]));
+            std::fs::read_to_string(f.root.join("oracle.d")).unwrap().lines()
+                .find(|line| line.starts_with("# checksum:") && line.ends_with("src/main.rs")).unwrap().to_owned()
+        };
         let original_checksum = deps();
+        assert_eq!(original_checksum, oracle_checksum("source-checksum"));
         f.source("src/main.rs", &edited);
         assert_eq!(f.succeeds("checksum-edit", &mut checksum_run()).stdout, b"43\n");
         assert_ne!(deps(), original_checksum);
+        assert_eq!(deps(), oracle_checksum("edited-checksum"));
         let after = std::fs::read_to_string(&trace_path).unwrap();
-        assert!(!after[start..].contains("\"entry\":\"retained-rust-link\""), "{}", &after[start..]);
+        assert_eq!(after[start..].lines().count(), 2);
+        assert!(after[start..].lines().all(|row| row == r#"{"engine":"lust","entry":"daemon"}"#), "{after}");
         let executable = f.root.join("checksum-dep-info/release/async_program");
         let symbols = f.succeeds("checksum-native-symbols", Command::new("nm").arg(executable));
         assert!(String::from_utf8_lossy(&symbols.stdout).lines().any(|line| {
@@ -3372,7 +3465,7 @@ fn native_value_in_the_rust_test_harness() {
     }
 
     f.source("src/main.rs", source);
-    let before = std::fs::read_to_string(&trace_path).unwrap();
+    let before = native_work(&f, "async_program").len();
     f.source("src/main.rs", &edited);
     let release = || {
         let mut command = cargo("release", false, false);
@@ -3380,25 +3473,25 @@ fn native_value_in_the_rust_test_harness() {
         command
     };
     assert_eq!(f.succeeds("release-body-edit", &mut release()).stdout, b"43\n");
-    let after = std::fs::read_to_string(&trace_path).unwrap();
-    assert!(after[before.len()..].contains("\"entry\":\"retained-rust-link\""), "{after}");
-
+    assert_eq!(native_work(&f, "async_program").len(), before + 1);
     f.source("src/main.rs", &edited.replace("compute(57)", "compute(58)"));
-    assert_eq!(f.succeeds("release-rust-edit", &mut release()).stdout, b"40\n");
-    let changed = std::fs::read_to_string(&trace_path).unwrap();
-    assert!(!changed[after.len()..].contains("\"entry\":\"retained-rust-link\""), "{changed}");
-    assert!(changed[after.len()..].contains("\"entry\":\"retained-native-object\""), "{changed}");
+    assert_eq!(f.succeeds("release-caller-edit", &mut release()).stdout, b"40\n");
+    assert_eq!(native_work(&f, "async_program").len(), before + 2);
 
-    let native_record = std::fs::read_dir(f.root.join("release/release/build/async_program")).unwrap()
-        .filter_map(Result::ok).map(|unit| unit.path().join(".lustr-native-object"))
-        .find(|record| record.is_file()).expect("Cargo unit retained the native LLVM object");
-    let mut corrupt = std::fs::read(&native_record).unwrap();
-    corrupt.push(0);
-    std::fs::write(&native_record, corrupt).unwrap();
+    // The retained owner caches individual objects, not a mixed link
+    // record. Evict cached objects and require a real rebuild on edit.
+    let mut evicted = 0;
+    for file in std::fs::read_dir(f.root.join("native-cache")).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "o") {
+            std::fs::remove_file(path).unwrap();
+            evicted += 1;
+        }
+    }
+    assert!(evicted > 0);
     f.source("src/main.rs", &edited.replace("compute(57)", "compute(59)"));
-    assert_eq!(f.succeeds("release-native-record-repair", &mut release()).stdout, b"41\n");
-    let repaired = std::fs::read_to_string(&trace_path).unwrap();
-    assert!(!repaired[changed.len()..].contains("\"entry\":\"retained-native-object\""), "{repaired}");
+    assert_eq!(f.succeeds("release-native-object-repair", &mut release()).stdout, b"41\n");
+    assert_eq!(native_work(&f, "async_program").len(), before + 3);
 
     let release_artifact = f.root.join("release/release/async_program");
     let existing = std::fs::read(&release_artifact).unwrap();
@@ -3421,8 +3514,8 @@ fn mixed_cargo_keeps_native_integer_signatures_across_rust_async_calls() {
     f.source("src/main.rs", source);
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
-    let assert_run = |label: &str, release: bool, oracle: bool, wanted: &[u8], expected_symbols: usize| {
-        let mut cargo = f.command("cargo");
+    let assert_run = |label: &str, release: bool, oracle: bool, wanted: &[u8]| {
+        let mut cargo = retained_cargo(&f);
         cargo.env("CARGO_TARGET_DIR", f.root.join(label)).env("CARGO_PROFILE_DEV_DEBUG", "0");
         if oracle { cargo.env("RUSTC", &rust); }
         cargo.args(["run", "--frozen"]);
@@ -3434,23 +3527,28 @@ fn mixed_cargo_keeps_native_integer_signatures_across_rust_async_calls() {
         };
         assert_eq!(f.succeeds(label, &mut cargo).stdout, wanted);
         let exe = f.root.join(label).join(profile).join("mixed_integer");
-        let symbols = f.succeeds(&format!("{label}-symbols"), Command::new("nm").arg(exe));
+        let symbols = f.succeeds(&format!("{label}-symbols"), Command::new("nm").arg(&exe));
         let native = String::from_utf8_lossy(&symbols.stdout).lines().filter(|line|
             line.split_whitespace().last().and_then(|name| name.strip_prefix("f_"))
                 .is_some_and(|suffix| suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
         ).count();
-        assert_eq!(native, expected_symbols, "{label}");
+        assert_eq!(native == 0, oracle, "{label}");
+        if release && !oracle {
+            native_debug_functions(&f, label, &exe, &[
+                "signed8", "narrow8", "signed16", "narrow16", "signed_word", "unsigned_word",
+            ]);
+        }
     };
     let expected = b"-113 190 -32753 32766 16 39\n";
-    for (label, release, oracle, symbols) in [
-        ("debug-off", false, false, 6), ("optimized-debug", true, false, 6), ("original", true, true, 0),
+    for (label, release, oracle) in [
+        ("debug-off", false, false), ("optimized-debug", true, false), ("original", true, true),
     ] {
-        assert_run(label, release, oracle, expected, symbols);
+        assert_run(label, release, oracle, expected);
     }
     let shadowed = format!("#[allow(non_camel_case_types)]\ntype u8 = u16;\n{}", source.replace("narrow8(129", "narrow8(512"));
     f.source("src/main.rs", &shadowed);
-    assert_run("shadowed", true, false, b"-113 575 -32753 32766 16 39\n", 5);
-    assert_run("original-shadowed", true, true, b"-113 575 -32753 32766 16 39\n", 0);
+    assert_run("shadowed", true, false, b"-113 575 -32753 32766 16 39\n");
+    assert_run("original-shadowed", true, true, b"-113 575 -32753 32766 16 39\n");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -3465,7 +3563,7 @@ fn mixed_native_function_retains_original_rust_type_alias() {
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     let run = || {
-        let mut command = f.command("cargo");
+        let mut command = retained_cargo(&f);
         command.args(["run", "--frozen"]);
         command
     };
@@ -3487,20 +3585,25 @@ fn mixed_native_function_retains_original_rust_type_alias() {
     let original = f.succeeds("original", &mut oracle());
     assert_eq!(original.stdout, b"274\n");
 
-    let trace = f.root.join("trace.jsonl");
-    let first = std::fs::read_to_string(&trace).unwrap();
+    assert_eq!(native_work(&f, "alias_program").len(), 1);
     let edited = source.replace("input ^ 19", "input ^ 18");
     f.source("src/main.rs", &edited);
     assert_eq!(f.succeeds("native-edit", &mut run()).stdout, b"275\n");
-    let later = std::fs::read_to_string(&trace).unwrap();
-    assert!(later[first.len()..].contains("\"entry\":\"retained-rust-link\""), "{later}");
+    let edited_work = native_work(&f, "alias_program");
+    assert_eq!(edited_work.len(), 2);
+    assert_eq!(edited_work[1]["mode"], "bodies");
+    assert_eq!(edited_work[1]["checked"], 1);
+    assert_eq!(f.succeeds("original-edit", &mut oracle()).stdout, b"275\n");
 
     let narrow = edited.replace("type Word = u64", "type Word = u16");
     f.source("src/main.rs", &narrow);
     assert_eq!(f.succeeds("alias-edit", &mut run()).stdout, b"275\n");
     has_native_body("changed-alias-symbols");
-    let changed = std::fs::read_to_string(&trace).unwrap();
-    assert!(!changed[later.len()..].contains("\"entry\":\"retained-rust-link\""), "{changed}");
+    let narrowed = native_work(&f, "alias_program");
+    assert_eq!(narrowed.len(), 3);
+    assert_eq!(narrowed[2]["mode"], "full");
+    assert!(narrowed[2]["invalidated"].as_u64().unwrap() > 0);
+    assert_eq!(f.succeeds("original-narrow", &mut oracle()).stdout, b"275\n");
 
     let previous = std::fs::read(&binary).unwrap();
     f.source("src/main.rs", &narrow.replace("type Word = u16", "type Word = u8"));
@@ -3530,7 +3633,7 @@ fn ordinary_cargo_retains_native_conditional_bodies_in_a_mixed_program() {
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     let original = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     let run = |oracle: bool| {
-        let mut command = f.command("cargo");
+        let mut command = retained_cargo(&f);
         if oracle {
             command.env("RUSTC", &original).env("CARGO_TARGET_DIR", f.root.join("oracle"));
         }
@@ -3546,14 +3649,15 @@ fn ordinary_cargo_retains_native_conditional_bodies_in_a_mixed_program() {
             .is_some_and(|suffix| suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
     }));
 
-    let trace = f.root.join("trace.jsonl");
-    let prior_trace = std::fs::metadata(&trace).unwrap().len() as usize;
+    assert_eq!(native_work(&f, "branch_program").len(), 1);
     let edited = source.replace("left ^ 3", "left ^ 2");
     f.source("src/main.rs", &edited);
     assert_eq!(f.succeeds("native-edit", &mut run(false)).stdout, b"-2 -3\n");
     assert_eq!(f.succeeds("original-edit", &mut run(true)).stdout, b"-2 -3\n");
-    let trace = std::fs::read_to_string(trace).unwrap();
-    assert!(trace[prior_trace..].contains("\"entry\":\"retained-rust-link\""), "{trace}");
+    let branches = native_work(&f, "branch_program");
+    assert_eq!(branches.len(), 2);
+    assert_eq!(branches[1]["mode"], "bodies");
+    assert_eq!(branches[1]["checked"], 1);
 
     let valid = std::fs::read(&executable).unwrap();
     f.source("src/main.rs", &edited.replace("left ^ 2", "false"));
@@ -3616,37 +3720,47 @@ fn main() {
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     let matching_rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     let run = |oracle: bool| {
-        let mut command = f.command("cargo");
+        let mut command = retained_cargo(&f);
         if oracle {
             command.env("RUSTC", &matching_rust).env("CARGO_TARGET_DIR", f.root.join("oracle"));
         }
         command.args(["run", "--frozen"]);
         command
     };
-    let trace = || std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
+    let builds = |app, dep| {
+        let history = native_work(&f, "dep_program");
+        assert_eq!(history.len(), app);
+        assert_eq!(native_work(&f, "value").len(), dep);
+        assert_eq!(native_work(&f, "provider").len(), dep);
+        let latest = history.last().unwrap();
+        if app == 2 || app == 4 {
+            assert_eq!(latest["mode"], "bodies");
+            assert_eq!(latest["checked"], 1);
+            assert_eq!(latest["direct_metadata_reused"], 1);
+        } else {
+            assert_eq!(latest["mode"], "full");
+            assert_eq!(latest["direct_metadata_opened"], 1);
+            if app == 3 { assert!(latest["invalidated"].as_u64().unwrap() > 0); }
+        }
+    };
     assert_eq!(f.succeeds("cold", &mut run(false)).stdout, b"52\n");
     assert_eq!(f.succeeds("original-cold", &mut run(true)).stdout, b"52\n");
-    let cold = trace();
-    assert!(cold.contains("\"entry\":\"retained-rust-link-captured\""), "{cold}");
+    builds(1, 1);
 
     let changed = source.replace("input ^ 19", "input ^ 18");
     f.source("src/main.rs", &changed);
     assert_eq!(f.succeeds("body-edit", &mut run(false)).stdout, b"53\n");
     assert_eq!(f.succeeds("original-edit", &mut run(true)).stdout, b"53\n");
-    let edited = trace();
-    assert!(edited[cold.len()..].contains("\"entry\":\"retained-rust-link\""), "{edited}");
+    builds(2, 1);
 
     f.source("value/src/lib.rs", &original_value.replace("13", "14"));
     assert_eq!(f.succeeds("dependency-edit", &mut run(false)).stdout, b"54\n");
     assert_eq!(f.succeeds("original-dependency-edit", &mut run(true)).stdout, b"54\n");
-    let rebuilt = trace();
-    assert!(!rebuilt[edited.len()..].contains("\"entry\":\"retained-rust-link\""), "{rebuilt}");
-    assert!(rebuilt[edited.len()..].contains("\"entry\":\"retained-rust-link-captured\""), "{rebuilt}");
+    builds(3, 2);
 
     f.source("src/main.rs", source);
     assert_eq!(f.succeeds("second-body-edit", &mut run(false)).stdout, b"55\n");
-    let second = trace();
-    assert!(second[rebuilt.len()..].contains("\"entry\":\"retained-rust-link\""), "{second}");
+    builds(4, 2);
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -4006,7 +4120,7 @@ fn main() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
-fn installed_rust_driver_handles_ordinary_cargo_options_outside_the_native_adapter() {
+fn installed_cargo_routes_ordinary_options_to_the_retained_compiler() {
     let f = Fixture::new("cargo-ordinary-rust-options");
     f.source("Cargo.toml", "[package]\nname=\"edition_fixture\"\nversion=\"0.1.0\"\nedition=\"2021\"\n");
     let source = f.source("src/main.rs", r#"
@@ -4029,7 +4143,7 @@ fn main() {
         assert_eq!(response.stdout, b"42\n");
     }
     let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
-    assert!(trace.contains("\"entry\":\"rust-request\""), "{trace}");
+    assert!(!trace.is_empty() && trace.lines().all(|row| row == r#"{"engine":"lust","entry":"daemon"}"#), "{trace}");
 
     let object = f.root.join("result.o");
     f.succeeds("object", f.command("rustc").args(["--edition=2021", "--emit=obj"])
@@ -4505,7 +4619,7 @@ fn cargo_library_accepts_an_explicit_rust_archive() {
         assert_eq!(std::fs::read(&archive).unwrap(), published);
     }
     let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
-    assert!(trace.contains("\"entry\":\"rust-request\""), "{trace}");
+    assert!(!trace.is_empty() && trace.lines().all(|row| row == r#"{"engine":"lust","entry":"daemon"}"#), "{trace}");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -4618,9 +4732,10 @@ pub fn mask(value: u64) -> u64 { value ^ 19 }
             assert_eq!(run.stdout, b"42\n");
             let symbols = f.succeeds(&format!("{lane}-symbols"),
                 Command::new("nm").arg(f.root.join(&lane).join("debug/app")));
-            assert!(!String::from_utf8_lossy(&symbols.stdout).lines().any(|line|
+            let count = String::from_utf8_lossy(&symbols.stdout).lines().filter(|line|
                 line.split_whitespace().last().and_then(|name| name.strip_prefix("f_"))
-                    .is_some_and(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))));
+                    .is_some_and(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))).count();
+            assert_eq!(count, usize::from(!original), "{lane}");
         }
     }
 }
@@ -4893,27 +5008,28 @@ fn cargo_retains_only_proven_local_impl_facts_across_client_edits() {
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>();
         (events, metadata)
     };
-    let reader = |events: &[serde_json::Value]| events.iter().filter(|e| e["role"] == "metadata-reader").count();
+    let reader = |events: &[serde_json::Value], reuse: bool| {
+        assert!(events.iter().all(|e| e["event"] == "native"), "{events:?}");
+        let mut readers = events.iter().filter(|e| e["crate"] == "reader");
+        let read = readers.next().unwrap();
+        assert!(readers.next().is_none());
+        assert_eq!(read["direct_metadata_opened"], u64::from(!reuse), "{read}");
+        assert_eq!(read["direct_metadata_reused"], u64::from(reuse), "{read}");
+        read["pid"].as_u64().unwrap()
+    };
     let (first, original) = check("prime", 1);
-    assert_eq!(reader(&first), 1, "{first:?}");
+    let owner = reader(&first, false);
     let (next, unchanged) = check("edit", 2);
     assert_eq!(unchanged, original);
-    assert_eq!(reader(&next), 0, "{next:?}");
-    assert!(next.iter().any(|e| e["event"] == "metadata-reuse"), "{next:?}");
-    assert!(next.iter().any(|e| e["event"] == "rust-driver" && e["role"] == "cargo-unit"));
+    assert_eq!(reader(&next, true), owner);
     f.source("schema/src/lib.rs", &provider.replace("42", "43"));
-    // A non-inline body change can leave the entire check artifact
-    // byte-identical. Compare Cargo's actual inputs independently of
-    // the reader's decision, then force a new local trait and impl.
+    // Cargo may keep byte-identical metadata for a non-inline body edit.
     let (body, edited) = check("provider-change", 3);
-    assert_eq!(reader(&body), usize::from(edited != original), "{body:?}");
-    assert_eq!(body.iter().any(|e| e["event"] == "metadata-reuse"), edited == original, "{body:?}");
+    assert_eq!(reader(&body, edited == original), owner);
     f.source("schema/src/lib.rs", &provider.replace("Read", "Load"));
     let (changed, impl_edit) = check("impl-change", 4);
     assert!(impl_edit != edited && impl_edit != original);
-    assert!(!changed.iter().any(|e| e["event"] == "metadata-reuse"), "{changed:?}");
-    assert_eq!(reader(&changed), 1, "{changed:?}");
-    f.source("schema/src/lib.rs", "#![no_std]\npub fn mask(x: u64) -> u64 { x ^ 43 }\n");
+    assert_eq!(reader(&changed, false), owner);
     let (native, _) = check("native", 5);
     assert!(native.iter().any(|e| e["crate"] == "reader"));
     assert!(native.iter().all(|e| e["event"] == "native"), "{native:?}");
@@ -7408,7 +7524,8 @@ pub fn available(n: u64) -> u64 { capacity(n) }
     for (label, text, good) in [
         ("original", source.to_owned(), true),
         ("unproved", source.replace("{ n }", "{ 8 / n }"), false),
-        ("generic", format!("{source}pub fn escape<T>(x:T) -> T {{ x }}\n"), false),
+        ("transfer", format!("{source}pub fn escape<T>(x:T) -> T {{ x }}\n"), true),
+        ("generic", format!("{source}pub fn escape<T>(x:T) -> (T,) {{ (x,) }}\n"), false),
         ("repair", source.replace("{ n }", "{ n ^ 1 }"), true),
     ] {
         f.source("src/lib.rs", &text);
@@ -7419,7 +7536,12 @@ pub fn available(n: u64) -> u64 { capacity(n) }
             if good {
                 assert!(out.status.success(), "{label} {op}: {err}");
                 let proof: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(proof["functions"], 2);
+                assert_eq!(proof["functions"], if label == "transfer" { 3 } else { 2 });
+                if label == "transfer" {
+                    assert_eq!(proof["linear_transfers"], serde_json::json!([
+                        {"name":"escape", "inputs":1, "moves":[0]}
+                    ]));
+                }
                 assert_eq!(proof["backend_verified"], false);
                 assert_eq!(proof["mode"], op);
             } else {
@@ -8319,8 +8441,20 @@ fn cargo_native_checks_unsafe_permissions_through_edits_and_proof_requests() {
         assert_eq!(out.stdout, b"42\n");
     };
     run("initial");
+    // Run the original scalar dereference in both compilers. The separate
+    // negative capability probe uses exactly this body under forbid.
+    let probe = include_str!("../compiler/native/tests/capabilities/rejected-unsafe.rs");
+    let (_, allowed) = probe.split_once("\n#![forbid(unsafe_code)]\n").unwrap();
+    f.source(main, allowed);
+    let accepted = f.succeeds("raw-read", cargo().args(["run", "--frozen"]));
+    let independent = f.succeeds("raw-read-sdk", f.command("cargo").env("RUSTC", &oracle)
+        .env("CARGO_TARGET_DIR", f.root.join("sdk")).args(["run", "--frozen"]));
+    assert_eq!(independent.stdout, b"1\n");
+    assert_eq!(accepted.stdout, independent.stdout);
+    let previous = std::fs::read(f.root.join("target/debug/permissions")).unwrap();
     let qualified = format!("unsafe {original}");
     for (name, source, expected) in [
+        ("forbid-read", probe, "unsafe"),
         ("qualifier-only", qualified.as_str(), "E0133"),
         ("deref", "fn load(p: *const u64) -> u64 { *p } fn main() {}", "E0133"),
         ("const-write", "fn bad(mut p: *const u64) { unsafe { *p = 1; } } fn main() {}", "E0594"),
@@ -8339,6 +8473,12 @@ fn cargo_native_checks_unsafe_permissions_through_edits_and_proof_requests() {
         let stderr = String::from_utf8_lossy(&invalid.stderr);
         assert_eq!(invalid.status.code(), Some(101), "{name}: {stderr}");
         assert!(stderr.contains(expected) && !stderr.contains("panicked"), "{name}: {stderr}");
+        if name == "forbid-read" {
+            assert_eq!(std::fs::read(f.root.join("target/debug/permissions")).unwrap(), previous);
+            f.source(main, allowed);
+            assert_eq!(f.succeeds("read-restored", cargo().args(["run", "--frozen"])).stdout, b"1\n");
+            f.source(main, source);
+        }
         let sdk = f.invoke(&format!("oracle-{name}"), Command::new(&oracle)
             .args(["--edition=2024", "--emit=metadata"]).arg(f.root.join(main)).arg("-o").arg(f.root.join("oracle.rmeta")));
         assert!(!sdk.status.success(), "{name}");

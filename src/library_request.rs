@@ -96,7 +96,9 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
             }
         } else if arg == "-Z" || arg.starts_with("-Z") {
             let value = if arg == "-Z" { i += 1; args.get(i)?.to_str()? } else { &arg[2..] };
-            if value == "unstable-options" && !unstable_options {
+            if value == "checksum-hash-algorithm=blake3" {
+                options.checksum_blake3 = true;
+            } else if value == "unstable-options" && !unstable_options {
                 unstable_options = true;
             } else {
                 let setting = match value.strip_prefix("embed-metadata=")? {
@@ -160,7 +162,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         && (library || emit_object || !externs.is_empty()
             || (edition == Edition::Rust2021 && (output_file.is_some() || !emits.is_empty())) || name.is_some() || out_dir.is_some() || explicit_emit_path
             || (output_file.is_some() && emits == ["metadata"]));
-    if (unstable_options && !standalone) || ((unstable_options || options.embed_metadata.is_some())
+    if (unstable_options && !standalone) || ((unstable_options || options.checksum_blake3 || options.embed_metadata.is_some())
         && std::env::var_os("RUSTC_BOOTSTRAP").is_some_and(|value| value == "-1")) {
         return None;
     }
@@ -335,6 +337,9 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         return None;
     }
     if cargo_json { native.push("--json".into()); }
+    if options.checksum_blake3 {
+        native.push("--lustr-library-checksum-blake3".into());
+    }
     if let Some(embed) = options.embed_metadata {
         native.extend(["--lustr-library-embed-metadata".into(),if embed {"yes"} else {"no"}.into()]);
     }
@@ -418,6 +423,16 @@ mod tests {
         request.args.windows(2)
             .find(|pair| pair[0] == "--lustr-library-debug-options")
             .map_or(*b"000", |pair| pair[1].as_bytes().try_into().unwrap())
+    }
+
+    #[test]
+    fn checksums_are_explicit_output_options() {
+        let emit = "dep-info,link";
+        for flags in [vec!["-Zchecksum-hash-algorithm=blake3"], vec!["-Z", "checksum-hash-algorithm=blake3"]] {
+            assert!(request(emit, &flags).unwrap().args.iter().any(|a| a == "--lustr-library-checksum-blake3"));
+        }
+        assert!(!request(emit, &[]).unwrap().args.iter().any(|a| a == "--lustr-library-checksum-blake3"));
+        assert!(request(emit, &["-Zchecksum-hash-algorithm=invalid"]).is_none());
     }
 
     #[test]

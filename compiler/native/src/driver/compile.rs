@@ -1548,8 +1548,20 @@ fn slot_update(
     scan_of: &dyn Fn(&Front, usize) -> (u64, u32),
     t: &mut Timer,
     narrow: Option<&[usize]>,
+    tables: Option<&crate::resolve::imports::ResolvedTables>,
 ) -> Result<(Vec<usize>, Vec<usize>, bool), String> {
     let fn_count = fn_at.len();
+    // A crate or module lint edit can leave every function token intact.
+    // Include the inherited restriction in the same key used for checked
+    // bodies, emitted code and proof reuse. Item and block attributes are
+    // already covered by their own structural hashes.
+    let root_denies = crate::parser::denies_unsafe(&front.ast.inner_attrs, &front.interner);
+    let restricted = tables.filter(|t| t.modules.iter().any(|m| m.deny_unsafe));
+    let scoped_head = |i: usize, head: u64| {
+        let denied = root_denies || restricted.is_some_and(|t|
+            t.fn_module.get(i).is_some_and(|&module| t.denies_unsafe(module)));
+        if denied { !head } else { head }
+    };
     // A proven item patch in signatures mode (`Patched::item_fns`, the
     // edited fns): each new fn takes its old one's place with the same
     // outline (item_outline.rs: attributes, qualifiers, name, generic
@@ -1559,7 +1571,7 @@ fn slot_update(
     let narrow = narrow.filter(|_| changed_names.is_some() && !front.def_order_loaded && front.fn_loc.len() == fn_count && front.fn_slot.len() >= fn_count);
     if let Some(edited) = narrow
         && super::item_oracle::on()
-        && let Some(why) = narrow_moved(front, crate_ids, edited)
+        && let Some(why) = narrow_moved(front, crate_ids, edited, &scoped_head)
     {
         super::item_oracle::fail("narrow slot update", "item", why);
     }
@@ -1882,7 +1894,9 @@ fn slot_update(
         // rechecks the fn itself: no read set covers the bindings its
         // own head creates. The stored hash advances with the body
         // hash below, before the check runs, under the same rule.
-        let head_same = front.slot_head[slot] == heads[i];
+        // Untouched heads in a narrow item patch are already scoped.
+        let head = if narrow.is_some_and(|edited| !edited.contains(&i)) { heads[i] } else { scoped_head(i, heads[i]) };
+        let head_same = front.slot_head[slot] == head;
         // A body whose C names a slot that is dead now rechecks, so its
         // C is made again. Slots are append-only, so that callee lives
         // at a new slot: its stable identity moved while this caller's
@@ -1918,7 +1932,7 @@ fn slot_update(
                 caches.slot_reads[slot] = None;
             }
             front.slot_hash[slot] = hash;
-            front.slot_head[slot] = heads[i];
+            front.slot_head[slot] = head;
             changed.push(i);
         }
     }
@@ -1930,7 +1944,7 @@ fn slot_update(
 /// patch (the edited fns `edited`) would differ from its full form, if it
 /// would: fn locations, Adt or static ids, slot keys, or another fn's
 /// head moved. Reads only.
-fn narrow_moved(front: &Front, crate_ids: CrateIds, edited: &[usize]) -> Option<&'static str> {
+fn narrow_moved(front: &Front, crate_ids: CrateIds, edited: &[usize], scoped_head: &dyn Fn(usize, u64) -> u64) -> Option<&'static str> {
     if fn_locations(&front.ast) != front.fn_loc {
         return Some("fn locations");
     }
@@ -1944,7 +1958,7 @@ fn narrow_moved(front: &Front, crate_ids: CrateIds, edited: &[usize]) -> Option<
     }
     let head = |i: usize| {
         let (item, sub) = front.fn_loc[i];
-        super::ast_hash::fn_head_hash(&front.ast, fn_def_at(&front.ast, item, sub))
+        scoped_head(i, super::ast_hash::fn_head_hash(&front.ast, fn_def_at(&front.ast, item, sub)))
     };
     if (0..front.fn_loc.len()).any(|i| !edited.contains(&i) && head(i) != front.slot_head[front.fn_slot[i] as usize]) {
         return Some("heads");
@@ -2414,7 +2428,7 @@ fn resolved_setup(
             let mode = if p.item_full { "full" } else { "signatures" };
             caches.derive_only = p.derive_only;
             let narrow = (!p.item_full).then_some(&p.item_fns[..]);
-            let slots = slot_update(front, caches, scans, env, names, &fn_at, crate_ids, &scan_of, t, narrow);
+            let slots = slot_update(front, caches, scans, env, names, &fn_at, crate_ids, &scan_of, t, narrow, Some(&p.tables));
             let (changed, mention_only, const_fn) = match slots {
                 Ok(c) => c,
                 Err(e) => {
@@ -2687,7 +2701,7 @@ fn resolved_setup(
     let hashes = body_hashes.clone();
     let scan_of = |_: &Front, i: usize| (hashes[i], lines[i]);
     let (changed, mention_only, const_fn_changed) =
-        match slot_update(front, caches, item_scans, env, changed_names, &fn_at, crate_ids, &scan_of, t, None) {
+        match slot_update(front, caches, item_scans, env, changed_names, &fn_at, crate_ids, &scan_of, t, None, Some(&tables)) {
             Ok(c) => c,
             Err(e) => {
                 front.env_hash = None;
@@ -2908,7 +2922,9 @@ impl PreparedRequest<'_> {
     }
 
     /// Collect the original resolver's file inventory and actual expansion reads.
-    pub(crate) fn executable_source_inputs(&self) -> Result<ExecutableSourceInputs, &'static str> {
+    pub(crate) fn executable_source_inputs(
+        &self, mut checksum: Option<impl FnMut(&std::path::Path, &[u8])>,
+    ) -> Result<ExecutableSourceInputs, &'static str> {
         let map = self.source_map();
         let cwd = &self.request.session.library.as_ref().ok_or("missing executable context")?.working_directory;
         let mut inputs = ExecutableSourceInputs::default();
@@ -2919,13 +2935,24 @@ impl PreparedRequest<'_> {
             if !path.is_absolute() || map.text(file).is_none() {
                 return Err("unrepresented executable source file");
             }
-            inputs.files.push(path.strip_prefix(cwd).unwrap_or(path).to_path_buf());
+            let shown = path.strip_prefix(cwd).unwrap_or(path);
+            if let Some(record) = &mut checksum {
+                record(shown, map.text(file).ok_or("missing executable source text")?.as_bytes());
+            }
+            inputs.files.push(shown.to_path_buf());
         }
         for dep in self.session.front.chunks.iter().flat_map(|chunk| &chunk.expand_deps) {
             match dep {
                 expand::Dep::File { path, .. } | expand::Dep::TrackedPath(path) => {
                     if !path.is_absolute() { return Err("unbound executable include file"); }
-                    inputs.files.push(path.strip_prefix(cwd).unwrap_or(path).to_path_buf());
+                    let shown = path.strip_prefix(cwd).unwrap_or(path);
+                    if let (Some(record), expand::Dep::File { hash, .. }) = (&mut checksum, dep) {
+                        // Include expansion retains a fingerprint, not a second copy of the file.
+                        let bytes = std::fs::read(path).map_err(|_| "could not checksum included file")?;
+                        if expand::dep_bytes_hash(&bytes) != *hash { return Err("included file changed during compilation"); }
+                        record(shown, &bytes);
+                    }
+                    inputs.files.push(shown.to_path_buf());
                     inputs.has_include = true;
                 }
                 expand::Dep::Env { name, value } => {
@@ -3879,7 +3906,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
         Arc::make_mut(&mut front.ast).items = items;
         Arc::make_mut(&mut front.ast).stmt_items = stmt_items;
         Arc::make_mut(&mut front.ast).inner_attrs = inner_attrs;
-        match slot_update(front, caches, item_scans, env, changed_names, &fn_at, crate_ids, &scan_of, &mut t, None) {
+        match slot_update(front, caches, item_scans, env, changed_names, &fn_at, crate_ids, &scan_of, &mut t, None, None) {
             Ok(c) => c,
             Err(e) => {
                 front.env_hash = None;
@@ -3931,7 +3958,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
         front.ast = Arc::new(ast);
         front.ast_gen = 0;
         front.fresh_exprs = front.ast.exprs.len();
-        match slot_update(front, caches, item_scans, env, None, &fn_at, crate_ids, &scan_of, &mut t, None) {
+        match slot_update(front, caches, item_scans, env, None, &fn_at, crate_ids, &scan_of, &mut t, None, None) {
             Ok(c) => c,
             Err(e) => {
                 front.env_hash = None;

@@ -63,6 +63,8 @@ pub const fn supported_host()->bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LibraryOptions {
     pub verify_pure: bool,
+    /// Per-publication Cargo dep-info, independent of semantic state.
+    pub checksum_blake3: bool,
     pub embed_metadata: Option<bool>,
     /// Direct --emit=metadata,link also publishes a separate .rmeta.
     pub metadata_sidecar: bool,

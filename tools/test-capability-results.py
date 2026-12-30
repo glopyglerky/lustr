@@ -219,6 +219,12 @@ class ResultControls(unittest.TestCase):
                 with self.subTest(mutation=mutation is None), self.assertRaisesRegex(ValueError, "fixtures differ"):
                     Q.pinned_probes(root)
                 fixture.write_bytes(original)
+            unsafe = native / "tests/capabilities/rejected-unsafe.rs"
+            forbidden = unsafe.read_bytes()
+            unsafe.write_bytes(forbidden.replace(b"#![forbid(unsafe_code)]", b""))
+            with self.assertRaisesRegex(ValueError, "fixtures differ"):
+                Q.pinned_probes(root)
+            unsafe.write_bytes(forbidden)
             negative = native / "tests/capabilities/rejected-async.rs"
             method = negative.read_bytes()
             for mutation in (method.replace(b"L0405", b"ok"), method + b"\n"):

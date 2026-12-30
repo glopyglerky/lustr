@@ -3245,15 +3245,8 @@ impl<'p> Ctx<'p> {
     fn unsafe_denied(&self) -> bool {
         let def = self.f.def(&self.p.ast);
         let denied = |attrs: &[ast::Attr]| crate::parser::denies_unsafe(attrs, &self.p.interner);
-        if let Some(tables) = &self.p.resolved {
-            let mut current = Some(self.module);
-            while let Some(id) = current {
-                let module = &tables.modules[id.0 as usize];
-                if module.deny_unsafe { return true; }
-                current = module.parent;
-            }
-        }
-        denied(&self.p.ast.inner_attrs) || denied(&def.attrs)
+        self.p.resolved.as_ref().is_some_and(|tables| tables.denies_unsafe(self.module))
+            || denied(&self.p.ast.inner_attrs) || denied(&def.attrs)
             || def.body.is_some_and(|b| denied(&self.p.ast.block(b).inner_attrs))
     }
 

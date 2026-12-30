@@ -27,10 +27,11 @@ PRISTINE_REVISION = "240e08d91d4aed0299639f6f11fd522912b248f9"
 PRISTINE_CAPABILITY_TREE = "8ab09ce870ed08a5c8bde879565437673f4f6fb1"
 # Pinned Lust rejects a free async function. Lustr accepts that form and
 # checks the still unsupported async method in the negative probe instead.
-# Pin the reviewed tree and independently pin every other entry to the
-# original Lust tree excluding only that one negative fixture.
-INTEGRATED_CAPABILITY_TREE = "cc667eea77dccb7a3d4f29f7e3710f3938a5da7f"
-UNCHANGED_CAPABILITY_TREE = "41c4f1d0cdb8fc3ce94f74d4a2e1652c690582fc"
+# Scalar pointer dereferences in unsafe blocks are supported by the
+# installed compiler. Its negative fixture now exercises forbid(unsafe_code).
+# Pin both reviewed negatives and every other entry against pristine Lust.
+INTEGRATED_CAPABILITY_TREE = "14a7f5294b05ab4cb1460073d1e56cf8ec0684a5"
+UNCHANGED_CAPABILITY_TREE = "051c31b83148bea9b3439854cd5172dbca3cfa78"
 PRISTINE_PROBE_SHA256 = "6c1b038396abc5a2b2084067a6e176fa2d2418a3ba8a1c45cc6e14c3a0755a2a"
 
 
@@ -76,7 +77,7 @@ def pinned_probes(source):
     spec.loader.exec_module(retained)
     directory = source / "compiler/native/tests/capabilities"
     require(retained.tree_id(directory) == INTEGRATED_CAPABILITY_TREE
-            and retained.tree_id(directory, exclude=("rejected-async.rs",)) == UNCHANGED_CAPABILITY_TREE,
+            and retained.tree_id(directory, exclude=("rejected-async.rs", "rejected-unsafe.rs")) == UNCHANGED_CAPABILITY_TREE,
             "capability fixtures differ from pinned upstream; missing or reclassified cases cannot qualify")
     require(digest(source / "compiler/native/scripts/test-capabilities.py") == PRISTINE_PROBE_SHA256,
             "capability declaration probe differs from pinned upstream")
@@ -235,7 +236,7 @@ def main(argv=None):
         report["upstream_inventory"] = {"revision": PRISTINE_REVISION, "fixture_tree": PRISTINE_CAPABILITY_TREE,
                                         "declaration_probe_sha256": PRISTINE_PROBE_SHA256}
         report["integrated_inventory"] = {"fixture_tree": INTEGRATED_CAPABILITY_TREE,
-                                          "changed_negative": "rejected-async.rs",
+                                          "changed_negatives": ["rejected-async.rs", "rejected-unsafe.rs"],
                                           "unchanged_tree": UNCHANGED_CAPABILITY_TREE}
         report["expected_cases"] = [path.name for path, _ in probes]
         report["fixture_sha256"] = {str(path.relative_to(source_probes)): digest(path) for path in sorted(source_probes.rglob("*")) if path.is_file()}

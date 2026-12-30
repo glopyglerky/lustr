@@ -807,7 +807,7 @@ pub enum Dep {
 }
 
 /// Hashes bytes for a file dependency record.
-fn dep_bytes_hash(bytes: &[u8]) -> u64 {
+pub(crate) fn dep_bytes_hash(bytes: &[u8]) -> u64 {
     let mut h = crate::intern::FxHasher::default();
     bytes.hash(&mut h);
     h.finish()
