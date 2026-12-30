@@ -289,3 +289,9 @@ A complete replacement claim requires actual exclusive ownership, the justified
 selective complement, correct mixed artifacts, exact package qualification and
 matched overall speedup. Claim near-stock subset speed only when separately
 measured. No current package is qualified as that full replacement.
+
+## Remote interaction and recovery
+
+Keep interaction local and execute work near its inputs. Send bounded changes over reusable authenticated sessions. Keep control traffic separate from bulk data. Use SSH for administration, provisioning and recovery. Measure idle traffic, reconnect behavior and temporary resource release for changes to these paths.
+
+Preserve the resident worker and validated dependency graph. The optional LUSTR_METADATA_CACHE holds disposable SDK bytes keyed by digest. Verify size, digest and original provenance on every use. Do not cache an execution verdict.

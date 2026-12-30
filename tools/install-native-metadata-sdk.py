@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Construct the bounded artifact/data closure; never copy a compiler or driver."""
-import hashlib, json, shutil, struct, sys
+import hashlib, json, os, re, shutil, struct, sys
 from pathlib import Path
 SDK_RECEIPT="4e400b263bf9923616dea44ead2d77213703177d3bfaf6becd6a19a4c5a657a7"
 STANDARD_RECEIPT="fa35ba66edb2400611692c9c64a7575e0658b9876a03b0be0531aa4ed6658e9d"
@@ -43,6 +43,30 @@ def dynamic_libraries(data):
             interpreter=value[:-1].decode("ascii")
     return needed,interpreter
 
+def artifact_data(source,record,cache):
+    """Read data from the selected SDK or a verified local replica."""
+    pin = record["sha256"]
+    if not re.fullmatch("[a-f0-9]{64}",pin):
+        raise ValueError("invalid SDK content digest")
+    path = source
+    if cache:
+        root = Path(cache)
+        if not root.is_absolute() or root.is_symlink() or not root.is_dir():
+            raise ValueError("expected an existing absolute SDK cache directory")
+        candidate = root/pin
+        if candidate.is_symlink():
+            raise ValueError("invalid cached SDK artifact")
+        if candidate.exists():
+            path = candidate
+    if not path.is_file() or path.stat().st_size != record["size"]:
+        raise ValueError("closure size differs: "+record["path"])
+    with path.open("rb") as stream:
+        data = stream.read(record["size"]+1)
+    if len(data)!=record["size"] or digest(data)!=pin:
+        raise ValueError("closure bytes differ: "+record["path"])
+    return data
+
+
 def install(repo,sdk,package):
     receipt=repo/"docs/compiler-set/evidence/metadata-sdk-receipt-20261120/receipt.json"
     raw=receipt.read_bytes()
@@ -65,9 +89,7 @@ def install(repo,sdk,package):
         source=(sdk/relative).resolve(strict=True)
         if not source.is_relative_to(sdk):
             raise ValueError("SDK source escapes selected root")
-        data=source.read_bytes()
-        if len(data)!=record["size"] or digest(data)!=record["sha256"]:
-            raise ValueError("closure bytes differ: "+str(relative))
+        data=artifact_data(source,record,os.environ.get("LUSTR_METADATA_CACHE"))
         return relative,source,data
     def copy_record(record):
         relative,source,data=read_record(record)
