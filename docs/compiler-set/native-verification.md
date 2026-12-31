@@ -809,17 +809,29 @@ python3 tools/verification/abi/verify.py --kit "$KIT"
 ```
 
 The [direct benchmark](evidence/native-verification-20261227/direct-workers.py)
-requires `WORK` to be an empty directory with a short path for Unix sockets.
-Set `PRISTINE` to the pinned Lust installation. For the separate test build
+runs in a fresh directory under a short, executable scratch path. Supply
+`TMPDIR` from the build reservation, `RESULTS` as a new directory outside
+that reservation, and `REVISION` as the full source commit in the release
+kit. Set `PRISTINE` to the pinned Lust installation. The wrapper runs the
+original cold and warm sequences once, removes their work directories and
+replays both histories before writing the four evidence files and their
+manifest. Keep only complete results whose hashes match the manifest.
+Replay verifies internal consistency. Performance qualification stays open.
+
+```sh
+export SDK PRISTINE LUSTR_KIT="$KIT"
+python3 -IB tools/run-direct-workers.py --scratch-parent "${TMPDIR:?}" \
+  --output "${RESULTS:?}" --revision "${REVISION:?}"
+```
+
+For the separate test build
 benchmark, `BEFORE` points to an optimized driver-free kit at `dadcd021`
 and `KIT_B71C5567` to the kit at `b71c5567`. The [prior helper run](evidence/native-verification-20261227/test-helpers-dfa29490.json)
 used the same script with the candidate commit pinned to `dfa29490`.
 
 ```sh
-export SDK PRISTINE WORK LUSTR_KIT="$KIT"
+export SDK WORK
 d=docs/compiler-set/evidence/native-verification-20261227
-python3 "$d/direct-workers.py" cold 60 > "$WORK/cold.jsonl"
-python3 "$d/direct-workers.py" warm 144 > "$WORK/warm.jsonl"
 python3 "$d/test-helpers.py" --before "$BEFORE" --after "$KIT_B71C5567" --sdk "$SDK" --output "$WORK/tests.json"
 ```
 
