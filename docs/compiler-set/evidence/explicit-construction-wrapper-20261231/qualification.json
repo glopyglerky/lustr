@@ -1,0 +1,15 @@
+{
+  "schema": "lustr-explicit-construction-wrapper-v1",
+  "base_commit": "3c6795e6e55ff2bfa8afbc76d64e9a5b180a8be6",
+  "change": "Explicitly declare the inherited compiler admission executable by SHA256; verify before and after each constructor child, retain it for Cargo, and wrap direct Rust compiler invocations. Unknown overrides remain rejected.",
+  "new_controls": 5,
+  "existing_build_policy_controls": 4,
+  "existing_constructor_policy_controls": 15,
+  "controls_passed": true,
+  "structural_source_guard_passed": true,
+  "implicit_wrappers_admitted": false,
+  "host_policy_modified": false,
+  "product_compiler_inputs_changed": false,
+  "installed_package_qualified": false,
+  "release_admitted": false
+}
