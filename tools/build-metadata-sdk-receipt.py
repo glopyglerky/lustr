@@ -18,6 +18,9 @@ import tomllib
 
 RUST_REVISION = "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494"
 TARGET = "x86_64-unknown-linux-gnu"
+DARWIN_TARGET = "aarch64-apple-darwin"
+DARWIN_HOST_RECEIPT = "docs/compiler-set/evidence/darwin-metadata-sdk-20261231/host-sdk.txt"
+DARWIN_HOST_RECEIPT_SHA256 = "3051547284710bf38b9b02f00aecc70123819e9b8a0170282f63ab9bf0fdd56a"
 METADATA_HEADER = b"rust\x00\x00\x00\x0c"
 KINDS = {"MacrosOnly": 0, "Conditional": 1, "Unconditional": 2}
 # Exact fixed construction reference previously read by the original decoder.
@@ -128,13 +131,22 @@ def check_header(path, root, cfg_version):
 
 
 class Commands:
-    def __init__(self, output):
+    def __init__(self, output, wrapper=None):
         self.output, self.records = output, []
+        self.wrapper = wrapper
 
     def run(self, name, argv):
+        if self.wrapper and Path(argv[0]).name == "rustc":
+            path, expected = self.wrapper
+            require(sha(path.read_bytes()) == expected, "declared compiler wrapper changed")
+            argv = [path, *argv]
         prefix = f"{len(self.records):02d}-{name}"
         record = {"argv": [str(arg) for arg in argv], "cwd": str(self.output),
                   "environment": {"PATH": os.defpath, "LANG": "C", "LC_ALL": "C"}}
+        if self.wrapper:
+            for key in ("HOME", "TMPDIR"):
+                if key in os.environ:
+                    record["environment"][key] = os.environ[key]
         (self.output / (prefix + ".command.json")).write_text(json.dumps(record, indent=2) + "\n")
         process = subprocess.Popen(record["argv"], cwd=self.output, env=record["environment"],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -152,22 +164,48 @@ class Commands:
         record.update(status=process.returncode, timed_out=timed_out)
         self.records.append(record)
         (self.output / (prefix + ".status.json")).write_text(json.dumps(record, indent=2) + "\n")
+        if self.wrapper:
+            require(sha(self.wrapper[0].read_bytes()) == self.wrapper[1], "declared compiler wrapper changed")
         require(not timed_out and process.returncode == 0, f"{prefix} failed; original command and streams preserved")
         require(not stderr, f"{prefix} produced unexpected diagnostics")
         return stdout
 
 
-def build(sdk, output, commands):
+def sdk_tools(repo, sdk, pin, target):
+    if target == TARGET:
+        paths = {"rustc": Path("bin/rustc"), "driver": Path("lib") / pin["driver_file"],
+                 "llvm": Path("lib") / pin["llvm_file"]}
+        before = {name: artifact(sdk, path) for name, path in paths.items()}
+        for name in paths:
+            require(before[name]["sha256"] == pin[name + "_sha256"], "SDK " + name + " differs from its pin")
+        return before
+    require(target == DARWIN_TARGET, "unrepresented SDK target")
+    raw = (repo / DARWIN_HOST_RECEIPT).read_bytes()
+    require(sha(raw) == DARWIN_HOST_RECEIPT_SHA256, "Darwin host SDK receipt changed")
+    lines = raw.decode("utf-8").splitlines()
+    require(lines[:4] == ["lustr-host-sdk-v1", "source=" + RUST_REVISION,
+                         "host=" + target, "qualification=development-source-build"], "Darwin SDK identity differs")
+    expected = {"cargo": "bin/cargo", "rustc": "bin/rustc", "llvm": "lib/libLLVM.dylib",
+                "driver": "lib/librustc_driver-116edfe3943c386e.dylib"}
+    rows = {}
+    for line in lines[4:]:
+        digest, path = line.split("  ")
+        require(re.fullmatch("[a-f0-9]{64}", digest) and path not in rows, "invalid SDK receipt row")
+        rows[path] = digest
+    require(set(rows) == set(expected.values()), "Darwin SDK tool closure differs")
+    before = {name: artifact(sdk, Path(path)) for name, path in expected.items()}
+    for record in before.values():
+        require(record["sha256"] == rows[record["path"]], "Darwin SDK tool differs from reviewed exact bytes")
+    return before
+
+
+def build(sdk, output, commands, target=TARGET):
     repo = Path(__file__).resolve().parents[1]
     pin_bytes = (repo / "upstream/bluefe-core.pin").read_bytes()
     pin = tomllib.loads(pin_bytes.decode("utf-8"))
     require(pin["source"] == RUST_REVISION, "source pin differs from reviewed metadata reader")
-    paths = {"rustc": Path("bin/rustc"), "driver": Path("lib") / pin["driver_file"],
-             "llvm": Path("lib") / pin["llvm_file"]}
-    before = {name: artifact(sdk, path) for name, path in paths.items()}
-    for name in paths:
-        require(before[name]["sha256"] == pin[name + "_sha256"], "SDK " + name + " differs from its pin")
-    lib = Path("lib/rustlib") / TARGET / "lib"
+    before = sdk_tools(repo, sdk, pin, target)
+    lib = Path("lib/rustlib") / target / "lib"
     pairs = {}
     for name in ["core", "compiler_builtins"]:
         matches = sorted((sdk / lib).glob("lib" + name + "-*.rmeta"))
@@ -175,19 +213,20 @@ def build(sdk, output, commands):
         metadata = matches[0].relative_to(sdk)
         code = metadata.with_suffix(".rlib")
         pairs[name] = {"artifact": artifact(sdk, metadata), "link_artifact": artifact(sdk, code)}
-    rustc = sdk / paths["rustc"]
+    rustc = sdk / before["rustc"]["path"]
     version = commands.run("rustc-version", [rustc, "-vV"]).decode("utf-8").splitlines()
     require(version and version[0].startswith("rustc "), "missing compiler version")
-    for field, expected in [("commit-hash", RUST_REVISION), ("host", TARGET)]:
+    for field, expected in [("commit-hash", RUST_REVISION), ("host", target)]:
         require([line for line in version if line.startswith(field + ": ")] == [field + ": " + expected],
                 "SDK " + field + " does not match the construction context")
     cfg_version = version[0][len("rustc "):]
     source = output / "reference.rs"
     source.write_bytes(REFERENCE)
-    commands.run("reference-build", [rustc, source, *PROFILE_ARGS, "--sysroot", sdk, "--out-dir", output])
+    profile = ["--target=" + target if arg.startswith("--target=") else arg for arg in PROFILE_ARGS]
+    commands.run("reference-build", [rustc, source, *profile, "--sysroot", sdk, "--out-dir", output])
     reference_path = output / "libconsumer.rmeta"
     reference = parse_root(commands.run("reference-root", [rustc, "-Zls=root", reference_path]))
-    require(reference["name"] == "consumer" and reference["target"] == TARGET and reference["edition"] == "2024"
+    require(reference["name"] == "consumer" and reference["target"] == target and reference["edition"] == "2024"
             and reference["required_panic"] == "Some(Abort)" and reference["symbol_mangling"] == "V0"
             and reference["proc_macro"] == "false", "fixed reference context changed")
     dependencies = reference["dependencies"]
@@ -200,7 +239,7 @@ def build(sdk, output, commands):
         root = parse_root(commands.run(dep["name"] + "-root", [rustc, "-Zls=root", metadata]))
         for field in ["name", "extra_filename", "svh_le_hex"]:
             require(root[field] == dep[field], "loaded SDK root differs from reference dependency: " + field)
-        require(root["target"] == TARGET and root["proc_macro"] == "false", "SDK dependency target/kind differs")
+        require(root["target"] == target and root["proc_macro"] == "false", "SDK dependency target/kind differs")
         dep.update(pair)
         dep["stable_crate_id_hex"] = root["stable_crate_id_hex"]
         dep["metadata_header"] = check_header(metadata, root, cfg_version)
@@ -209,16 +248,16 @@ def build(sdk, output, commands):
     require(source.read_bytes() == REFERENCE, "fixed construction source changed")
     require((repo / "upstream/bluefe-core.pin").read_bytes() == pin_bytes, "SDK pin changed during construction")
     for name, prior in before.items():
-        require(artifact(sdk, paths[name]) == prior, "SDK tool changed during construction: " + name)
+        require(artifact(sdk, Path(prior["path"])) == prior, "SDK tool changed during construction: " + name)
     for pair in pairs.values():
         for prior in pair.values():
             require(artifact(sdk, Path(prior["path"])) == prior, "SDK dependency changed during construction")
     return {"schema": "lustr-native-metadata-sdk-v1", "rust_revision": RUST_REVISION,
-            "target": TARGET, "metadata_version": 12, "cfg_version": cfg_version,
+            "target": target, "metadata_version": 12, "cfg_version": cfg_version,
             "dependencies": dependencies, "sdk_tools": before,
             "source_pin_sha256": sha(pin_bytes), "construction_tool_sha256": sha(Path(__file__).read_bytes()),
             "construction_only": True, "user_source_read": False, "full_compiler_qualification": False,
-            "profile_arguments": PROFILE_ARGS,
+            "profile_arguments": profile,
             "reference": {"source_sha256": sha(REFERENCE), "metadata_header": reference_header,
                           "metadata": artifact(output, Path("libconsumer.rmeta")),
                           "rlib": artifact(output, Path("libconsumer.rlib")), "original_root": reference},
@@ -234,6 +273,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="new construction evidence directory")
+    parser.add_argument("--target", choices=(TARGET, DARWIN_TARGET), default=TARGET)
+    parser.add_argument("--compiler-wrapper", type=Path)
+    parser.add_argument("--compiler-wrapper-sha256")
     args = parser.parse_args()
     sdk = args.sdk.resolve(strict=True)
     output = args.output.absolute()
@@ -242,11 +284,24 @@ def main():
             "construction output must stay outside the source checkout")
     output.mkdir(mode=0o700)
     output = output.resolve(strict=True)
-    commands = Commands(output)
+    wrapper = None
+    if args.compiler_wrapper or args.compiler_wrapper_sha256:
+        require(args.compiler_wrapper is not None and args.compiler_wrapper_sha256 is not None,
+                "compiler wrapper requires both path and SHA256")
+        path = args.compiler_wrapper
+        require(path.is_absolute() and not path.is_symlink() and path.resolve(strict=True) == path
+                and path.is_file() and path.stat().st_mode & 0o111 and not path.stat().st_mode & 0o022,
+                "compiler wrapper must be a canonical executable")
+        require(re.fullmatch("[a-f0-9]{64}", args.compiler_wrapper_sha256)
+                and sha(path.read_bytes()) == args.compiler_wrapper_sha256, "compiler wrapper identity differs")
+        wrapper = (path, args.compiler_wrapper_sha256)
+    require(not os.environ.get("RUSTC_WRAPPER") or wrapper is not None
+            and os.environ["RUSTC_WRAPPER"] == str(wrapper[0]), "declare the existing compiler wrapper explicitly")
+    commands = Commands(output, wrapper)
     report = {"schema": "lustr-metadata-sdk-construction-v1", "passed": False,
               "user_source_read": False, "full_compiler_qualification": False}
     try:
-        receipt = build(sdk, output, commands)
+        receipt = build(sdk, output, commands, args.target)
         data = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
         temporary = output / "receipt.json.pending"
         with temporary.open("xb") as target:

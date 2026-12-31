@@ -42,6 +42,30 @@ class Controls(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_unrepresented_sdk_target_cannot_select_host_artifacts(self):
+        with self.assertRaisesRegex(ValueError, "unrepresented SDK target"):
+            module.sdk_tools(self.directory, self.directory, {}, "x86_64-apple-darwin")
+
+    def test_darwin_host_receipt_cannot_be_replaced(self):
+        receipt = self.directory / module.DARWIN_HOST_RECEIPT
+        receipt.parent.mkdir(parents=True)
+        receipt.write_bytes(b"untrusted host receipt")
+        with self.assertRaisesRegex(ValueError, "Darwin host SDK receipt changed"):
+            module.sdk_tools(self.directory, self.directory, {}, module.DARWIN_TARGET)
+
+    def test_darwin_sdk_tool_bytes_must_match_reviewed_host_receipt(self):
+        receipt = self.directory / module.DARWIN_HOST_RECEIPT
+        receipt.parent.mkdir(parents=True)
+        raw = (TOOL.parents[1] / module.DARWIN_HOST_RECEIPT).read_bytes()
+        receipt.write_bytes(raw)
+        for row in raw.decode().splitlines()[4:]:
+            relative = row.split("  ")[1]
+            path = self.directory / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"different SDK tool")
+        with self.assertRaisesRegex(ValueError, "Darwin SDK tool differs"):
+            module.sdk_tools(self.directory, self.directory, {}, module.DARWIN_TARGET)
+
     def test_original_reader_facts_and_svh_byte_order(self):
         root = module.parse_root(ROOT)
         self.assertEqual(root["stable_crate_id_hex"], "4d850957defa2873")

@@ -380,7 +380,7 @@ index 9e3bf4d8cb0c3e50b3b19cedff6e67ac874e290f..4c28eceed6f14541d24f5556e402b016
 +source = "registry+https://github.com/rust-lang/crates.io-index"
 +checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 diff --git a/Cargo.toml b/Cargo.toml
-index 23f51988c14da29b6c32cfa193862cb3693001a1..7d4e0422a061759b09899cf0eda4a0a74a5d1a75 100644
+index 23f51988c14da29b6c32cfa193862cb3693001a1..a36ffceb723124547400a3ffd2d7dbaedbbe9a2c 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -4,6 +4,11 @@ version = "0.2.0"
@@ -404,7 +404,7 @@ index 23f51988c14da29b6c32cfa193862cb3693001a1..7d4e0422a061759b09899cf0eda4a0a7
 +
 +lustr-metadata-encoder = { path = "../../crates/lustr-metadata-encoder", optional = true }
 +lustr-metadata-sdk = { path = "../../crates/lustr-metadata-sdk", optional = true }
-+object = { version = "=0.39.1", default-features = false, features = ["write_std", "read_core", "elf", "archive"], optional = true }
++object = { version = "=0.39.1", default-features = false, features = ["write_std", "read_core", "elf", "macho", "archive"], optional = true }
 +ar_archive_writer = { version = "=0.5.5", optional = true }
 +serde_json = { version = "=1.0.157", optional = true }
 +blake3 = { version = "=1.8.9", features = ["pure"], optional = true }

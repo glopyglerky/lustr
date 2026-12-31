@@ -122,7 +122,7 @@ def metadata_product_dependencies(manifest):
     return {
         "lustr-metadata-encoder": {"path": prefix + "/lustr-metadata-encoder", "optional": True},
         "lustr-metadata-sdk": {"path": prefix + "/lustr-metadata-sdk", "optional": True},
-        "object": {"version": "=0.39.1", "default-features": False, "features": ["write_std", "read_core", "elf", "archive"], "optional": True},
+        "object": {"version": "=0.39.1", "default-features": False, "features": ["write_std", "read_core", "elf", "macho", "archive"], "optional": True},
         "ar_archive_writer": {"version": "=0.5.5", "optional": True},
         "serde_json": {"version": "=1.0.157", "optional": True},
         "sha2": {"version": "=0.11.3", "optional": True},
@@ -446,7 +446,7 @@ def metadata_research_checks(root, inventory, require):
         "mimalloc": {"version": "=0.1.52", "default-features": False},
         "libmimalloc-sys": {"version": "=0.1.49", "default-features": False},
         "unicode-normalization": "=0.1.25",
-        "object": {"version": "=0.39.1", "default-features": False, "features": ["write_std", "read_core", "elf", "archive"]},
+        "object": {"version": "=0.39.1", "default-features": False, "features": ["write_std", "read_core", "elf", "macho", "archive"]},
         "ar_archive_writer": "=0.5.5",
         "serde_json": "=1.0.157", "sha2": "=0.11.3",
     }

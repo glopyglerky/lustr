@@ -53,7 +53,7 @@ unicode-normalization = "=0.1.25"
 
 lustr-metadata-encoder = { path = "../lustr-metadata-encoder", optional = true }
 lustr-metadata-sdk = { path = "../lustr-metadata-sdk", optional = true }
-object = { version = "=0.39.1", default-features = false, features = ["write_std", "read_core", "elf", "archive"], optional = true }
+object = { version = "=0.39.1", default-features = false, features = ["write_std", "read_core", "elf", "macho", "archive"], optional = true }
 ar_archive_writer = { version = "=0.5.5", optional = true }
 serde_json = { version = "=1.0.157", optional = true }
 blake3 = { version = "=1.8.9", features = ["pure"], optional = true }

@@ -3,6 +3,10 @@ use std::{collections::BTreeMap, path::Path, process::Command};
 #[path = "tools/host-sdk.rs"]
 mod host_sdk;
 
+#[path = "tools/native-query.rs"]
+mod native_query;
+use native_query::{query, NativeQuery};
+
 fn verify(path: &Path, expected: &str) {
     assert_eq!(host_sdk::sha256(path).expect("hash compiler input"), expected, "compiler input does not match the frozen core pin");
 }
@@ -65,9 +69,7 @@ fn main() {
         let hash = hashes[0];
         assert!(hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
         for helper in ["lust", "lust-core"] {
-            let identity = Command::new(lust.join("bin").join(helper))
-                .arg("--lustr-runtime-identity")
-                .output()
+            let identity = query(&lust.join("bin").join(helper), NativeQuery::Identity)
                 .expect("query selected native helper policy");
             assert!(identity.status.success() && identity.stderr.is_empty(), "the native helper must report its product policy");
             assert_eq!(
@@ -80,12 +82,11 @@ fn main() {
         // for every supported discovery row. Per-request cfg still uses the
         // compiler's lexer and resolver.
         let out = std::env::var_os("OUT_DIR").expect("Cargo build output");
-        for (name, triple, args) in [
-            ("host", host.as_str(), &[][..]),
-            ("wasm", "wasm32-unknown-unknown", &["--target", "wasm32-unknown-unknown"][..]),
+        for (name, triple, request) in [
+            ("host", host.as_str(), NativeQuery::HostCfg),
+            ("wasm", "wasm32-unknown-unknown", NativeQuery::WasmCfg),
         ] {
-            let facts = Command::new(lust.join("bin/lust-core")).arg("--lustr-print-cfg").args(args)
-                .output().expect("query the native cfg");
+            let facts = query(&lust.join("bin/lust-core"), request).expect("query the native cfg");
             assert!(facts.status.success() && facts.stderr.is_empty(), "native {name} cfg query failed");
             let facts = String::from_utf8(facts.stdout).expect("native cfg must be UTF-8");
             let arch = format!("target_arch={:?}", triple.split('-').next().unwrap());
@@ -116,6 +117,7 @@ fn main() {
     println!("cargo:rerun-if-changed=compiler/native/src/protocol.rs");
     println!("cargo:rerun-if-changed=src/host_runtime.rs");
     println!("cargo:rerun-if-changed=tools/host-sdk.rs");
+    println!("cargo:rerun-if-changed=tools/native-query.rs");
     println!("cargo:rerun-if-env-changed=LUSTR_CORE_ROOT");
     println!("cargo:rerun-if-env-changed=LUSTR_LUST_ROOT");
     println!("cargo:rerun-if-env-changed=LUSTR_NATIVE_BUILD_OUTPUT");
