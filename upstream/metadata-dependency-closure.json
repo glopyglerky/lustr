@@ -1,7 +1,7 @@
 {
   "schema": "lustr-metadata-dependency-closure-v1",
   "source": "compiler/native/Cargo.lock",
-  "necessity": "Selective metadata, hosted SDK, ELF/archive and allocator dependencies plus pure Rust BLAKE3 for requested Cargo dep-info. Both native product roots must match this graph. The rustversion proc macro is a build dependency of constant_time_eq. The paired blueFe Cargo.lock pins rust-lang/ar_archive_writer 0.5.5 (Apache-2.0 WITH LLVM-exception) with object 0.39.1. library_artifact::assemble_archive consumes borrowed ELF members to write the GNU index in process. A single object version handles wrapper generation, symbol checks and the archive writer.",
+  "necessity": "Selective metadata, hosted SDK, ELF/archive and allocator dependencies plus pure Rust BLAKE3 for requested Cargo dep-info. Both native product roots must match this graph. The rustversion proc macro is a build dependency of constant_time_eq. The paired blueFe Cargo.lock pins rust-lang/ar_archive_writer 0.5.5 (Apache-2.0 WITH LLVM-exception) with object 0.39.1. library_artifact::assemble_archive consumes borrowed ELF members to write the GNU index in process. A single object version handles wrapper generation, symbol checks and the archive writer. The existing pinned object crate additionally enables its Mach-O read/write implementation for explicit Darwin metadata wrappers; Linux ELF and GNU archive paths remain selected for their original target.",
   "packages": [
     {
       "name": "ar_archive_writer",

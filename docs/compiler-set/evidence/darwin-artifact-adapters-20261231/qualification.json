@@ -1,0 +1,47 @@
+{
+  "schema": "lustr-darwin-artifact-adapters-v1",
+  "base": "4c9f24e0c79d387ccee53c499a0d95a121c7e295",
+  "target": "aarch64-apple-darwin",
+  "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+  "sdk_receipt_sha256": "161854cd6b026e47cb51c3fd0f54b476ef2322d5b022c4294b8ad873232d121a",
+  "host_sdk_receipt_sha256": "3051547284710bf38b9b02f00aecc70123819e9b8a0170282f63ab9bf0fdd56a",
+  "scope": "Authenticated core/builtins SDK loading; target-aware metadata headers, hashes and dependency joins; explicit deployment-target Mach-O metadata wrapper and Darwin archive interoperability. Original Rust code members are preserved. The source-owned declaration fixture is not a native checker verdict.",
+  "passed": {
+    "guard_owner_tests": 65,
+    "guard_pinned_embedding_and_placement_contract": true,
+    "encoder_unit_tests": 16,
+    "encoder_doc_tests": 3,
+    "sdk_receipt_controls": 17,
+    "original_pinned_metadata_reader": true,
+    "original_code_archive_consumer_link_and_run": true,
+    "source_owned_declaration_metadata_consumer_check": true,
+    "linux_legacy_wrapper_bytes_identical": true,
+    "linux_parent_serialization_bytes_identical": true
+  },
+  "artifact_hashes": {
+    "encoded_metadata_sha256": "7b3083bf324e52286be675b68ced385760247d47e2af8093e15654cd6449b787",
+    "metadata_wrapper_sha256": "48cc688d10af7d3e3a3dd52a97bbfed52468699f3c12eadf7b582b0359fce565",
+    "rlib_sha256": "e48ddffa4bd92663fcc590ebdb3ae34a59bdd3a86d3a4eca99ffff0285705116",
+    "sdk_receipt_sha256": "161854cd6b026e47cb51c3fd0f54b476ef2322d5b022c4294b8ad873232d121a"
+  },
+  "linux_serialization_fixture_sha256": "cedd7c0ed028d9064feaad6ca1a90775fde97182a0ceced737f6ffb5ef245f55",
+  "linux_comparison_parent": "4c9f24e0c79d387ccee53c499a0d95a121c7e295",
+  "guard_patch": {
+    "repository": "omni",
+    "base": "12c41ef535dcfa8cc9c5bc817954e98f61763b31",
+    "commit": "7afee6ecc3b6a16d44e5da4e818ea5f794273080",
+    "installed_guard_modified": false,
+    "isolated_candidate_sha256": "97e1a950c7e3d0ee9c7ab6d7f8acd8fa055d2918011d3928dc140156f093ee6b"
+  },
+  "remaining": [
+    "native Darwin code objects and symbol/relocation ownership/rebinding qualification",
+    "Darwin standard-library SDK closure and context binding",
+    "public Cargo request, deployment-target key and installation adapters after complete artifact support",
+    "full combined-package and cross-platform campaigns"
+  ],
+  "public_darwin_cargo_admitted": false,
+  "native_body_emission_qualified": false,
+  "installed_package_qualified": false,
+  "performance_qualified": false,
+  "release_admitted": false
+}

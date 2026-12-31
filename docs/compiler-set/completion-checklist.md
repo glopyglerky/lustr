@@ -25,6 +25,22 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 31 Darwin metadata adapter follow-up starts at `4c9f24e0`.
+The [focused artifact checkpoint](evidence/darwin-artifact-adapters-20261231/qualification.json)
+records an authenticated pinned Darwin core/builtins receipt, target-aware
+metadata identity and explicit-deployment-target Mach-O wrappers. The original
+Rust reader accepts the wrapper and the source-owned declaration fixture; a
+Rust consumer links and runs with preserved original code members. Linux
+serialization matches the parent byte for byte on the recorded fixture, and
+the legacy Linux wrapper is unchanged. The separate Omni guard patch is a local
+commit from its clean head, with typed embedding and read-only root-listing
+handling; the installed guard and held source remain unchanged. Sixty-five
+guard tests, sixteen encoder tests, three doc tests and seventeen receipt
+controls pass. Public Darwin Cargo admission remains closed pending native
+Mach-O body objects, relocation/rebinding, standard SDK closure and complete
+request/deployment/installation context. These bounded adapters do not qualify
+a complete compiler or package release.
+
 December 31 integrated Darwin follow-up uses PR #37 `3c6795e6`, including
 `5cadcf02` and the original-application regression. Explicitly declared
 construction wrappers preserve host admission (`14c06c4f`); the constructor's

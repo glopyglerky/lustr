@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 
-use crate::{Sdk, TARGET, upstream::{predefined_symbols::PREDEFINED_SYMBOLS, schema}};
+use crate::{Sdk, upstream::{predefined_symbols::PREDEFINED_SYMBOLS, schema}};
 
 struct Read<'a> {
     bytes: &'a [u8],
@@ -307,6 +307,7 @@ pub struct TraitImplementation<'a> {
 
 #[derive(Debug)]
 pub struct ScalarCrate<'a> {
+    pub target: crate::MetadataTarget,
     /// True only after matching the complete standard SDK dependency set.
     pub standard: bool,
     pub code_free: bool,
@@ -401,6 +402,7 @@ impl IndexedCrate<'_> {
 
 pub(crate) fn read_core_identity(
     bytes: &[u8], expected_version: &str, expected_hash: &[u8; 16],
+    target: crate::MetadataTarget,
 ) -> Option<(u64, [usize; 2])> {
     let bytes = bytes.strip_suffix(b"rust-end-file")?;
     (bytes.starts_with(schema::METADATA_HEADER)).then_some(())?;
@@ -410,7 +412,7 @@ pub(crate) fn read_core_identity(
     (prefix.take(16)? == expected_hash && prefix.text()?.strip_prefix("rustc ")? == expected_version
         && prefix.at < root && root < unhashed).then_some(())?;
     let mut r = Read::new(bytes.get(..unhashed)?, root);
-    (r.byte()? == 0 && r.text()? == TARGET && r.symbol()? == "core" && r.take(2)? == [0, 0]).then_some(())?;
+    (r.byte()? == 0 && r.text()? == target.triple() && r.symbol()? == "core" && r.take(2)? == [0, 0]).then_some(())?;
     let stable = u64::from_le_bytes(r.take(8)?.try_into().ok()?);
     (r.byte()? == 0).then_some(())?; // No required panic strategy.
     r.take(6)?;
@@ -701,7 +703,7 @@ fn read_index<'a, 's>(
 
     let data = file.get(..unhashed)?;
     let mut r = Read::new(data, root);
-    (r.byte()? == 0 && r.text()? == TARGET).then_some(())?;
+    (r.byte()? == 0 && r.text()? == sdk.target.triple()).then_some(())?;
     let name = r.symbol()?;
     valid_identifier(name).then_some(())?;
     (r.take(2)? == [0, 0]).then_some(())?;
@@ -774,7 +776,7 @@ fn read_index<'a, 's>(
     (count == 2 && Read::new(data, mitigations).take(6)? == [0, 1, 0, 1, 0, 0]).then_some(())?;
     // No special runtime roles or specialization, symbol ABI is original V0.
     (r.take(8)? == [0, 0, 0, 0, 0, 0, 1, 0] && r.at == unhashed).then_some(())?;
-    let identity = ScalarCrate { standard: sdk.standard, code_free: false, public_items: BTreeMap::new(), constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), aliases: Vec::new(), templates: Vec::new(), traits: Vec::new(), records: Vec::new(), dependencies };
+    let identity = ScalarCrate { target: sdk.target, standard: sdk.standard, code_free: false, public_items: BTreeMap::new(), constants: Vec::new(), reexports: Vec::new(), imported_exports: Vec::new(), name, stable_id, svh, filename_suffix, requires_abort, functions: Vec::new(), aliases: Vec::new(), templates: Vec::new(), traits: Vec::new(), records: Vec::new(), dependencies };
     Some((IndexedCrate { identity, data, tables, traits, trait_impls }, sdk))
 }
 
@@ -2075,6 +2077,10 @@ fn valid_identifier(value: &str) -> bool {
 
 /// Match a real full metadata artifact with the metadata carried by its archive.
 pub fn archive_metadata_matches(full: &[u8], embedded: &[u8], name: &str) -> bool {
+    archive_metadata_matches_for_target(full, embedded, name, crate::MetadataTarget::LinuxX86_64)
+}
+
+pub fn archive_metadata_matches_for_target(full: &[u8], embedded: &[u8], name: &str, target: crate::MetadataTarget) -> bool {
     if full == embedded { return true; }
     let matches = || -> Option<()> {
         let stub = embedded.strip_suffix(b"rust-end-file")?;
@@ -2084,7 +2090,7 @@ pub fn archive_metadata_matches(full: &[u8], embedded: &[u8], name: &str) -> boo
         let mut prefix = Read::new(stub, 40);
         (prefix.text()? == Read::new(full, 40).text()? && prefix.at == root).then_some(())?;
         let mut header = Read::new(stub, root);
-        (header.byte()? == 0 && header.text()? == TARGET && header.symbol()? == name
+        (header.byte()? == 0 && header.text()? == target.triple() && header.symbol()? == name
             && header.take(2)? == [0, 1] && header.at == stub.len()).then_some(())
     };
     matches().is_some()

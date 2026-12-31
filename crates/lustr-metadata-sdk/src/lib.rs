@@ -66,9 +66,10 @@ pub fn open_standard(receipt: &Path) -> Result<Sdk, String> {
 
 fn open_bytes(bytes: &[u8], sysroot: &Path) -> Result<Sdk, String> {
     let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("decode metadata SDK receipt: {e}"))?;
+    let target = lustr_metadata_encoder::MetadataTarget::from_triple(string(&value, "target")?)
+        .ok_or("metadata SDK target has no represented adapter")?;
     if string(&value, "schema")? != "lustr-native-metadata-sdk-v1"
         || string(&value, "rust_revision")? != lustr_metadata_encoder::RUST_REVISION
-        || string(&value, "target")? != lustr_metadata_encoder::TARGET
         || value.get("metadata_version").and_then(Value::as_u64) != Some(12)
     {
         return Err("metadata SDK receipt identity differs from the declared source/target/schema".into());
@@ -116,8 +117,8 @@ fn open_bytes(bytes: &[u8], sysroot: &Path) -> Result<Sdk, String> {
         {
             return Err("metadata SDK extra filename is malformed".into());
         }
-        let artifact = read_artifact(dep, "artifact", &sysroot, &name, &extra_filename, "rmeta")?;
-        let link_artifact = read_artifact(dep, "link_artifact", &sysroot, &name, &extra_filename, "rlib")?;
+        let artifact = read_artifact(dep, "artifact", &sysroot, target, &name, &extra_filename, "rmeta")?;
+        let link_artifact = read_artifact(dep, "link_artifact", &sysroot, target, &name, &extra_filename, "rlib")?;
         if !link_artifact.starts_with(b"!<arch>\n") {
             return Err("metadata SDK link artifact is not its original archive".into());
         }
@@ -137,13 +138,14 @@ fn open_bytes(bytes: &[u8], sysroot: &Path) -> Result<Sdk, String> {
         }
         dependencies.push(SdkDependency { name, hash, host_hash, kind: kind as u8, is_private, extra_filename });
     }
-    let sdk = Sdk::from_facts(cfg_version, dependencies, Sha256::digest(bytes).into())?;
-    Ok(sdk.with_core_metadata(core_metadata.as_deref().ok_or("verified core metadata is missing")?))
+    let sdk = Sdk::from_target_facts(target, cfg_version, dependencies, Sha256::digest(bytes).into())?;
+    let core = core_metadata.as_deref().ok_or("verified core metadata is missing")?;
+    sdk.with_core_metadata_checked(core)
 }
-fn read_artifact(dep: &Value, field: &str, sysroot: &Path, name: &str, suffix: &str, extension: &str) -> Result<Vec<u8>, String> {
+fn read_artifact(dep: &Value, field: &str, sysroot: &Path, target: lustr_metadata_encoder::MetadataTarget, name: &str, suffix: &str, extension: &str) -> Result<Vec<u8>, String> {
     let artifact = dep.get(field).ok_or_else(|| format!("metadata SDK dependency {field} is absent"))?;
     let relative = Path::new(string(artifact, "path")?);
-    let expected = format!("lib/rustlib/{}/lib/lib{name}{suffix}.{extension}", lustr_metadata_encoder::TARGET);
+    let expected = format!("lib/rustlib/{}/lib/lib{name}{suffix}.{extension}", target.triple());
     if relative != Path::new(&expected) || relative.is_absolute() || relative.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err("metadata SDK artifact path does not identify the declared dependency below its root".into());
     }

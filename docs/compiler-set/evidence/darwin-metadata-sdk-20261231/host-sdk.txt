@@ -1,0 +1,8 @@
+lustr-host-sdk-v1
+source=5b7b37aefcb5b2fba3c2392bc9065b9e4602d494
+host=aarch64-apple-darwin
+qualification=development-source-build
+17467724c942cd8673059844a5cddf54562c50bd03a40edfb1095df2bf58dd64  bin/cargo
+449a5e6720fa5cac70852c63a359e34ce95c44988a7d565096cb5d868c94c931  bin/rustc
+8f5aa8b9bd820f4a2ad9d0a8f9278d223f0a4af4d0f16c34e2bf0f15ed1e7976  lib/libLLVM.dylib
+6468ff2995add1afce3648f8a6a75f5d86f84807ab5fb394425cf2126afa01c9  lib/librustc_driver-116edfe3943c386e.dylib
