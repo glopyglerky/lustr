@@ -87,10 +87,23 @@ impl Sdk {
     /// Keep the language-item identities recorded by the authenticated core
     /// artifact, whose exact digest the host checked before this call.
     pub fn with_core_metadata(mut self, artifact: &[u8]) -> Self {
-        let identity = self.dependencies.iter().find(|dependency| dependency.name == "core")
-            .and_then(|core| crate::extern_metadata::read_core_identity(artifact, &self.cfg_version, &core.hash));
-        (self.core_stable, self.core_size_traits) = identity.unzip();
+        self.load_core_identity(artifact, artifact, artifact.len());
         self
+    }
+
+    /// The pinned SDK stores the lang items near the header and CrateRoot
+    /// near the footer. The host authenticates every byte, including the
+    /// intervening data. Offsets remain relative to the whole artifact.
+    pub fn with_core_windows(mut self, head: &[u8], tail: &[u8], len: usize) -> Result<Self, String> {
+        self.load_core_identity(head, tail, len);
+        self.core_stable.ok_or("pinned core identity is outside authenticated SDK windows")?;
+        Ok(self)
+    }
+
+    fn load_core_identity(&mut self, head: &[u8], tail: &[u8], len: usize) {
+        let identity = self.dependencies.iter().find(|dependency| dependency.name == "core")
+            .and_then(|core| crate::extern_metadata::read_core_identity(head, tail, len, &self.cfg_version, &core.hash));
+        (self.core_stable, self.core_size_traits) = identity.unzip();
     }
 
     /// Reuse the authenticated core lang items when both prelude

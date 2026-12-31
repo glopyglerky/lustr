@@ -402,17 +402,28 @@ impl IndexedCrate<'_> {
 }
 
 pub(crate) fn read_core_identity(
-    bytes: &[u8], expected_version: &str, expected_hash: &[u8; 16],
+    head: &[u8], tail: &[u8], len: usize, expected_version: &str, expected_hash: &[u8; 16],
 ) -> Option<(u64, [usize; 2])> {
-    let bytes = bytes.strip_suffix(b"rust-end-file")?;
-    (bytes.starts_with(schema::METADATA_HEADER)).then_some(())?;
-    let mut prefix = Read::new(bytes, 8);
+    let base = len.checked_sub(tail.len())?;
+    let tail = tail.strip_suffix(b"rust-end-file")?;
+    (head.len() <= len && head.starts_with(schema::METADATA_HEADER)).then_some(())?;
+    let mut prefix = Read::new(head, 8);
     let root = native_size(prefix.take(8)?)?;
     let unhashed = native_size(prefix.take(8)?)?;
     (prefix.take(16)? == expected_hash && prefix.text()?.strip_prefix("rustc ")? == expected_version
         && prefix.at < root && root < unhashed).then_some(())?;
-    let mut r = Read::new(bytes.get(..unhashed)?, root);
-    (r.byte()? == 0 && r.text()? == TARGET && r.symbol()? == "core" && r.take(2)? == [0, 0]).then_some(())?;
+    let mut r = Read::new(tail.get(..unhashed.checked_sub(base)?)?, root.checked_sub(base)?);
+    r.node = root; // Lazy distances reference the absolute CrateRoot position.
+    (r.byte()? == 0 && r.text()? == TARGET).then_some(())?;
+    // A symbol backreference is also absolute. Never interpret one
+    // relative to the start of a retained tail.
+    let name = if base != 0 && r.bytes.get(r.at) == Some(&1) {
+        r.byte()?;
+        let at = r.leb()?;
+        (at < base + r.at).then_some(())?;
+        Read::new(head, at).text()?
+    } else { r.symbol()? };
+    (name == "core" && r.take(2)? == [0, 0]).then_some(())?;
     let stable = u64::from_le_bytes(r.take(8)?.try_into().ok()?);
     (r.byte()? == 0).then_some(())?; // No required panic strategy.
     r.take(6)?;
@@ -424,7 +435,7 @@ pub(crate) fn read_core_identity(
     let (at, count) = r.array()?;
     (count <= 256).then_some(())?;
     let mut result = [None; 2];
-    let mut lang_items = Read::new(r.bytes, at);
+    let mut lang_items = Read::new(&head[..head.len().min(unhashed)], at);
     for _ in 0..count {
         let def = lang_items.leb()?;
         let tag = usize::from(lang_items.byte()?);
