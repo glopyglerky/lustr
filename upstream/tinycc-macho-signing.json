@@ -5,6 +5,7 @@
   "file": "tccmacho.c",
   "blob": "cee09fd7ca20adab626462fcba675f935f594219",
   "original_sha256": "23e8fe9458444b7a3372a2089d97441d2222d5bb342e0036ef520f35cf5d82c7",
+  "signing_only_sha256": "ecc43dc9b263b0bc371203e7f5fa62afd3b4cb8802a46819356ba4bae153f44c",
   "patched_sha256": "fa0aa076107f4b1354d644400e246dcfa7ef89f908a4afa80459f7821f0c2efe",
   "patch": "upstream/tinycc-macho-signing.patch",
   "patch_sha256": "c5b35c445c58b944ff70cf7edd41c87b6fdc6c3b0f902e7c688b593a9b4db1e3",

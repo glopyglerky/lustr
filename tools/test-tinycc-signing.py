@@ -95,6 +95,30 @@ def main():
             require(digest(copy / "tccmacho.c") == declaration["patched_sha256"], "wrong patched source: " + layout)
             require(json.loads(receipt_path.read_text())["action"] == "applied", "initial application was skipped")
             report["controls"].append({"case": "apply-" + layout, "passed": True})
+        # Simulate build-tcc reusing its existing pinned checkout. Recreate
+        # the preceding signer without the layout hunks or their limits header. Require
+        # its exact historical digest before testing the upgrade.
+        legacy = output / "apply-signing-only"
+        run("init-signing-only", ["git", "init", "-q", legacy], git_env)
+        (legacy / "tccmacho.c").write_bytes(original)
+        old_patch = legacy / "signing-only.patch"
+        hunks = patch.read_text().split("\n@@ ")
+        old_patch.write_text("\n@@ ".join(h for h in hunks if not any(
+            f in h.splitlines()[0] for f in ("collect_sections(", "macho_write("))).replace("+#include <limits.h>\n", ""))
+        run("previous-signer", ["git", "apply", "--recount", old_patch], git_env, cwd=legacy)
+        require(digest(legacy / "tccmacho.c") == declaration["signing_only_sha256"],
+                "failed to reproduce the preceding signer")
+        upgrade = [sys.executable, apply_tool, legacy, "--receipt", legacy / "receipt.json"]
+        run("missing-pinned-source", upgrade, inherited, expected=1)
+        require(not (legacy / "receipt.json").exists()
+                and digest(legacy / "tccmacho.c") == declaration["signing_only_sha256"],
+                "upgrade modified the checkout without its pinned original")
+        run("store-pinned-source", ["git", "hash-object", "-w", original_dir / "tccmacho.c"], git_env, cwd=legacy)
+        run("upgrade-signing-only", upgrade, inherited)
+        require(digest(legacy / "tccmacho.c") == declaration["patched_sha256"]
+                and json.loads((legacy / "receipt.json").read_text())["action"] == "upgraded-signing-only",
+                "cached source did not upgrade to the exact current integration")
+        report["controls"].append({"case": "upgrade-signing-only", "passed": True})
         run("repeat-application", [sys.executable, apply_tool, copy, "--receipt", receipt_path])
         require(json.loads(receipt_path.read_text())["action"] == "already-applied", "repeat application lost source identity")
         report["controls"].append({"case": "repeat-application", "passed": True})

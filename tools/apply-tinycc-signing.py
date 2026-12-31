@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DECLARATION = ROOT / "upstream/tinycc-macho-signing.json"
@@ -24,15 +25,34 @@ def apply(source, receipt):
     if path.is_symlink() or not path.is_file():
         raise RuntimeError("TinyCC Mach-O input must be a regular source file")
     before = digest(path.read_bytes())
-    if before == declaration["original_sha256"]:
-        # Archived source can be beneath an unrelated worktree. Fence Git
-        # discovery at its parent and discard inherited repository overrides;
-        # a source checkout at cwd still discovers its own repository normally.
+    if before in (declaration["original_sha256"], declaration["signing_only_sha256"]):
+        # A persistent build-tcc checkout can still contain the exact
+        # preceding signer patch. Rebuild only from the pinned Git blob,
+        # without resetting the checkout or incorporating local edits.
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         env["GIT_CEILING_DIRECTORIES"] = str(source.parent)
-        for flags in [["--check"], []]:
-            subprocess.run(["git", "apply", *flags, str(patch)], cwd=source, env=env, check=True)
-        action = "applied"
+        if before == declaration["original_sha256"]:
+            original = path.read_bytes()
+            action = "applied"
+        else:
+            original = subprocess.check_output(["git", "cat-file", "blob", declaration["blob"]],
+                                               cwd=source, env=env)
+            action = "upgraded-signing-only"
+        if digest(original) != declaration["original_sha256"]:
+            raise RuntimeError("TinyCC pinned source identity changed")
+        # Isolate git apply even when the source is an archive nested in
+        # an unrelated worktree. Install only a fully validated result.
+        with tempfile.TemporaryDirectory(dir=source, prefix=".lustr-signing-") as work:
+            candidate = Path(work) / path.name
+            candidate.write_bytes(original)
+            env["GIT_CEILING_DIRECTORIES"] = str(source)
+            subprocess.run(["git", "apply", str(patch)], cwd=work, env=env, check=True)
+            if digest(candidate.read_bytes()) != declaration["patched_sha256"]:
+                raise RuntimeError("TinyCC patched source differs from its declaration")
+            if path.is_symlink() or digest(path.read_bytes()) != before:
+                raise RuntimeError("TinyCC source changed while preparing the patch")
+            candidate.chmod(path.stat().st_mode & 0o777)
+            os.replace(candidate, path)
     elif before == declaration["patched_sha256"]:
         action = "already-applied"
     else:
