@@ -4353,14 +4353,19 @@ fn cargo_native_library_keeps_crlf_source_and_rust_metadata() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 fn cargo_library_archive(output: &Output, name: &str) -> PathBuf {
+    cargo_library_artifact(output, name, ".rlib")
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn cargo_library_artifact(output: &Output, name: &str, suffix: &str) -> PathBuf {
     output.stdout.split(|&byte| byte == b'\n').find_map(|line| {
         let record: serde_json::Value = serde_json::from_slice(line).ok()?;
         if record["reason"] != "compiler-artifact" || record["target"]["name"] != name {
             return None;
         }
         record["filenames"].as_array()?.iter().filter_map(|filename| filename.as_str())
-            .find(|path| path.ends_with(".rlib")).map(PathBuf::from)
-    }).expect("Cargo reported the native archive")
+            .find(|path| path.ends_with(suffix)).map(PathBuf::from)
+    }).unwrap_or_else(|| panic!("missing Cargo artifact for {name} with suffix {suffix}"))
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -9706,4 +9711,70 @@ fn main() { println!("{A} {B} {C} {D}"); }
     f.source("Cargo.toml", &format!("{manifest}true\n"));
     f.source("src/main.rs", good);
     f.compare_library_readers("repaired", "model", "model", &main, &exe, b"42 42 true false\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_transfers_keep_transitive_definition_dependencies() {
+    let f = Fixture::new("dependent-transfer");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n[dependencies]\nbase={path='../base'}\n");
+    f.source("base/Cargo.toml", "[package]\nname='base'\nversion='0.1.0'\nedition='2024'\n");
+    let base = "#![no_std]\npub fn adjust(n: u64) -> u64 { n ^ 19 }\n";
+    let model = r#"#![no_std]
+pub struct Entry<T> { pub left: T, pub right: T }
+pub fn place<T>(a: T, b: T) -> Entry<T> { Entry { left: a, right: b } }
+pub fn forward<T>(v: T) -> T { v }
+pub fn evaluate(n: u64) -> u64 { base::adjust(n) }
+"#;
+    let client = r#"fn main() {
+    let entry = model::place(57u64, 2);
+    let flag = model::forward(true);
+    println!("{} {flag}", model::evaluate(entry.left));
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    for (label, dependency, provider, expected) in [
+        ("original", base.to_owned(), model.to_owned(), b"42 true\n".as_slice()),
+        ("dependency", base.replace("19", "18"), model.to_owned(), b"43 true\n"),
+        ("moves", base.replace("19", "18"), model.replace("left: a, right: b", "left: b, right: a"), b"16 true\n"),
+    ] {
+        f.source("base/src/lib.rs", &dependency);
+        f.source("model/src/lib.rs", &provider);
+        for op in ["check", "build"] {
+            let out = f.succeeds(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline", "--message-format=json"]));
+            let suffix = if op == "check" { ".rmeta" } else { ".rlib" };
+            let artifact = cargo_library_artifact(&out, "model", suffix);
+            let base = cargo_library_artifact(&out, "base", suffix);
+            let exe = f.root.join("sdk-client");
+            let mut cmd = Command::new(&sdk);
+            cmd.current_dir(&f.root).env_remove("LD_LIBRARY_PATH").arg("--edition=2024")
+                .arg("-L").arg(format!("dependency={}", base.parent().unwrap().display()))
+                .arg("--extern").arg(format!("model={}", artifact.display()))
+                .arg(&main).arg("-o").arg(&exe);
+            if op == "check" { cmd.arg("--emit=metadata"); }
+            else if artifact.with_extension("rmeta").exists() {
+                cmd.arg("--extern").arg(format!("model={}", artifact.with_extension("rmeta").display()));
+            }
+            f.succeeds(&format!("{label}-independent-{op}"), &mut cmd);
+            if op == "build" {
+                assert_eq!(f.succeeds(&format!("{label}-run"), &mut Command::new(f.root.join("target/debug/client"))).stdout, expected);
+                assert_eq!(f.succeeds(&format!("{label}-independent-run"), &mut Command::new(&exe)).stdout, expected);
+            }
+        }
+    }
+    for (label, src, code) in [
+        ("wrong-argument", client.replace("57u64, 2", "57u64, true"), "E0308"),
+        ("hidden-dependency", client.replace("model::evaluate", "base::adjust"), "E0433"),
+    ] {
+        f.source("src/main.rs", &src);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{err}");
+            assert!(err.contains(code) && err.contains("main.rs"), "{err}");
+        }
+    }
 }

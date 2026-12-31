@@ -547,8 +547,8 @@ pub(super) fn complete(p: &check::collect::Program, map: &diag::SourceMap, sourc
                 definition_reads(p, reads, crate::driver::graph::ReadKeys::none(), &mut definition_inputs);
             }
         }
-        for (index, item) in p.ast.items.iter().enumerate() {
-            if matches!(item.kind, ast::ItemKind::Const(_)) && !checked.contains(&(index as u32)) {
+        for index in inventory.constant_items() {
+            if !checked.contains(index) {
                 return Err(completion::Error::Unintegrated("missing checked constant initializer reads"));
             }
         }

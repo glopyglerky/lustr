@@ -10521,7 +10521,7 @@ index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..c409302f8c709ec18a3cee890f2ac2aa
      // body end), two are ambiguous between traits (rustc E0034).
      if hits.is_empty() && deferred.len() == 1 {
 diff --git a/src/check/mod.rs b/src/check/mod.rs
-index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe05656b192d4d 100644
+index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333ca7ab8f83 100644
 --- a/src/check/mod.rs
 +++ b/src/check/mod.rs
 @@ -1367,6 +1367,11 @@ pub enum Res {
@@ -10926,7 +10926,31 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
              if item == k.new {
                  return Some(Res::Builtin(Builtin::BoxNew));
              }
-@@ -13204,9 +13322,14 @@ impl<'p> Ctx<'p> {
+@@ -13062,12 +13180,18 @@ impl<'p> Ctx<'p> {
+         let adt = adt.or_else(|| self.local_adt_of(ty_name));
+         let adt = adt.or_else(|| self.alias_adt_seg(&segs[segs.len() - 2], span).map(|(a, ..)| a));
+         let Some(a) = adt else {
+-            self.err(
+-                "L0101",
+-                span,
+-                format!("cannot find type `{}`", crate::intern::source_name(self.name(ty_name))),
+-                "Check the spelling.",
++            // For a two-segment value path the unresolved head may be
++            // either a module/crate or an associated item's owner. A
++            // transitive dependency alone does not introduce this name.
++            let name = crate::intern::source_name(self.name(ty_name));
++            let mut diagnostic = Diag::new(
++                "L0101", span, format!("cannot resolve path through `{name}`"),
++                "Check the spelling, imports and direct dependencies.",
+             );
++            if segs.len() == 2 {
++                diagnostic.rust_error = Some("E0433");
++            }
++            self.errs.push(diagnostic);
+             return None;
+         };
+         self.adt_assoc(a, ty_name, item, segs, span, std_ty)
+@@ -13204,9 +13328,14 @@ impl<'p> Ctx<'p> {
      /// One trait's fn `name` for trait ref `tr` (see `trait_fn_value`):
      /// selection must confirm a written impl with every impl param known.
      fn trait_fn_of(&mut self, tr: TraitRef, name: Sym, generic: bool, span: Span) -> Option<(LocalDefId, Vec<GenericArg>)> {
@@ -10942,7 +10966,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
          let rec_impl = p.gx.index.get(id);
          if !unbound.is_empty() || rec_impl.synthetic != Synthetic::None {
              return None;
-@@ -14195,7 +14318,8 @@ impl<'p> Ctx<'p> {
+@@ -14195,7 +14324,8 @@ impl<'p> Ctx<'p> {
                      .builtin_item_res(def, cargs)
                      .or_else(|| self.prim_item_res(def, cargs))
                      .map(|(r, _, _)| r)
@@ -10952,7 +10976,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
              },
              _ => None,
          }
-@@ -14464,6 +14588,43 @@ impl<'p> Ctx<'p> {
+@@ -14464,6 +14594,43 @@ impl<'p> Ctx<'p> {
          if is_value {
              return self.value_call(e, callee, args, span);
          }
@@ -10996,7 +11020,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
          // `std::mem::drop(value)`: move the value and drop it now.
          // A user fn or body item named `drop` shadows the prelude
          // name, so the one-segment form checks those first.
-@@ -14920,6 +15081,10 @@ impl<'p> Ctx<'p> {
+@@ -14920,6 +15087,10 @@ impl<'p> Ctx<'p> {
                  BOOL
              }
              Res::Fn(f) => {
@@ -11007,7 +11031,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
                  // Path calls such as `Type::method(x)` pass `self` explicitly, so all params apply.
                  if let Some(Some(tmpl)) = p.gx.fn_templates.get(f.0 as usize).cloned() {
                      let explicit = self.explicit_path_args(callee, f);
-@@ -16621,6 +16786,29 @@ impl<'p> Ctx<'p> {
+@@ -16621,6 +16792,29 @@ impl<'p> Ctx<'p> {
      ) -> Ty {
          let p = self.p;
          let k = &*p.known;
@@ -11037,7 +11061,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
          // `Box` is a builtin deref step for method calls, as in
          // Rust. Its own `clone` is found before the step (it is
          // the one Box method this wave resolves at step zero),
-@@ -16638,7 +16826,13 @@ impl<'p> Ctx<'p> {
+@@ -16638,7 +16832,13 @@ impl<'p> Ctx<'p> {
                      self.check_args(&[], args, name_span);
                      return self.tys.mk_vec(el);
                  }
@@ -11052,7 +11076,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
                  "into_iter" => {
                      self.set_res(e, Res::BuiltinMethod { b: Builtin::BoxSliceIntoIter, derefs: 0, autoref: Autoref::None });
                      self.check_args(&[], args, name_span);
-@@ -17542,7 +17736,7 @@ impl<'p> Ctx<'p> {
+@@ -17542,7 +17742,7 @@ impl<'p> Ctx<'p> {
              (_, TyKind::Error) => return ERROR,
              _ => None,
          };
@@ -11061,7 +11085,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
              Some((b, autoref, params, ret)) => {
                  if autoref != Autoref::None {
                      self.check_packed_borrow(recv, name_span);
-@@ -17635,6 +17829,20 @@ impl<'p> Ctx<'p> {
+@@ -17635,6 +17835,20 @@ impl<'p> Ctx<'p> {
      /// predicates, encoding; TRIAGE T8/T12). The receiver form
      /// follows std: ASCII predicates and case maps take `&self`,
      /// the Unicode predicates take `self`.
@@ -11082,7 +11106,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
      fn char_method(&mut self, name: Sym) -> Option<(Builtin, Autoref, Vec<Ty>, Ty)> {
          use Builtin as B;
          let k = &*self.p.known;
-@@ -19163,11 +19371,21 @@ impl<'p> Ctx<'p> {
+@@ -19163,11 +19377,21 @@ impl<'p> Ctx<'p> {
      }
  
      /// `assert_eq!`/`assert_ne!` operand types `a` and `b`: one type with
@@ -11105,7 +11129,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
          } else if self.unify(a, b) {
              let a = self.deep(a);
              if !has_eq(self.p, &self.tys, a) || !has_debug(self.p, &self.tys, a) {
-@@ -19566,13 +19784,18 @@ impl<'p> Ctx<'p> {
+@@ -19566,13 +19790,18 @@ impl<'p> Ctx<'p> {
          }
          let mut seen = vec![false; variant.fields.len()];
          for &(fname, fspan, fe) in fields {
@@ -11126,7 +11150,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
                      let want = if gen_args.is_empty() { variant.fields[i].ty } else { self.subst_norm(variant.fields[i].ty, &gen_args, fspan) };
                      self.expect_expr(fe, want);
                      self.reject_unsized_value(fe);
-@@ -20177,7 +20400,7 @@ impl<'p> Ctx<'p> {
+@@ -20177,7 +20406,7 @@ impl<'p> Ctx<'p> {
          // Edition 2024: once a pattern is implicitly borrowing (a default
          // binding mode shift happened above it), an explicit `ref` borrow
          // in it is an error.
@@ -11135,7 +11159,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
              self.err(
                  "L0122",
                  span,
-@@ -20185,7 +20408,9 @@ impl<'p> Ctx<'p> {
+@@ -20185,7 +20414,9 @@ impl<'p> Ctx<'p> {
                  "Remove `ref`: the binding already borrows by default. To borrow explicitly, dereference with `&` at the top of the pattern first.",
              );
          }
@@ -11146,7 +11170,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
          let lty = match mode {
              BindMode::Move => t,
              BindMode::Ref(m) => self.tys.mk_ref(m, t),
-@@ -21627,7 +21852,7 @@ impl<'p> Ctx<'p> {
+@@ -21627,7 +21858,7 @@ impl<'p> Ctx<'p> {
                  TyKind::Ref(_, m, inner_ty) => {
                      // Edition 2024: an explicit `&` dereference inside an
                      // implicitly-borrowing pattern is an error.
@@ -11155,7 +11179,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
                          self.err(
                              "L0122",
                              span,
-@@ -24947,8 +25172,8 @@ impl<'p> Ctx<'p> {
+@@ -24947,8 +25178,8 @@ impl<'p> Ctx<'p> {
                  self.err(
                      "L0640",
                      span,
@@ -11166,7 +11190,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
                  );
              }
          }
-@@ -25150,7 +25375,29 @@ impl<'p> Ctx<'p> {
+@@ -25150,7 +25381,29 @@ impl<'p> Ctx<'p> {
                  self.out.generic_args[ei] = zargs.clone();
              }
              self.out.generic_site_args.push((ei, template, zargs.clone()));
@@ -11197,7 +11221,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..0711d1dcea3cc56e7637655eafbe0565
          }
          self.hidden_fn_uses();
          // A generic Adt constructor names the template Adt; the
-@@ -25536,7 +25783,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
+@@ -25536,7 +25789,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,

@@ -13180,12 +13180,18 @@ impl<'p> Ctx<'p> {
         let adt = adt.or_else(|| self.local_adt_of(ty_name));
         let adt = adt.or_else(|| self.alias_adt_seg(&segs[segs.len() - 2], span).map(|(a, ..)| a));
         let Some(a) = adt else {
-            self.err(
-                "L0101",
-                span,
-                format!("cannot find type `{}`", crate::intern::source_name(self.name(ty_name))),
-                "Check the spelling.",
+            // For a two-segment value path the unresolved head may be
+            // either a module/crate or an associated item's owner. A
+            // transitive dependency alone does not introduce this name.
+            let name = crate::intern::source_name(self.name(ty_name));
+            let mut diagnostic = Diag::new(
+                "L0101", span, format!("cannot resolve path through `{name}`"),
+                "Check the spelling, imports and direct dependencies.",
             );
+            if segs.len() == 2 {
+                diagnostic.rust_error = Some("E0433");
+            }
+            self.errs.push(diagnostic);
             return None;
         };
         self.adt_assoc(a, ty_name, item, segs, span, std_ty)

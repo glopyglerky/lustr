@@ -36,6 +36,24 @@ pub(crate) struct Functions {
     unclassified: usize,
 }
 
+/// Item indices belong to this Program and are consumed before the
+/// retained generation is published. Keep diagnostics bounded even for
+/// large providers and never expose local names or index sequences.
+#[derive(Default, PartialEq, Eq)]
+struct ItemSlots(Vec<u32>);
+
+impl std::fmt::Debug for ItemSlots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.len().fmt(f)
+    }
+}
+
+impl ItemSlots {
+    fn items<'a>(&'a self, p: &'a check::collect::Program) -> impl Iterator<Item = &'a ast::Item> {
+        self.0.iter().map(|&slot| &p.ast.items[slot as usize])
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Inventory {
     provider: Functions,
@@ -45,10 +63,13 @@ pub(crate) struct Inventory {
     trait_defaults: usize,
     provider_structs: usize,
     provider_enums: usize,
-    provider_impls: usize,
-    provider_traits: usize,
+    provider_impls: ItemSlots,
+    provider_traits: ItemSlots,
     provider_const_fns: usize,
     provider_declarations: usize,
+    nominals: ItemSlots,
+    aliases: ItemSlots,
+    constants: ItemSlots,
     transfers: Vec<def::LocalDefId>,
 }
 
@@ -132,19 +153,33 @@ impl Inventory {
             if !shipped && function.is_const { counts.provider_const_fns += 1; }
         }
         if !stubs.is_empty() { return Err(invalid); }
-        for item in &p.ast.items {
+        // Classify provider items once, in declaration order. The same
+        // indices drive type slots, trait/impl joins and initializer reads.
+        for (index, item) in p.ast.items.iter().enumerate() {
             if p.shipped_crate_at(item.span).is_some() { continue; }
+            let slot = u32::try_from(index).map_err(|_| Error::Failed("provider item index overflow"))?;
             counts.provider_declarations += declaration_width(item);
-            match &item.kind {
-                ast::ItemKind::Struct(_) => counts.provider_structs += 1,
-                ast::ItemKind::Enum(_) => counts.provider_enums += 1,
-                ast::ItemKind::Impl(_) => counts.provider_impls += 1,
-                ast::ItemKind::Trait(_) => counts.provider_traits += 1,
-                _ => {}
-            }
+            let list = match &item.kind {
+                ast::ItemKind::Struct(_) => {
+                    counts.provider_structs += 1;
+                    &mut counts.nominals
+                }
+                ast::ItemKind::Enum(_) => {
+                    counts.provider_enums += 1;
+                    &mut counts.nominals
+                }
+                ast::ItemKind::Impl(_) => &mut counts.provider_impls,
+                ast::ItemKind::Trait(_) => &mut counts.provider_traits,
+                ast::ItemKind::Type(_) => &mut counts.aliases,
+                ast::ItemKind::Const(_) => &mut counts.constants,
+                _ => continue,
+            };
+            list.0.push(slot);
         }
         Ok((counts, provider))
     }
+
+    pub(super) fn constant_items(&self) -> &[u32] { &self.constants.0 }
 
     pub(super) fn transfers(&self) -> &[def::LocalDefId] { &self.transfers }
 
@@ -258,8 +293,7 @@ fn complete_template(
         || map.text(item.span.file).and_then(|s| s.get(f.name_span.lo as usize..f.name_span.hi as usize)) != Some(name)
         || item.vis != ast::Vis::Public || f.vis != item.vis || !snake_case(name)
         || f.qual != Default::default() || f.is_test || f.variadic || f.self_param.is_some() || f.body.is_none()
-        || !f.where_clause.preds.is_empty() || !(1..=16).contains(&f.generics.params.len())
-        || !p.imported_crates.is_empty() {
+        || !f.where_clause.preds.is_empty() || !(1..=16).contains(&f.generics.params.len()) {
         return Err(unsupported);
     }
     if p.def_id(id).krate != p.krate || p.fn_info(id).name != f.name
@@ -268,6 +302,9 @@ fn complete_template(
         return Err(mismatch());
     }
     let docs = item.attrs.iter().map(|attr| doc_comment(p, map, item.span.file, attr)).collect::<Result<_, _>>()?;
+    // Other declarations may read imports. This transfer can mention only
+    // local record slots, its own parameters and structural/scalar types.
+    // record_field resolves every nested nominal by its checked DefId.
     let parameters = type_parameters(p, &f.generics, &checked.generics)?;
     let mut used = BTreeSet::new();
     let mut inputs = Vec::new();
@@ -446,20 +483,19 @@ pub(crate) struct Trait {
     pub implementations: Vec<(TraitSubject<ScalarType>, diag::Span)>,
 }
 
-fn complete_traits(p: &check::collect::Program, slots: &BTreeMap<def::DefId, u32>) -> Result<Vec<Trait>, Error> {
+fn complete_traits(inventory: &Inventory, p: &check::collect::Program, slots: &BTreeMap<def::DefId, u32>) -> Result<Vec<Trait>, Error> {
     let mut traits = Vec::new();
     let unsupported = || Error::Unintegrated("trait with additional bounds, methods or implementation metadata");
     let invalid = || Error::Failed("local trait or implementation lost its checked identity");
     let mut impls = BTreeMap::new();
-    for item in &p.ast.items {
-        if let ast::ItemKind::Impl(imp) = &item.kind
-            && imp.trait_ref.is_some() && p.shipped_crate_at(item.span).is_none() {
-            impls.insert((imp.span.file.0, imp.span.lo), (item, imp));
+    for item in inventory.provider_impls.items(p) {
+        let ast::ItemKind::Impl(imp) = &item.kind else { return Err(invalid()); };
+        if imp.trait_ref.is_some() && impls.insert((imp.span.file.0, imp.span.lo), (item, imp)).is_some() {
+            return Err(invalid());
         }
     }
-    for item in &p.ast.items {
-        let ast::ItemKind::Trait(t) = &item.kind else { continue; };
-        if p.shipped_crate_at(item.span).is_some() { continue; }
+    for item in inventory.provider_traits.items(p) {
+        let ast::ItemKind::Trait(t) = &item.kind else { return Err(invalid()); };
         if item.span.file.0 != 0 || item.vis != ast::Vis::Public || !item.attrs.is_empty()
             || !t.inner_attrs.is_empty() || t.is_unsafe || t.is_auto || !t.generics.params.is_empty()
             || !t.where_clause.preds.is_empty() || !t.bounds.is_empty()
@@ -539,29 +575,30 @@ pub(crate) fn complete_types(
     // Assign slots before checking fields. A field can refer to a record
     // declared later, and the checked DefId (not its spelling) selects it.
     let mut slots = BTreeMap::new();
-    let mut declarations = Vec::new();
-    for item in &p.ast.items {
+    for (slot, item) in inventory.nominals.items(p).enumerate() {
         let name = match &item.kind {
             ast::ItemKind::Struct(record) => record.name,
             ast::ItemKind::Enum(enumeration) => enumeration.name,
-            _ => continue,
+            _ => return Err(Error::Failed("nominal declaration changed kind")),
         };
         let id = p.type_names.get(&name).ok_or(Error::Failed("missing checked nominal type"))?;
-        if slots.insert(p.def_of_adt(*id), declarations.len() as u32).is_some() {
+        let definition = p.def_of_adt(*id);
+        if definition.krate != p.krate {
+            return Err(Error::Failed("provider declaration resolves to a foreign record"));
+        }
+        if slots.insert(definition, slot as u32).is_some() {
             return Err(Error::Failed("duplicate checked nominal type"));
         }
-        declarations.push(item);
     }
-    let records = declarations.into_iter().map(|item| match &item.kind {
+    let records = inventory.nominals.items(p).map(|item| match &item.kind {
         ast::ItemKind::Struct(record) => complete_record(p, map, item, record, &slots),
         ast::ItemKind::Enum(enumeration) => complete_enum(p, map, item, enumeration),
         _ => unreachable!(),
     }).collect::<Result<Vec<_>, _>>()?;
     let mut aliases = Vec::new();
     let mut alias_slots = BTreeMap::new();
-    for item in &p.ast.items {
-        let ast::ItemKind::Type(alias) = &item.kind else { continue; };
-        if p.shipped_crate_at(item.span).is_some() { continue; }
+    for item in inventory.aliases.items(p) {
+        let ast::ItemKind::Type(alias) = &item.kind else { return Err(Error::Failed("alias declaration changed kind")); };
         let unsupported = Error::Unintegrated("unrepresented type alias, bounds or visibility");
         let mismatch = || Error::Failed("type alias differs from checked binding");
         // Primitive shadows are disambiguated by the resolver (e.g. crate$u64).
@@ -603,8 +640,8 @@ pub(crate) fn complete_types(
     let mut constant_slots = BTreeMap::new();
     let unsupported = Error::Unintegrated("unrepresented constant declaration or initializer");
     let mismatch = || Error::Failed("checked constant identity changed");
-    for item in &p.ast.items {
-        let ast::ItemKind::Const(c) = &item.kind else { continue; };
+    for item in inventory.constants.items(p) {
+        let ast::ItemKind::Const(c) = &item.kind else { return Err(mismatch()); };
         let (Some(name), Some(value)) = (c.name, c.value) else { return Err(unsupported); };
         let file = c.name_span.file;
         let Some(text) = map.text(file).and_then(|src| src.get(c.name_span.lo as usize..c.name_span.hi as usize))
@@ -798,7 +835,7 @@ pub(crate) fn complete_types(
         }
     }
     if !origins.is_empty() { return Err(UNSUPPORTED); }
-    let traits = if inventory.provider_traits != 0 { complete_traits(p, &slots)? } else { Vec::new() };
+    let traits = if !inventory.provider_traits.0.is_empty() { complete_traits(inventory, p, &slots)? } else { Vec::new() };
     if traits.is_empty() && aliases.is_empty() && templates.is_empty() && modules.declarations.is_empty() && records.is_empty() && constants.is_empty() && reexports.is_empty() { return Ok(None); }
     reexports.sort_by_key(|item| item.definition.span.lo);
     Ok(Some(Types::Items { modules, traits, aliases, records, templates, constants, reexports }))
