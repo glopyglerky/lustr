@@ -1,0 +1,56 @@
+{
+  "package": {
+    "schema": "lustr-build-v1",
+    "source_commit": "920333f506b0bd852b5a0f17b2046d2a3d1b71db",
+    "source_tree": "24ca13d4853a755772d131fa499e58f402512155",
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "rust_driver": false,
+    "compiler_wrapper_sha256": null,
+    "sha256": {
+      "bin/lustr": "1f9d6a03b3767b8d27e8deefb99976ab5923c40ae63caed8b742e04e76cd0830",
+      "bin/lust": "3b432f54c93b9ed7a42cab2c95aafd3073e0d42d3097572cad5e64099b515fdc",
+      "bin/lust-core": "71c5b85fa4b2ac2eeeb63973bd5c3df7b79b4e704162161e81cf3a8e4baa8979",
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "lib/liblustr_native_core.so": "397b327cad83ace684860fd655c0fff757d54213e3fce61a1ffe0739b8032206"
+    }
+  },
+  "command": "compiler_contract --ignored --test-threads=4",
+  "harness_sha256": "2277c4950e5627ee64fb93c3bcc43dce357b5697093e204b49bac29aa48e32bd",
+  "reported_passed": 153,
+  "exercised_passed": 153,
+  "early_return": [],
+  "failed": [
+    "cargo_builds_a_host_proc_macro_with_the_pinned_compiler",
+    "cargo_compiles_foreign_functions_attributes_strings_and_callbacks",
+    "cargo_freestanding_executable_combines_native_objects_and_rust",
+    "cargo_native_consumer_tracks_a_host_proc_macro",
+    "cargo_preserves_unions_crate_policies_and_target_features",
+    "cargo_runs_proc_macro_unit_tests_with_the_matching_rust_runtime",
+    "cargo_static_library_combines_native_objects_with_rust_async_code",
+    "ordinary_cargo_resolves_transitive_rust_metadata",
+    "ordinary_cargo_runs_mixed_procedural_macros_once",
+    "ordinary_cargo_uses_the_rust_context_for_unrepresented_dependencies",
+    "rust_attribute_named_test_can_change_the_mixed_crate_namespace"
+  ],
+  "filtered": 30,
+  "unchanged_policy": {
+    "commit": "498a1fea9aaaf87602d4383ff5181ec4380c820d",
+    "tree": "3b98bd7d7d9e8f2f266b972ecbbbb642c804c35b",
+    "driver_disabled": true,
+    "check": "UnintegratedInventory",
+    "build": "UnintegratedInventory",
+    "test_passed": 24
+  },
+  "bluefe": {
+    "revision": "3eb61b422d8fcb23333601f2feba26a948727a82",
+    "admission_sha256": "5c703109ebc0acdec0132595cc5c86cc7f8f3850fba59c271e0498161e4271d0",
+    "pairing": 39,
+    "project": 4,
+    "verification": 46,
+    "solver_isolation": 7,
+    "clean_checkout_replay": true,
+    "artifact_restore_and_execution": true,
+    "independent_theorem_proof": false
+  },
+  "release_qualified": false
+}

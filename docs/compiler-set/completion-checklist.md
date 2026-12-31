@@ -25,6 +25,19 @@ orders the work below without introducing another register.
 
 ## December 31 qualification
 
+The [installed f27bb8d4 run](evidence/native-verification-20261231/installed-f27bb8d4.json)
+had 150 exercised passes, one early return and ten failures. The
+[installed 920333f5 run](evidence/native-verification-20261231/installed-920333f5.json)
+recorded 153 passes and eleven failures. The formerly skipped macro consumer
+failed in Cargo. The [matched timings](../../README.md) use the latter
+package. Both runs still refused policy publication.
+
+Later changes carry bare `#[must_use]` through nominal metadata. The
+independent SDK consumer checks the lint before and after attribute
+edits. Linux x86-64 feature discovery and Cargo now share ordered feature
+implications and retained request identity. These changes do not establish
+general lint enforcement or target-specific instruction selection.
+
 The [installed 5cadcf02 run](evidence/native-verification-20261231/installed-5cadcf02.json)
 exercised 148 passing cases, 10 failures and one early return. The early
 return has since been removed from the macro consumer test. Lustr

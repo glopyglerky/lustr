@@ -1344,6 +1344,26 @@ order. A normalized transfer counts as one block. Scalar-only providers
 continue to emit v1. The ordinary checked-body count excludes template
 replay. A log alone grants no permission to import an artifact.
 
+A method can also consume a generic record by value and move all
+its fields to the result. The checker requires a single receiver with
+no custom destructor, a complete permutation of its declared fields,
+and no remaining live input. For one field the result is that field's
+type. For multiple fields the result is a tuple in the checked order.
+The independent metadata decoder checks the local number, projection,
+field index, substituted type and shape. It rejects a field witness
+attached to a free function.
+
+A provider with such a method emits `lustr-purity-v3`. For a field
+witness `inputs` is one and `receiver_fields` supplies the permutation
+length. For example, `Joint::into_targets` can move two fields in the
+order `[1, 0]`. Entries without this key still describe input moves.
+blueFe checks the schema, owner, arity, permutation and agreement
+between check and build. The installed test
+`cargo_native_generic_field_moves_preserve_private_ownership_and_order`
+compares the native and independent readers, edits and restores the
+provider, and rejects repeated consumption and direct private access.
+These checks do not certify the generated machine code.
+
 The [Verus harness](../../tools/verification/publication/check.py) checks
 the production inverse-map validator. Acceptance implies that all slots
 are in range, no two destinations share an input and every input is
