@@ -402,6 +402,8 @@ pub struct LibraryKey {
     pub edition: Edition,
     /// Assemble a standalone bin's native codegen units as a relocatable object.
     pub emit_object: bool,
+    /// Link a final Cargo library unit with no program entry point.
+    pub static_library: bool,
     pub crate_name: String,
     pub metadata: String,
     pub extra_filename: String,
@@ -450,6 +452,8 @@ impl LibraryKey {
             // hygiene. Keep both outside the 2021 binary session for now.
             && (self.edition == Edition::Rust2024 || self.executable_dependencies.as_ref().is_some_and(Vec::is_empty))
             && (!self.emit_object || (self.standalone && self.executable_dependencies.as_ref().is_some_and(Vec::is_empty)))
+            && (!self.static_library || (self.executable_dependencies.as_ref().is_some_and(Vec::is_empty)
+                && !self.standalone && !self.custom_test && !self.emit_object && !self.thin_lto))
             && (!self.custom_test || self.is_executable())
             && (!self.standalone || !self.custom_test)
             && (!self.single_codegen_unit || (self.standalone && self.is_executable() && self.optimization == OptLevel::None))
@@ -463,8 +467,12 @@ impl LibraryKey {
     pub fn archive_name(&self) -> String { format!("lib{}{}.rlib", self.crate_name, self.extra_filename) }
     pub fn metadata_name(&self) -> String { format!("lib{}{}.rmeta", self.crate_name, self.extra_filename) }
     pub fn dep_info_name(&self) -> String { format!("{}{}.d", self.crate_name, self.extra_filename) }
-    pub fn binary_name(&self) -> String { format!("{}{}", self.crate_name, self.extra_filename) }
-    pub fn is_executable(&self) -> bool { self.executable_dependencies.is_some() }
+    pub fn binary_name(&self) -> String {
+        if self.static_library { format!("lib{}{}.a", self.crate_name, self.extra_filename) }
+        else { format!("{}{}", self.crate_name, self.extra_filename) }
+    }
+    pub fn links_code(&self) -> bool { self.executable_dependencies.is_some() }
+    pub fn is_executable(&self) -> bool { self.links_code() && !self.static_library }
     pub fn target_kind(&self) -> &'static str { if self.is_executable() { "bin" } else { "lib" } }
 
     pub fn matches_target_name(&self, target: &str) -> bool {
@@ -508,6 +516,7 @@ impl LibraryKey {
             || options.create_out_dir && !self.standalone {
             return false;
         }
+        if self.static_library && (options.verify_pure || options.debug.strip == Strip::Symbols) { return false; }
         if self.emit_object && (check || options.debug.strip != Strip::None) {
             return false;
         }

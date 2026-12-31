@@ -327,8 +327,9 @@ fn read_public_transport_request(
     }
     match (present.as_slice(), expected_library) {
         (b"0", None) => {}
-        (mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6"), Some((library, options))) => {
+        (mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6" | b"9"), Some((library, options))) => {
             if matches!(mode, b"2" | b"6") != !library.external.is_empty() || matches!(mode, b"3" | b"4" | b"5") != library.is_executable()
+                || (mode == b"9") != library.static_library
                 || (mode == b"4") != library.custom_test || (mode == b"5") != library.standalone {
                 return Err("public library dependency presence changed".into());
             }
@@ -513,7 +514,7 @@ fn transport_peer_validates_library_values_and_counted_vectors() {
     let Some(transport_protocol::Invocation::Compile { mut req, .. }) = transport_protocol::parse_args(&args) else { panic!("build request"); };
     let library = transport_protocol::LibraryKey {
         edition: transport_protocol::Edition::Rust2024,
-        emit_object: false,
+        emit_object: false, static_library: false,
         crate_name: "transport_peer".into(),
         metadata: "wire_identity".into(),
         extra_filename: "-transport".into(),
@@ -629,6 +630,20 @@ fn transport_peer_validates_library_values_and_counted_vectors() {
     assert_eq!(reader.position() as usize, frame.len());
     dependency_library.external[0].artifact.set_file_name("another.rmeta");
     assert!(read_public_transport_request(&mut Cursor::new(&frame), identity, &req.file, &req.out, true, Some((&dependency_library, req.library_options))).is_err());
+
+    let mut archive = library.clone();
+    archive.static_library = true;
+    archive.executable_dependencies = Some(Vec::new());
+    req.session.library = Some(archive.clone());
+    req.library_options.embed_metadata = None;
+    let linked = req.out.with_extension("a");
+    let saved = std::mem::replace(&mut req.out, linked);
+    let frame = transport_protocol::encode(&req);
+    let mut reader = Cursor::new(&frame);
+    read_public_transport_request(&mut reader, identity, &req.file, &req.out, true, Some((&archive, req.library_options))).unwrap();
+    assert_eq!(reader.position() as usize, frame.len());
+    assert!(read_public_transport_request(&mut Cursor::new(&frame), identity, &req.file, &req.out, true, Some((&library, req.library_options))).is_err());
+    req.out = saved;
 
     let mut executable = library;
     executable.executable_dependencies = Some(vec![transport_protocol::ExecutableExtern {
@@ -1887,6 +1902,95 @@ fn panic(_: &PanicInfo<'_>) -> ! {
         let output = build_edit(name, &body, value, false);
         assert!(String::from_utf8_lossy(&output.stderr).contains("unused variable"));
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, a C compiler and binutils"]
+fn cargo_native_static_exports_link_together_and_preserve_nested_cleanup() {
+    let f = Fixture::new("native-static-exports");
+    f.source("Cargo.toml", "[workspace]\nresolver='3'\nmembers=['left','right']\n");
+    for name in ["left", "right"] {
+        f.source(&format!("{name}/Cargo.toml"), &format!(
+            "[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n[lib]\ncrate-type=['staticlib']\n"));
+    }
+    f.source("left/src/lib.rs", r#"
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+struct Guard(Rc<Cell<u64>>);
+impl Drop for Guard { fn drop(&mut self) { self.0.set(self.0.get() + 1); } }
+#[unsafe(no_mangle)]
+pub extern "C" fn reset(x: u64) -> u64 {
+    let drops = Rc::new(Cell::new(0));
+    let outer = catch_unwind(AssertUnwindSafe(|| {
+        let _a = Guard(drops.clone());
+        let inner = catch_unwind(AssertUnwindSafe(|| {
+            let _b = Guard(drops.clone());
+            panic!("inner");
+        }));
+        assert!(inner.is_err());
+        assert_eq!(drops.get(), 1);
+        panic!("outer");
+    }));
+    assert!(outer.is_err());
+    x + drops.get()
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn base() -> i32 { -7 }
+"#);
+    let right = r#"#[unsafe(no_mangle)]
+pub extern "C" fn adjust(x: u64) -> u64 {
+    let failed = std::panic::catch_unwind(|| panic!("right"));
+    assert!(failed.is_err());
+    x + 1
+}"#;
+    let main = f.source("main.c", r#"
+#include <stdint.h>
+#include <signal.h>
+static void handle_pipe(int sig) { (void)sig; }
+__attribute__((constructor(101))) static void before_load(void) {
+    signal(SIGPIPE, handle_pipe);
+}
+extern uint64_t reset(uint64_t);
+extern int32_t base(void);
+extern uint64_t adjust(uint64_t);
+int main(void) {
+    if (signal(SIGPIPE, SIG_DFL) != handle_pipe) return 2;
+    for (int i = 0; i != 5; ++i) {
+        if (base() != -7 || adjust(reset(39)) != EXPECT) return 1;
+    }
+    return 0;
+}
+"#);
+    for (step, delta) in [("first", 1), ("edited", 2)] {
+        f.source("right/src/lib.rs", &right.replace("x + 1", &format!("x + {delta}")));
+        f.succeeds(&format!("{step}-build"), f.native_cargo().args(["build", "--offline", "--workspace"]));
+        let path = f.root.join("target/debug");
+        for (name, expected) in [("left", vec!["base", "reset"]), ("right", vec!["adjust"])] {
+            let syms = f.succeeds(&format!("{step}-{name}-symbols"), Command::new("nm")
+                .args(["--defined-only", "-g"]).arg(path.join(format!("lib{name}.a"))));
+            let syms = String::from_utf8(syms.stdout).unwrap();
+            let names = syms.lines().filter_map(|line| line.split_whitespace().nth(2)).collect::<Vec<_>>();
+            assert_eq!(names, expected);
+        }
+        let dwarf = f.succeeds(&format!("{step}-dwarf"), Command::new("readelf")
+            .arg("--debug-dump=info").arg(path.join("libleft.a")));
+        assert!(String::from_utf8_lossy(&dwarf.stdout).contains("RcInner<Cell<u64>>"));
+        let exe = f.root.join(format!("client-{step}"));
+        f.succeeds(&format!("{step}-link"), Command::new("cc").arg(&main)
+            .arg(format!("-DEXPECT={}", 41 + delta)).arg("-L").arg(&path)
+            .args(["-lleft", "-lright", "-lm", "-ldl", "-pthread", "-o"]).arg(&exe));
+        let ran = f.succeeds(&format!("{step}-run"), &mut Command::new(exe));
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(stderr.matches("inner").count(), 5, "{stderr}");
+        assert_eq!(stderr.matches("outer").count(), 5, "{stderr}");
+        assert_eq!(stderr.lines().filter(|line| *line == "right").count(), 5, "{stderr}");
+    }
+    f.source("right/src/lib.rs", &right.replace("x + 1", "false"));
+    let bad = f.invoke("bad-export", f.native_cargo().args(["check", "--offline", "--workspace"]));
+    assert_eq!(bad.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("E0308"));
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]

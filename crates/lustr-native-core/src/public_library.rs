@@ -759,6 +759,7 @@ impl Owner {
             self.installed.unchanged()?;
             if !version_supported(req) { return Err("executable SDK version differs from the pinned context".into()); }
             let key = req.session.library.as_ref().ok_or("executable context absent")?;
+            session.caches.static_exports.clear();
             let check = req.cmd == driver::Cmd::Check;
             let verified_inputs = if req.library_options.verify_pure {
                 session.caches.purity.certificate = None;
@@ -857,13 +858,23 @@ impl Owner {
                 if check {
                     write_new(&staged.out, &[])?;
                 }
-                if key.emit_object {
+                if !check && !reused && (key.emit_object || key.static_library) {
                     // An executable renamed to .o must never escape the stage.
                     let mut elf = [0u8; 20];
                     let mut file = fs::File::open(&staged.out).map_err(|e| format!("open native object: {e}"))?;
                     std::io::Read::read_exact(&mut file, &mut elf).map_err(|e| format!("read native object: {e}"))?;
                     if &elf[..7] != b"\x7fELF\x02\x01\x01" || elf[16..20] != [1, 0, 62, 0] {
                         return Err("expected a relocatable x86-64 ELF object".into());
+                    }
+                    if key.static_library {
+                        let member = format!("{}.o", key.crate_name);
+                        let mut bytes = fs::read(&staged.out).map_err(|e| e.to_string())?;
+                        let exports = std::mem::take(&mut session.caches.static_exports);
+                        crate::library_artifact::isolate_static_exports(&mut bytes, &exports, !req.session.profile.panic_abort)?;
+                        let members = BTreeMap::from([(member.clone(), Arc::new(bytes))]);
+                        let archive = crate::library_artifact::assemble_archive(&members, &[member])?;
+                        fs::write(&staged.out, archive).map_err(|err| format!("stage static library: {err}"))?;
+                        fs::set_permissions(&staged.out, fs::Permissions::from_mode(0o644)).map_err(|e|e.to_string())?;
                     }
                 }
                 let completed = if let Some((source, module_sources)) = source {

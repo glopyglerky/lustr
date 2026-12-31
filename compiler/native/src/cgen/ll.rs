@@ -27,7 +27,7 @@ use super::*;
 /// release backend. The driver selects release names and table unwinding
 /// (or abort) for this case before any body is generated.
 pub(crate) fn on(p: &Program) -> bool {
-    if p.import_llvm {
+    if p.import_llvm || p.static_library {
         return names::release() && (!p.unwind || p.unwind_tables);
     }
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

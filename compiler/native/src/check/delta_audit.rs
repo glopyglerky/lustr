@@ -91,6 +91,7 @@ pub fn digest(p: &Program) -> Vec<(&'static str, u64)> {
         overflow_checks: _, // same
         totality: _, // reset before checking each generation
         debug_assertions: _, // same
+        static_library: _,
         native_provider: _, // fixed by the library session
         import_llvm: _,     // codegen policy, set after collection
         unwind_tables: _,   // same

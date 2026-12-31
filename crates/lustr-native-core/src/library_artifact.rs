@@ -129,11 +129,39 @@ fn native_id(id: def::DiskDefId) -> metadata::NativeId {
 fn span(value: diag::Span) -> metadata::Span {
     metadata::Span { file: value.file.0, lo: value.lo, hi: value.hi }
 }
+/// Localize only after the relocatable link has resolved cross-unit calls.
+/// The wrapper generator supplies the ABI names. Never infer them from
+/// spelling conventions or publish helper symbols alongside a C API.
+pub(crate) fn isolate_static_exports(bytes: &mut [u8], exports: &[String], unwind: bool) -> Result<(), String> {
+    unit_object::localize_archive(bytes, exports)?;
+    let file = object::File::parse(&*bytes).map_err(|e| e.to_string())?;
+    if file.section_by_name(".init_array").is_none() {
+        return Err("static archive lost runtime initialization".into());
+    }
+    if unwind && file.section_by_name(".eh_frame").is_none_or(|section| section.size() == 0) {
+        return Err("static archive lost unwind frames".into());
+    }
+    for sym in file.symbols().filter(|s| s.is_global()) {
+        let name = sym.name().map_err(|e| e.to_string())?;
+        if sym.is_undefined() {
+            if ["f_", "fl_", "tramp_"].iter().any(|prefix| name.strip_prefix(prefix)
+                .is_some_and(|tag| tag.len() == 16 && tag.bytes().all(|b| b.is_ascii_hexdigit()))) {
+                return Err(format!("unresolved native function in static archive: {name}"));
+            }
+            continue;
+        }
+        if sym.kind() != object::SymbolKind::Text || sym.is_weak() {
+            return Err(format!("unexpected static archive definition {name}"));
+        }
+    }
+    Ok(())
+}
+
 /// The same GNU archive writer as the paired Rust source. Member data is
 /// borrowed from the completed generation. The default object reader emits
 /// the ELF symbol index in member order. No external tools or temporary
 /// member files participate in production assembly.
-fn assemble_archive(files: &BTreeMap<String, Arc<Vec<u8>>>, members: &[String]) -> Result<Vec<u8>, String> {
+pub(crate) fn assemble_archive(files: &BTreeMap<String, Arc<Vec<u8>>>, members: &[String]) -> Result<Vec<u8>, String> {
     use ar_archive_writer::{ArchiveKind, DEFAULT_OBJECT_READER, NewArchiveMember, write_archive_to_stream};
     let mut inputs = Vec::with_capacity(members.len());
     let mut bytes = 0usize;
