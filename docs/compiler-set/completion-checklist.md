@@ -25,6 +25,28 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 31, native-only Linux builds. The [installed run](evidence/native-verification-20261231/installed-c93b06f5.json)
+at `c93b06f5` exercised 147 passing cases. The host macro consumer returned
+early and ten cases failed. Four need procedural macros, two need async
+provider metadata, and the others stop at a C string, target features,
+freestanding linking or static library admission. The original policy library
+passed 24 harness tests. Check and build still refuse its full declaration
+inventory. The [timings](../../README.md#numbers) distinguish shared programs
+from the slower verified two-crate Cargo build. blueFe `8edc8474` replayed,
+retained, restored and executed the verified workspace with this package.
+
+[Publication controls](evidence/native-verification-20261231/publication-0dc090ac.json)
+at `0dc090ac` exercised definite failure and restart boundaries on Linux and
+macOS. They do not establish physical power-loss safety or proof authorization
+after restart. [Host tests](evidence/native-verification-20261231/host-tests-5cadcf02.json)
+at `5cadcf02` cover the integrated Darwin repair and in-process GNU archive
+writer. The latter borrows object bytes and matches the pinned LLVM oracle
+without starting an archiver in the compiler. At `293b026b`, the checked
+enum inventory passes tuple and named payloads to both metadata readers.
+The installed test exercises invalid clients, field and variant reordering,
+constructor reification, constant evaluation and repair. Arbitrary generics,
+borrowed payloads, derives and custom discriminants remain open.
+
 December 31 native abort diagnosis at local `b30b0b6b`, compared with
 reviewed PR #37 `894caf11`. The [focused checkpoint](evidence/darwin-native-root-20261231/qualification.json)
 identifies Mach-O link-edit bytes exposed as zero-initialized runtime storage.

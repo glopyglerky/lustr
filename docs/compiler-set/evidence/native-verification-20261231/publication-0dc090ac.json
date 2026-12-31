@@ -1,0 +1,35 @@
+{
+  "commit": "0dc090ac468963158067e6f830a8c1742c2c7373",
+  "schema": "lustr-publication-controls-v1",
+  "source": {
+    "unit_publication.rs": "74fafb62f97ab4e541690ad51b95ea9867831daad2a792731a911302972c9790",
+    "publication_order.rs": "00476460e402d556ea806d1c16719dcfe26eb363b61dfdad333383419e9de026"
+  },
+  "targets": {
+    "linux-x86_64": [
+      "replacement_tests::every_rename_and_sync_boundary_is_terminal_on_failure",
+      "replacement_tests::failed_verified_renames_restore_exact_previous_names_and_inodes",
+      "replacement_tests::guarded_recovery_preserves_other_writers_and_never_replays_uncertain_sync",
+      "replacement_tests::prepared_batch_serializes_other_publishers_until_consumed",
+      "replacement_tests::publication_holds_the_generation_lock_until_the_caller_finishes",
+      "replacement_tests::reject_aliases_and_symlinks_before_any_replacement",
+      "replacement_tests::restart_rechecks_the_whole_generation_after_each_installed_file",
+      "replacement_tests::reuse_requires_the_complete_regular_generation",
+      "tests::post_publication_sync_failure_keeps_complete_object_and_reports_unknown"
+    ],
+    "macos-aarch64": [
+      "replacement_tests::every_rename_and_sync_boundary_is_terminal_on_failure",
+      "replacement_tests::failed_verified_renames_restore_exact_previous_names_and_inodes",
+      "replacement_tests::guarded_recovery_preserves_other_writers_and_never_replays_uncertain_sync",
+      "replacement_tests::prepared_batch_serializes_other_publishers_until_consumed",
+      "replacement_tests::publication_holds_the_generation_lock_until_the_caller_finishes",
+      "replacement_tests::reject_aliases_and_symlinks_before_any_replacement",
+      "replacement_tests::restart_rechecks_the_whole_generation_after_each_installed_file",
+      "replacement_tests::reuse_requires_the_complete_regular_generation",
+      "tests::post_publication_sync_failure_keeps_complete_object_and_reports_unknown"
+    ]
+  },
+  "compiler_release_qualified": false,
+  "filesystem_formally_verified": false,
+  "power_loss_qualified": false
+}

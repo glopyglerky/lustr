@@ -1,0 +1,21 @@
+{
+  "commit": "5cadcf02195a831d1ea5e4d31a257908e4d71f6e",
+  "tree": "8aa01cb435449af3edf1427dd1fb972bfeb100fe",
+  "linux_x86_64": {
+    "exclusive_native_core_passed": 492,
+    "command": "cargo test --locked --features exclusive-native --bin lust-core --no-run, run beside the native package entry and cargo"
+  },
+  "macos_arm64": {
+    "client_passed": 24,
+    "core_passed": 435,
+    "publication_passed": 9,
+    "tinycc_controls": 21,
+    "live_executable_and_dylib": true,
+    "libtcc_a_sha256": "90a5b7fbe6de2d6b93420b8731d61890bbaece11c42f392e316b647d2fdeaebf",
+    "tccmacho_c_sha256": "fa0aa076107f4b1354d644400e246dcfa7ef89f908a4afa80459f7821f0c2efe",
+    "compiler_command": "cargo test --locked --manifest-path compiler/native/Cargo.toml",
+    "toolchain": "nightly-2026-11-09"
+  },
+  "hosted_macos_job_qualified": false,
+  "release_qualified": false
+}
