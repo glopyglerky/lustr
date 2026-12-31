@@ -605,6 +605,7 @@ fn public_entries_keep_ambiguous_daemon_failures_terminal() {
     let artifact = f.root.join("previous-program");
     let prior = b"previous successful artifact must remain unchanged";
     let socket = f.root.join("daemon.sock");
+    let address = transport_protocol::host_runtime::DaemonSocket::resolve(&socket).unwrap();
     let identity = native_package_wire_identity(&f.package);
     let replies = [
         ("lost-reply", Vec::new()),
@@ -619,7 +620,7 @@ fn public_entries_keep_ambiguous_daemon_failures_terminal() {
     for tool in ["lust", "lustr"] {
         for (label, reply) in &replies {
             std::fs::write(&artifact, prior).unwrap();
-            let listener = UnixListener::bind(&socket).expect("required real daemon socket");
+            let listener = UnixListener::bind(address.path()).expect("required real daemon socket");
             listener.set_nonblocking(true).unwrap();
             let reply = reply.clone();
             let identity = identity.clone();
@@ -653,8 +654,8 @@ fn public_entries_keep_ambiguous_daemon_failures_terminal() {
             }
             assert_eq!(std::fs::read(&artifact).unwrap(), prior, "{tool}-{label} replayed a failed compiler request");
             assert!(result.stdout.is_empty(), "{tool}-{label} produced success output");
-            assert!(socket.exists(), "{tool}-{label} removed an ambiguously responding daemon");
-            std::fs::remove_file(&socket).unwrap();
+            assert!(address.path().exists(), "{tool}-{label} removed an ambiguously responding daemon");
+            std::fs::remove_file(address.path()).unwrap();
         }
     }
 }
@@ -4351,7 +4352,6 @@ fn cargo_native_library_keeps_crlf_source_and_rust_metadata() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 fn cargo_library_archive(output: &Output, name: &str) -> PathBuf {
     cargo_library_artifact(output, name, ".rlib")
 }
@@ -6493,7 +6493,6 @@ fn main() {
     assert_eq!(run("subtract"), b"38\n");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 impl Fixture {
     fn compare_library_readers(&self, label: &str, provider: &str, alias: &str,
                                main: &Path, binary: &Path, expected: &[u8]) {

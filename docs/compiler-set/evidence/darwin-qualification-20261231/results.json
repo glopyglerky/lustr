@@ -1,0 +1,58 @@
+{
+  "schema": "lustr-darwin-qualification-checkpoint-v1",
+  "product_source_commit": "e01c2e56025d416681c315b394bfb5ca8789f7e9",
+  "product_source_tree": "bc40d5ded3dee87fd47e1623f58b5f7ed7205eff",
+  "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+  "host": "aarch64-apple-darwin",
+  "profile": "debug",
+  "native_integration_tree": "84dac11f8a10ea5f62faf9e04fbf32347ba59621",
+  "entry_qualifier_sha256": "02d06e77315ac5c6182ecdddb1d7aff53e82a42b6e73e0ec600d97f247e66256",
+  "passed": {
+    "source_identified_native_construction": true,
+    "host_protocol_tests": 37,
+    "source_guard_mutation_tests": 7,
+    "public_all_target_tests": 104,
+    "required_real_entry_controls": 76,
+    "required_daemon": true,
+    "unavailable_entry_controls": 0,
+    "sanitizer_fault_capabilities": 4,
+    "native_and_darwin_layout_unix_address_helpers": true
+  },
+  "installed_contracts": {
+    "executed": 21,
+    "passed": 7,
+    "failed": 14,
+    "failed_controls_not_disabled": true
+  },
+  "original_application": {
+    "path": "compiler/native/bench/real/main.rs",
+    "sha256": "e50f7015e1f33f397885be81aa112b8c9e8a6391dd6420293ff314e896a8e1e4",
+    "rewritten": false,
+    "emitted_c_units": 26,
+    "sanitized_exit": 0,
+    "sanitized_stdout_sha256": "4e5039c658665cfd8486444c102e8377eb3988cbc681bbfdb2796ac7a62997e9",
+    "sanitized_result_matches_sdk": true,
+    "normal_native_exit": -6,
+    "qualified": false
+  },
+  "retained_main_transitions": {
+    "executed": 4,
+    "passed": 2,
+    "qualified": false
+  },
+  "native_core_full_suite_qualified": false,
+  "full_rust_coverage": false,
+  "performance_qualified": false,
+  "release_admitted": false,
+  "bluefe_integration": {
+    "observed_head": "3ecd4c359f2a5bde39e061fd8f34f9cc61a433b4",
+    "lustr_gitlink": "99110977a60f3f478daa89746ae011e832d8a149",
+    "these_lustr_corrections_integrated": false
+  },
+  "remaining": [
+    "normal native logscan abort and cold/warm main-return failures",
+    "Darwin Cargo metadata/emission and remaining installed contracts",
+    "complete native core suite and full differential/sanitizer campaigns",
+    "matching downstream BlueFe gitlink and cross-platform qualification"
+  ]
+}
