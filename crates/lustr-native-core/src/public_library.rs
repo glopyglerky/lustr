@@ -691,9 +691,9 @@ impl Owner {
                     let transfer = |i: usize| (staged[i].as_path(), paths[i].as_path());
                     let published = match paths.len() {
                         1 => directory.replace_set(transfer(0), &[]),
-                        2 if check => directory.replace_set(transfer(1), &[transfer(0)]),
-                        2 => directory.replace_set(transfer(0), &[transfer(1)]),
-                        _ => directory.replace_set(transfer(0), &[transfer(1), transfer(2)]),
+                        2 if check => directory.replace(transfer(1), &[transfer(0)], req.library_options.verify_pure),
+                        2 => directory.replace(transfer(0), &[transfer(1)], req.library_options.verify_pure),
+                        _ => directory.replace(transfer(0), &[transfer(1), transfer(2)], req.library_options.verify_pure),
                     };
                     match published.map_err(|e|format!("replace library output set: {e}"))? {
                         publication::Replacement::Durable=>{
@@ -934,7 +934,7 @@ impl Owner {
                 let published = if let Some(dependencies) = &dependencies {
                     let dep = stage.join(key.dep_info_name());
                     write_new(&dep, &dep_info(&[dependencies.clone(), output.clone()], &inputs, &environment, &checksums)?)?;
-                    directory.replace_set((&staged.out, &output), &[(&dep, dependencies)])
+                    directory.replace((&staged.out, &output), &[(&dep, dependencies)], req.library_options.verify_pure)
                 } else {
                     directory.replace_set((&staged.out, &output), &[])
                 };

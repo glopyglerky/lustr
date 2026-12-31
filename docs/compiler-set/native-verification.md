@@ -136,8 +136,22 @@ input or that the quotient meets a product requirement.
   cover a directory lock held across comparison, replacement, proof
   recording and granting authority. Cooperating writers compare existing
   outputs in bounded chunks and sync the directory even when reusing them.
-  A multi-file replacement can be partial. The protocol assumes
-  ownership of the output directories and ordinary filesystem semantics.
+  Linux and macOS hold the directory lock for the whole batch. For verified
+  builds the compiler keeps a hard link to each existing sidecar in private
+  staging. If a rename fails before the primary commits, it restores replaced
+  sidecars in reverse order and removes newly introduced names. Recovery
+  checks each installed inode and reports any unconfirmed restoration.
+  A final sync error leaves the installed files in place with unknown
+  durability. No failed batch grants proof authority.
+
+  A process exit between renames can still expose a partial batch. A new
+  request compares the entire set against independently prepared bytes
+  under the lock. The restart test exits a worker after each rename, then
+  checks that a fresh worker repairs incomplete sets and syncs matching
+  files before reuse. This requires ordinary local filesystem semantics
+  and cooperating writers. It does not provide atomic visibility to
+  unlocked readers, clean up abandoned staging directories or establish
+  durability across power loss.
 
 The optional JSON lines record the root source hash, actual dependency inputs,
 artifact hashes, covered function and block counts, and fresh body work.
