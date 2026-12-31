@@ -39,7 +39,7 @@ pub(crate) struct Certificate {
     pub(crate) functions: usize,
     /// Fully moved inputs of each checked generic definition. Each
     /// transfer is a single normalized block, with no calls or live drops.
-    pub(crate) transfers: Vec<(String, usize, Vec<u32>)>,
+    pub(crate) transfers: Vec<(String, usize, Option<usize>, Vec<u32>)>,
     pub(crate) scalar_inputs: (usize, usize),
     pub(crate) blocks: usize,
     pub(crate) checked: usize,
@@ -785,10 +785,18 @@ impl Checked {
                 .ok_or("missing checked generic transfer")?;
             let slots = match t {
                 Transfer::Argument(i) => std::slice::from_ref(i),
-                Transfer::Record(_, slots) | Transfer::Tuple(slots) | Transfer::Array(slots) => slots.as_slice(),
+                Transfer::Fields(slots) | Transfer::Record(_, slots) | Transfer::Tuple(slots) | Transfer::Array(slots) => slots.as_slice(),
             };
             let arity = p.fn_info(id).params.len();
-            if !super::imports::linear_transfer(slots, arity) {
+            let fields = if matches!(t, Transfer::Fields(_)) {
+                let owner = p.fn_info(id).owner.ok_or("missing transferred record")?;
+                let adt = p.adt(owner);
+                if arity != 1 || adt.is_enum || adt.variants.len() != 1 || p.drop_adts.contains(&owner) {
+                    return Err("unproved field transfer".into());
+                }
+                Some(adt.variants[0].fields.len())
+            } else { None };
+            if !super::imports::linear_transfer(slots, fields.unwrap_or(arity)) {
                 return Err("unbalanced generic transfer".into());
             }
             // Resolve the defining namespace before exporting the witness.
@@ -813,7 +821,7 @@ impl Checked {
                 if owner.parent != Some(root) { return Err("unrepresented transfer namespace".into()); }
                 format!("{}::{leaf}", p.interner.get(owner.name))
             };
-            transfers.push((name, arity, slots.to_vec()));
+            transfers.push((name, arity, fields, slots.to_vec()));
         }
         let count = declarations.providers.len();
         if (count == 0 && transfers.is_empty()) || !p.statics.is_empty() || !p.body_consts.is_empty() {

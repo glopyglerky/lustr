@@ -256,6 +256,7 @@ pub struct TransferDefinition<'a> {
     pub parameters: Vec<&'a str>,
     pub inputs: Vec<crate::FieldType>,
     pub output: crate::FieldType,
+    pub projected: bool,
     pub moves: Vec<u32>,
 }
 
@@ -1039,7 +1040,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
             templates.push(t);
         }
         for t in &templates {
-            crate::valid_transfer(t.parameters.len(), &t.inputs.iter().collect::<Vec<_>>(),
+            crate::valid_transfer(t.projected, t.parameters.len(), &t.inputs.iter().collect::<Vec<_>>(),
                 &t.output, &t.moves, &shapes).then_some(())?;
         }
     }
@@ -1521,7 +1522,7 @@ fn enum_members<'a>(
                 (krate.position("fn_sig", id)? == krate.position("fn_sig", variant)?
                     && krate.value::<1>("constness", id)? == [0]
                     && krate.record("promoted_mir", id)?.leb()? == 0).then_some(())?;
-                let (args, output, moves) = read_move_body(krate, id, parameters, reader, Some(slot))?;
+                let (args, output, _, moves) = read_move_body(krate, id, parameters, reader, Some(slot))?;
                 (args.iter().eq(fields.iter().map(|f| &f.1)) && moves.into_iter().eq(0..len as u32)
                     && matches!(output, crate::FieldType::Record(owner, ref vars) if owner == reader.slots.get(&index)?.0
                         && vars.iter().cloned().eq((0..parameters.len() as u32).map(crate::FieldType::Parameter)))).then_some(())?;
@@ -1660,7 +1661,7 @@ fn read_record<'a>(
                 (krate.position("fn_sig", id)? == krate.position("fn_sig", index)?
                     && krate.value::<1>("constness", id)? == [0]
                     && krate.record("promoted_mir", id)?.leb()? == 0).then_some(())?;
-                let (args, output, moves) = read_move_body(krate, id, &parameters, reader, Some(0))?;
+                let (args, output, _, moves) = read_move_body(krate, id, &parameters, reader, Some(0))?;
                 let owner = reader.slots.get(&index)?.0;
                 (args.len() == count && args.iter().eq(fields.iter().map(|f| &f.1))
                     && moves.into_iter().eq(0..count as u32)
@@ -1744,20 +1745,20 @@ fn read_transfer<'a>(
     read_doc_comments(krate, index)?;
     let inherited = implementation.map_or(&[][..], |v| v.3);
     let parameters = type_parameters(krate, index, path_hash, indices, sdk, false, implementation.map(|v| v.0), inherited)?;
-    let (inputs, output, moves) = read_move_body(krate, index, &parameters, fields, None)?;
+    let (inputs, output, projected, moves) = read_move_body(krate, index, &parameters, fields, None)?;
     // read_move_body has matched each identifier against its MIR local.
     // An ordinary first argument of the same type is not a receiver.
     let (at, _) = krate.array("fn_arg_idents", index)?;
     let mut names = Read::new(krate.data, at);
     let has_receiver = names.byte()? == 1 && names.symbol()? == "self";
-    if has_receiver && implementation.is_none() { return None; }
+    if has_receiver && implementation.is_none() || projected && !has_receiver { return None; }
     Some(TransferDefinition { has_receiver, owner: implementation.map(|v| v.2), module: module.map(|(_, name, hash, public)| (name, hash, public)),
-        name, path_hash, parameters, inputs, output, moves })
+        name, path_hash, parameters, inputs, output, projected, moves })
 }
 
 fn read_move_body<'a>(
     krate: &IndexedCrate<'a>, index: usize, parameters: &[&str], fields: &mut FieldReader<'_, 'a>, constructor: Option<usize>,
-) -> Option<(Vec<crate::FieldType>, crate::FieldType, Vec<u32>)> {
+) -> Option<(Vec<crate::FieldType>, crate::FieldType, bool, Vec<u32>)> {
     let ctor = constructor.is_some();
     fn info(r: &mut Read<'_>) -> Option<()> {
         r.skip_span()?;
@@ -1783,7 +1784,29 @@ fn read_move_body<'a>(
         info(&mut r)?;
         (r.take(3)? == [0, 0, 0]).then_some(())?;
         let mut moves = Vec::with_capacity(n);
-        if n == 1 && inputs[0] == output {
+        // Check the input local, projection length, discriminant and
+        // type independently. The record's declaration is joined once
+        // all referenced nominal shapes are available.
+        let prefix = r.bytes.get(r.at..)?;
+        let projected = !ctor && n == 1 && matches!(inputs[0], crate::FieldType::Record(..))
+            && (prefix.starts_with(&[0, 1, 1, 1]) || prefix.starts_with(&[9, 1]) && prefix.get(2) != Some(&1));
+        if projected {
+            let mut projection = |r: &mut Read<'a>, ty: &crate::FieldType| {
+                (r.take(4)? == [1, 1, 1, 1]).then_some(())?;
+                let slot = u32::try_from(r.leb()?).ok()?;
+                (&fields.read(r, parameters, 0)? == ty).then_some(())?;
+                moves.push(slot);
+                Some(())
+            };
+            if r.byte()? == 0 {
+                projection(&mut r, &output)?;
+                (r.byte()? == 0).then_some(())?;
+            } else {
+                let crate::FieldType::Tuple(items) = &output else { return None; };
+                (r.byte()? == 1 && (2..=64).contains(&items.len()) && r.leb()? == items.len()).then_some(())?;
+                for item in items { projection(&mut r, item)?; }
+            }
+        } else if n == 1 && inputs[0] == output {
             (r.take(5)? == [0, 1, 1, 0, 0]).then_some(())?;
             moves.push(0);
         } else {
@@ -1833,11 +1856,11 @@ fn read_move_body<'a>(
                 && r.take(2)? == (i as u16).to_le_bytes()).then_some(())?;
         }
         r.skip_span()?;
-        (r.take(9)? == [1, 0, 1, 0, 1, 0, 0, 0, 0]).then_some(moves)
+        (r.take(9)? == [1, 0, 1, 0, 1, 0, 0, 0, 0]).then_some((projected, moves))
     };
     let moves = body(false)?;
     if ctor && body(true)? != moves { return None; }
-    Some((inputs, output, moves))
+    Some((inputs, output, moves.0, moves.1))
 }
 
 fn read_scalar_function<'a>(krate: &IndexedCrate<'a>, index: usize) -> Option<Option<ScalarFunction<'a>>> {

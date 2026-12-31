@@ -810,7 +810,25 @@ fn transfer_body(cx: &mut Context, def: u32, body: &TransferBody<'_>, records: &
     info(cx, span);
     cx.opaque.emit_u8(0);
     place(cx, 0);
-    if matches!(body, TransferBody::Function(t) if count == 1 && &t.inputs[0].2 == output) {
+    if let TransferBody::Function(t) = body && t.projected {
+        // The local is always the sole self parameter. rustc records
+        // the instantiated field type on every ProjectionElem::Field.
+        let projection = |cx: &mut Context, index, ty| {
+            cx.opaque.emit_raw_bytes(&[1, 1, 1, 1]); // Move, local 1, one projection, Field
+            cx.opaque.emit_u32(index);
+            field_type(cx, ty, params, records);
+        };
+        if let [one] = t.moves.as_slice() {
+            cx.opaque.emit_u8(0); // Use
+            projection(cx, *one, output);
+            cx.opaque.emit_u8(0);
+        } else {
+            let crate::FieldType::Tuple(items) = output else { unreachable!("checked field transfer") };
+            cx.opaque.emit_raw_bytes(&[9, 1]); // Aggregate(Tuple)
+            cx.opaque.emit_usize(items.len());
+            for (&slot, item) in t.moves.iter().zip(items) { projection(cx, slot, item); }
+        }
+    } else if matches!(body, TransferBody::Function(t) if count == 1 && &t.inputs[0].2 == output) {
         cx.opaque.emit_raw_bytes(&[0, 1]); // Use(Move)
         place(cx, 1);
         cx.opaque.emit_u8(0);

@@ -2415,6 +2415,7 @@ fn sig_fingerprint(p: &Program, def: DefId) -> Fingerprint {
             for &t in params { hash_ty(&mut h, p, &p.tys, t); }
             hash_ty(&mut h, p, &p.tys, ret);
             match transfer {
+                crate::check::generics::Transfer::Fields(slots) => { 4u8.hash(&mut h); slots.hash(&mut h); }
                 crate::check::generics::Transfer::Argument(slot) => { 0u8.hash(&mut h); slot.hash(&mut h); }
                 crate::check::generics::Transfer::Tuple(slots) => { 2u8.hash(&mut h); slots.hash(&mut h); }
                 crate::check::generics::Transfer::Array(slots) => { 3u8.hash(&mut h); slots.hash(&mut h); }

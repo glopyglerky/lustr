@@ -9001,7 +9001,7 @@ index f31b8af0e01c3261fd76f2a4e82954e9de656aca..33dde10767b55b059896934c34f1d2a8
          })
      }
 diff --git a/src/check/generics.rs b/src/check/generics.rs
-index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea0180cb1cfb 100644
+index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491fccd7b18f 100644
 --- a/src/check/generics.rs
 +++ b/src/check/generics.rs
 @@ -1365,6 +1365,9 @@ pub struct Scope {
@@ -9323,7 +9323,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
                  && let Some(&(_, i)) = scope.lifetimes.iter().find(|(n, _)| *n == lt.name) =>
              {
                  out.push(Predicate::TypeOutlives(lhs, Region::Param(i)))
-@@ -5391,11 +5569,87 @@ pub struct FnScope {
+@@ -5391,11 +5569,124 @@ pub struct FnScope {
  #[derive(Clone, Debug)]
  pub struct FnTemplate {
      pub generics: Generics,
@@ -9340,6 +9340,8 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
 +#[derive(Clone, Debug, PartialEq, Eq)]
 +pub enum Transfer {
 +    Argument(u32),
++    /// All fields of the sole by-value receiver, in result order.
++    Fields(Vec<u32>),
 +    Record(DefId, Vec<u32>),
 +    Tuple(Vec<u32>),
 +    Array(Vec<u32>),
@@ -9356,11 +9358,30 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
 +        for (i, slot) in locals.get_mut(1..=body.arg_count)?.iter_mut().enumerate() {
 +            *slot = Some(Self::Argument(i as u32));
 +        }
-+        fn take(locals: &mut [Option<Transfer>], op: &Operand) -> Option<Transfer> {
++        // Keep the original receiver live until its last field is moved.
++        // A partial move cannot license a drop, a whole-value read or a
++        // transfer certificate. The final permutation checks every field.
++        let mut projected = 0;
++        let mut take = |locals: &mut [Option<Transfer>], op: &Operand| -> Option<Transfer> {
 +            let Operand::Move(Place { local, proj }) = op else { return None; };
-+            if !proj.is_empty() { return None; }
-+            locals.get_mut(*local as usize)?.take()
-+        }
++            if proj.is_empty() {
++                if *local == 1 && projected != 0 { return None; }
++                return locals.get_mut(*local as usize)?.take();
++            }
++            let [crate::ir::Proj::Field(field)] = proj.as_slice() else { return None; };
++            if body.arg_count != 1 || *local != 1 || locals[1] != Some(Self::Argument(0))
++                || p.fn_def(body.fn_id).self_param.as_ref()?.kind != ast::SelfKind::Value {
++                return None;
++            }
++            let owner = p.fn_info(body.fn_id).owner?;
++            let adt = p.adt(owner);
++            let [variant] = adt.variants.as_slice() else { return None; };
++            if adt.is_enum || p.drop_adts.contains(&owner) || variant.fields.len() > 64
++                || *field as usize >= variant.fields.len() { return None; }
++            projected += 1;
++            if projected == variant.fields.len() { locals[1] = None; }
++            Some(Self::Fields(vec![*field]))
++        };
 +        // Retained checks can run with panic=unwind already set. Lowering
 +        // attaches conservative cleanup edges to potentially dropping
 +        // assignments and drops. A move into an empty local and a drop
@@ -9375,6 +9396,15 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
 +                    StmtKind::Assign(dest, rhs) if dest.proj.is_empty() => {
 +                        let value = match rhs {
 +                            Rvalue::Use(op) => take(&mut locals, op)?,
++                            Rvalue::TupleAgg(_, ops) if body.arg_count == 1 && (2..=64).contains(&ops.len()) => {
++                                let mut slots = Vec::with_capacity(ops.len());
++                                for op in ops {
++                                    let Self::Fields(field) = take(&mut locals, op)? else { return None; };
++                                    let [slot] = field.as_slice() else { return None; };
++                                    slots.push(*slot);
++                                }
++                                Self::Fields(slots)
++                            }
 +                            Rvalue::Aggregate(_, 0, ops) | Rvalue::TupleAgg(_, ops) | Rvalue::ArrayAgg(_, ops)
 +                                if ops.len() == body.arg_count => {
 +                                let mut fields = Vec::with_capacity(ops.len());
@@ -9399,8 +9429,15 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
 +            }
 +            match block.term {
 +                Terminator::Goto(next) => index = next.0 as usize,
-+                Terminator::Return if locals[1..].iter().all(Option::is_none) =>
-+                    return locals[0].take().map(std::sync::Arc::new),
++                Terminator::Return if locals[1..].iter().all(Option::is_none) => {
++                    if let Some(Self::Fields(slots)) = &locals[0] {
++                        let owner = p.fn_info(body.fn_id).owner?;
++                        if !crate::driver::imports::linear_transfer(slots, p.adt(owner).variants.first()?.fields.len()) {
++                            return None;
++                        }
++                    }
++                    return locals[0].take().map(std::sync::Arc::new);
++                }
 +                _ => return None,
 +            }
 +        }
@@ -9411,7 +9448,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
  /// One trait method in template form. Trait methods are not AST
  /// fns in the driver's count, so they live here, not in `fns`;
  /// mono materializes them into `fns` per instance when an impl
-@@ -5562,10 +5816,251 @@ pub struct InstanceInfo {
+@@ -5562,10 +5853,251 @@ pub struct InstanceInfo {
  /// by check, mono, and the driver. Parallel vecs are indexed by
  /// the session-local `AdtId` / `LocalDefId` of the compat tables
  /// in `Program`, including the instances mono appends.
@@ -9663,7 +9700,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
      pub trait_scopes: FxMap<DefId, Scope>,
      pub trait_methods: FxMap<DefId, TraitMethodTemplate>,
      /// Signatures of the lang trait methods, by method def
-@@ -5575,6 +6070,8 @@ pub struct GenTables {
+@@ -5575,6 +6107,8 @@ pub struct GenTables {
      /// Associated type defaults from trait definitions, in trait
      /// signature form (over the trait's params, Self at 0).
      pub trait_assoc_defaults: FxMap<DefId, Ty>,
@@ -9672,7 +9709,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
      /// User traits written `unsafe trait`: their impls must be
      /// `unsafe impl`, and no other impl may be.
      pub trait_unsafe: FxMap<DefId, bool>,
-@@ -5833,10 +6330,14 @@ impl Default for GenTables {
+@@ -5833,10 +6367,14 @@ impl Default for GenTables {
              lang: LangTraits::new(),
              index: ImplIndex::new(),
              trait_names: crate::driver::read_cover::NameMap::new("trait"),
@@ -9687,7 +9724,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              trait_unsafe: FxMap::default(),
              trait_assoc_consts: FxMap::default(),
              wf_headers: Vec::new(),
-@@ -5929,8 +6430,13 @@ impl GenTables {
+@@ -5929,8 +6467,13 @@ impl GenTables {
          ResolveCx {
              type_names: &NO_ADTS,
              adt_info: &self.adt_info,
@@ -9701,7 +9738,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              aliases: &NO_TYS,
              generic_aliases: &NO_ALIASES,
              index: &self.index,
-@@ -5944,8 +6450,13 @@ impl GenTables {
+@@ -5944,8 +6487,13 @@ impl GenTables {
          ResolveCx {
              type_names,
              adt_info: &self.adt_info,
@@ -9715,7 +9752,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              aliases,
              generic_aliases: &self.generic_aliases,
              index: &self.index,
-@@ -5976,7 +6487,8 @@ pub fn ty_uses_param(tys: &impl TyIntern, t: Ty, idx: u32) -> bool {
+@@ -5976,7 +6524,8 @@ pub fn ty_uses_param(tys: &impl TyIntern, t: Ty, idx: u32) -> bool {
  /// def table. Runs first in generic collection.
  pub fn init_lang(p: &mut Program) {
      let records = lang_trait_records(&p.gx.lang, &p.interner, &mut p.tys);
@@ -9725,7 +9762,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
      for rec in records {
          let mut data =
              crate::ty::defs::DefData::skeleton(crate::ty::defs::DefKind::Trait, None, rec.name, crate::ty::defs::Vis::Pub, Span::default());
-@@ -6051,16 +6563,6 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -6051,16 +6600,6 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
              .collect();
          if !lts.is_empty() {
              p.gx.adt_lifetimes.insert(def, lts);
@@ -9742,7 +9779,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
          }
          // Associated items: types live in the type namespace, consts and
          // methods in the value namespace. A second item of one name in one
-@@ -6076,7 +6578,11 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -6076,7 +6615,11 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
                  ));
                  continue;
              }
@@ -9755,7 +9792,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
          }
          for ac in &tdef.consts {
              if assoc_items.iter().any(|&(_, n, is_ty)| !is_ty && n == ac.name) || tdef.fns.iter().any(|f| f.name == ac.name) {
-@@ -6154,6 +6660,25 @@ fn valid_receiver(tys: &impl TyIntern, t: Ty, self_ty: Ty) -> bool {
+@@ -6154,6 +6697,25 @@ fn valid_receiver(tys: &impl TyIntern, t: Ty, self_ty: Ty) -> bool {
      }
  }
  
@@ -9781,7 +9818,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
  /// Resolves one fn signature in template form: self parameter,
  /// params, and return, under the combined scope. Handles
  /// `impl Trait` argument sugar by growing the generics. Returns
-@@ -6236,7 +6761,7 @@ pub fn resolve_fn_sig(
+@@ -6236,7 +6798,7 @@ pub fn resolve_fn_sig(
              let lhs = apit_param(ast, interner, known, cx, tys, &mut generics, &mut scope, bounds, ast.ty_span(n), errs);
              scope.apit.push((n, lhs));
          }
@@ -9790,7 +9827,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              // No Sized check here: a declaration with no body may
              // name unsized params (rustc allows it). The value
              // positions of a fn with a body are `check_written_wf`'s.
-@@ -6254,7 +6779,12 @@ pub fn resolve_fn_sig(
+@@ -6254,7 +6816,12 @@ pub fn resolve_fn_sig(
      let ret = match (def.ret, owner) {
          (None, _) => UNIT,
          (Some(t), owner) if matches!(ast.ty(t), TyExpr::ImplTrait { .. }) => {
@@ -9804,7 +9841,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              match owner {
                  None => {
                      errs.push(not_yet("L0602", ast.ty_span(t), "`impl Trait` in a trait method's return type"));
-@@ -6308,7 +6838,7 @@ pub fn resolve_fn_sig(
+@@ -6308,7 +6875,7 @@ pub fn resolve_fn_sig(
                  }
              }
          }
@@ -9813,7 +9850,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              errs.push(d);
              ERROR
          }),
-@@ -6580,7 +7110,7 @@ fn region_sig(
+@@ -6580,7 +7147,7 @@ fn region_sig(
          let t = if let TyExpr::ImplTrait { .. } = ast.ty(param.ty) {
              *params.get(skip + i)?
          } else {
@@ -9822,7 +9859,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
          };
          for _ in names.len()..counter.load(Ordering::Relaxed) as usize {
              names.push(format!("the lifetime of parameter {}", i + 1));
-@@ -6615,7 +7145,7 @@ fn region_sig(
+@@ -6615,7 +7182,7 @@ fn region_sig(
          // goes to `RegionTables::opaque_sigs`, whose rules never read
          // the return.
          Some(t) if opaque_caps.is_some() || matches!(ast.ty(t), TyExpr::ImplTrait { .. }) => UNIT,
@@ -9831,7 +9868,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              Ok(t) => t,
              Err(d) => {
                  if d.code == "L0202" {
-@@ -7198,9 +7728,6 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7198,9 +7765,6 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
          for (at_i, assoc_def) in assoc_defs {
              let ast::ItemKind::Trait(tdef) = &p.ast.items[item_i].kind else { unreachable!() };
              let at = &tdef.types[at_i];
@@ -9841,7 +9878,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              let self_args: Vec<GenericArg> = (0..generics.params.len() as u32)
                  .map(|i| {
                      let t = p.tys.intern(TyKind::Param(ParamId(i)));
-@@ -7211,13 +7738,43 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7211,13 +7775,43 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
              let proj = p.tys.intern(TyKind::Projection(AssocId(assoc_def), trait_args));
              let at_bounds = at.bounds.clone();
              let at_where = at.where_clause.clone();
@@ -9886,7 +9923,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
                  }
                  // An associated type has an implicit `Sized` bound
                  // unless the trait writes `type A: ?Sized` (rustc
-@@ -7230,8 +7787,36 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7230,8 +7824,36 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
                      let args = p.tys.intern_args(&[GenericArg::Ty(proj)]);
                      preds.push(Predicate::Trait(Binder::plain(TraitRef { def: cx.lang.sized, args, bindings: EMPTY_BINDINGS })));
                  }
@@ -9924,7 +9961,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
                  if at_default.is_some() {
                      // Associated type defaults are unstable in
                      // rustc (E0658); rule zero rejects them.
-@@ -7245,6 +7830,16 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7245,6 +7867,16 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
                          Err(diag) => errs.push(diag),
                      }
                  }
@@ -9941,7 +9978,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              }
          }
          // Associated consts: resolve and store the type for impl
-@@ -7469,7 +8064,15 @@ pub(crate) fn insert_synthetic(
+@@ -7469,7 +8101,15 @@ pub(crate) fn insert_synthetic(
  fn static_header_regions(p: &mut Program, imp: &ast::ImplDef, rec: &TraitRecord, scope: &Scope, errs: &mut Vec<Diag>) {
      let self_param = p.tys.intern(TyKind::Param(ParamId(0)));
      let mut wants: Vec<Ty> = Vec::new();
@@ -9958,7 +9995,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
          let Predicate::TypeOutlives(x, Region::Static) = *pred else { continue };
          if x == self_param {
              wants.extend(scope.self_ty_regioned);
-@@ -7558,19 +8161,82 @@ pub fn finish_trait_impl(
+@@ -7558,19 +8198,82 @@ pub fn finish_trait_impl(
              ));
              continue;
          };
@@ -10043,7 +10080,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              }
              None => errs.push(Diag::new(
                  "L0110",
-@@ -10583,7 +11249,7 @@ fn add_trait_method_stubs(p: &mut Program) {
+@@ -10583,7 +11286,7 @@ fn add_trait_method_stubs(p: &mut Program) {
              ret_borrows_from,
              is_const: false,
          });
@@ -10052,7 +10089,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
          p.gx.fn_scopes.push(FnScope::default());
          p.gx.fn_class.push(FnClass::Stub);
          p.gx.trait_method_stubs.insert(method_def, id);
-@@ -10663,7 +11329,8 @@ pub(crate) fn check_template(p: &mut Program, t: LocalDefId, reuse: &mut crate::
+@@ -10663,7 +11366,8 @@ pub(crate) fn check_template(p: &mut Program, t: LocalDefId, reuse: &mut crate::
      // definer always rechecks: its check sets the hidden types.
      crate::driver::graph::FpMemo::sync(p);
      let defines_opaque = p.gx.opaques.contains_key(&opaque_def(p.def_id(t)));
@@ -10062,7 +10099,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
          reuse.note_template_out(p, t, &picks, &calls, &[]);
          p.gx.trait_picks.extend(picks);
          record_template_closures(p, t, Vec::new(), calls);
-@@ -10724,6 +11391,7 @@ pub(crate) fn check_template(p: &mut Program, t: LocalDefId, reuse: &mut crate::
+@@ -10724,6 +11428,7 @@ pub(crate) fn check_template(p: &mut Program, t: LocalDefId, reuse: &mut crate::
  /// `closure_fns`. The derive delta runs several at once
  /// (driver/kept_derive.rs); `finish_template` writes the result.
  pub(crate) struct TemplateBody {
@@ -10070,7 +10107,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
      errs: Vec<Diag>,
      picks: Vec<(ast::ExprId, crate::check::picks::TraitPick)>,
      calls: Vec<(ast::ExprId, crate::check::closure::ClosureKind)>,
-@@ -10743,6 +11411,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
+@@ -10743,6 +11448,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
      // Lowering, borrowck and check_fn's tail passes read derive lists too
      // (Copy operands, moves): their notes join the stored reads, as in the
      // compile tail, so a derive toggle checks the template again.
@@ -10078,7 +10115,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
      let ((errs, picks, calls, mut reads, hidden), noted) = crate::check::derive_delta::scoped(p.record_reads, || {
          let (c, mut e) = crate::check::check_fn(p, t);
          let picks = c.trait_picks.clone();
-@@ -10753,6 +11422,11 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
+@@ -10753,6 +11459,11 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
          if e.is_empty() {
              let body = crate::lower::lower(p, t, c);
              e.extend(crate::borrowck::borrowck(p, &body));
@@ -10090,7 +10127,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              for &cf in closure_fns {
                  let (cc, _) = crate::check::check_fn(p, cf);
                  cc.reads.iter(crate::driver::graph::ReadKeys::none()).for_each(|(k, r)| reads.record(*k, r.fingerprint, r.failed));
-@@ -10763,7 +11437,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
+@@ -10763,7 +11474,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
          (e, picks, calls, reads, hidden)
      });
      crate::check::derive_delta::record(p, &mut reads, &noted);
@@ -10099,7 +10136,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
  }
  
  /// Writes one template body check into the program and the reuse cache
-@@ -10777,7 +11451,8 @@ pub(crate) fn finish_template(
+@@ -10777,7 +11488,8 @@ pub(crate) fn finish_template(
      closure_fns: &[LocalDefId],
      template_shapes: &ClosureShapes,
  ) -> Vec<Diag> {
@@ -10109,7 +10146,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
      for (od, owned) in hidden {
          let h = build_owned_ty(p, &owned);
          p.gx.opaque_hidden.insert(od, h);
-@@ -11002,7 +11677,11 @@ fn instance_adt_id(p: &mut Program, def: DefId, args: ArgsId) -> AdtId {
+@@ -11002,7 +11714,11 @@ fn instance_adt_id(p: &mut Program, def: DefId, args: ArgsId) -> AdtId {
      let mut key = p.instance_key_hash(&crate::driver::graph::InstanceKey { def, args }).0;
      let at = loop {
          let at = (p.gx.inst_order.base + p.gx.inst_order.place_of(key)) as usize;
@@ -10122,7 +10159,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              break at;
          }
          key = key.rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15;
-@@ -13176,6 +13855,12 @@ fn made_among(p: &Program, t: Ty, before: &[AdtId], depth: u32) -> bool {
+@@ -13176,6 +13892,12 @@ fn made_among(p: &Program, t: Ty, before: &[AdtId], depth: u32) -> bool {
  
  /// `ensure_adt_instances_in` for types already in the global
  /// store (signatures and fields at collect time).
@@ -10135,7 +10172,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
  fn ensure_global_adt_instances(p: &mut Program, t: Ty, depth: u32) {
      if depth > 32 {
          return;
-@@ -13248,7 +13933,7 @@ pub fn append_trait_default_templates(p: &mut Program) {
+@@ -13248,7 +13970,7 @@ pub fn append_trait_default_templates(p: &mut Program) {
              env.push(own);
              env = body_env(&mut p.tys, &p.gx.index, &env);
          }
@@ -10144,7 +10181,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
          p.gx.fn_scopes.push(FnScope { env, scope: tmpl.scope.clone() });
          p.gx.fn_class.push(FnClass::Template);
      }
-@@ -13415,10 +14100,12 @@ fn prove_trait_ref(
+@@ -13415,10 +14137,12 @@ fn prove_trait_ref(
              // The solver has no records for these heads.
              TyKind::FnPtr(_) if !is_default => Some(Vec::new()),
              TyKind::RawPtr(..) => Some(Vec::new()),
@@ -10160,7 +10197,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
                      return false;
                  }
                  Some(Vec::new())
-@@ -13697,15 +14384,153 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13697,15 +14421,153 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
          .collect();
      for rec in records {
          let Some(trec) = p.gx.index.trait_record(rec.trait_def).cloned() else { continue };
@@ -10318,7 +10355,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              // `trait Tr: 'static`: the impl's Self type must be `'static`;
              // `type Req: 'static`: the impl's binding of `Req` must be.
              if let Predicate::TypeOutlives(t, Region::Static) = pred {
-@@ -13739,15 +14564,15 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13739,15 +14601,15 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
              goals.push(TraitRef { def: b.value.def, args, bindings });
          }
          if goals.is_empty() && statics.is_empty() {
@@ -10337,7 +10374,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
                  format!("this impl of `{tname}` does not satisfy the `'static` bound the trait requires"),
                  "Implement the trait for a type without references, or add `'static` bounds to the impl's type parameters.",
              ));
-@@ -13758,13 +14583,13 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13758,13 +14620,13 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
                  let tname = p.display_path(trec.name);
                  errs.push(Diag::new(
                      "L0612",
@@ -10354,7 +10391,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
  }
  
  /// Supertrait cycles among user traits (rustc E0391): an edge
-@@ -14472,6 +15297,15 @@ fn wf_goals(p: &mut Program, adt_idx: &FxMap<DefId, usize>, t: Ty, seen: &mut Ve
+@@ -14472,6 +15334,15 @@ fn wf_goals(p: &mut Program, adt_idx: &FxMap<DefId, usize>, t: Ty, seen: &mut Ve
              if let Some(def) = p.gx.index.trait_of_assoc(assoc.0) {
                  out.push(TraitRef { def, args: a, bindings: EMPTY_BINDINGS });
              }
@@ -10370,7 +10407,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
              in_args(p, seen, out, sized, a);
          }
          TyKind::FnDef(_, a) | TyKind::Closure(_, a) | TyKind::Opaque(_, a) => in_args(p, seen, out, sized, a),
-@@ -14703,9 +15537,16 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
+@@ -14703,9 +15574,16 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
          if rec.synthetic != Synthetic::None || !rec.local {
              continue;
          }
@@ -10389,7 +10426,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..41cd85748b1472d58dffb7b695aeea01
      }
      for (ty, generics, span) in &p.gx.wf_headers {
          items.push((vec![(*ty, *span)], Vec::new(), generics.clone(), *span));
-@@ -14728,6 +15569,25 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
+@@ -14728,6 +15606,25 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
              .collect();
          let args = p.tys.intern_args(&own);
          generics.predicates.push(Predicate::Trait(Binder::plain(TraitRef { def: rec.def, args, bindings: EMPTY_BINDINGS })));
@@ -17473,7 +17510,7 @@ index a985aebad215015e7099d8f75e73a0f0735078cb..f76c33302b3ebe85cd762709ca258025
      // recorded read (check/where_overflow.rs `recursion_limit`), so a change
      // checks every body again.
 diff --git a/src/driver/graph.rs b/src/driver/graph.rs
-index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ee33c1f65efcec837b2fb70c3faf57226dd00853 100644
+index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..6a309e2e42124d59be013deb8d05a7cb3e6adac9 100644
 --- a/src/driver/graph.rs
 +++ b/src/driver/graph.rs
 @@ -481,6 +481,24 @@ impl Reads {
@@ -17590,7 +17627,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ee33c1f65efcec837b2fb70c3faf5722
  /// Folds one visibility into `h`: its form, and for `pub(in path)` the
  /// written path by name (never by `Sym` id).
  fn hash_vis(h: &mut FxHasher, p: &Program, vis: &VisKind) {
-@@ -2344,7 +2404,34 @@ fn sig_fingerprint(p: &Program, def: DefId) -> Fingerprint {
+@@ -2344,7 +2404,35 @@ fn sig_fingerprint(p: &Program, def: DefId) -> Fingerprint {
          2u8.hash(&mut h);
          // Const and static payloads are found by def; aliases by flat
          // name, which the def record carries.
@@ -17606,6 +17643,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ee33c1f65efcec837b2fb70c3faf5722
 +            for &t in params { hash_ty(&mut h, p, &p.tys, t); }
 +            hash_ty(&mut h, p, &p.tys, ret);
 +            match transfer {
++                crate::check::generics::Transfer::Fields(slots) => { 4u8.hash(&mut h); slots.hash(&mut h); }
 +                crate::check::generics::Transfer::Argument(slot) => { 0u8.hash(&mut h); slot.hash(&mut h); }
 +                crate::check::generics::Transfer::Tuple(slots) => { 2u8.hash(&mut h); slots.hash(&mut h); }
 +                crate::check::generics::Transfer::Array(slots) => { 3u8.hash(&mut h); slots.hash(&mut h); }
@@ -17626,7 +17664,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ee33c1f65efcec837b2fb70c3faf5722
              0u8.hash(&mut h);
              hash_ty_deep(&mut h, p, &p.tys, item.ty, &mut seen);
              value_fp(p, &item.value, &item.value_fp).hash(&mut h);
-@@ -4121,6 +4208,39 @@ fn main() {}
+@@ -4121,6 +4209,39 @@ fn main() {}
          assert_ne!(a, changed, "a parameter type edit does");
      }
  
@@ -17666,7 +17704,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ee33c1f65efcec837b2fb70c3faf5722
      /// Non-generic instance keys hash exactly like today's disk-def slot
      /// keys, and lifetime args never enter the hash (section 4.2).
      #[test]
-@@ -4187,7 +4307,7 @@ fn main() {}
+@@ -4187,7 +4308,7 @@ fn main() {}
                  if let Terminator::Call { target, unwind, .. } = &b.term {
                      assert!(unwind.is_some(), "every call carries a cleanup edge (W-CORELANG)");
                      match target {
@@ -18809,10 +18847,10 @@ index a42971cf10bbbdd13511f51c07aef68556044221..4f5308ee14c52e257ad258d3850b0d4d
      /// type; another hidden type (a caller loses `Send`, a closure captures
 diff --git a/src/driver/purity.rs b/src/driver/purity.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..56de06d9137afa1c9001d8a393ed3d7090b1144d
+index 0000000000000000000000000000000000000000..c3c0488038b7d75dab972f8191ffbef125506670
 --- /dev/null
 +++ b/src/driver/purity.rs
-@@ -0,0 +1,932 @@
+@@ -0,0 +1,940 @@
 +//! An opt-in proof over the checked, borrow-checked IR. The only effects
 +//! admitted by this contract are local scalar operations and calls whose
 +//! callees have the same contract. Every normal path must terminate.
@@ -18854,7 +18892,7 @@ index 0000000000000000000000000000000000000000..56de06d9137afa1c9001d8a393ed3d70
 +    pub(crate) functions: usize,
 +    /// Fully moved inputs of each checked generic definition. Each
 +    /// transfer is a single normalized block, with no calls or live drops.
-+    pub(crate) transfers: Vec<(String, usize, Vec<u32>)>,
++    pub(crate) transfers: Vec<(String, usize, Option<usize>, Vec<u32>)>,
 +    pub(crate) scalar_inputs: (usize, usize),
 +    pub(crate) blocks: usize,
 +    pub(crate) checked: usize,
@@ -19600,10 +19638,18 @@ index 0000000000000000000000000000000000000000..56de06d9137afa1c9001d8a393ed3d70
 +                .ok_or("missing checked generic transfer")?;
 +            let slots = match t {
 +                Transfer::Argument(i) => std::slice::from_ref(i),
-+                Transfer::Record(_, slots) | Transfer::Tuple(slots) | Transfer::Array(slots) => slots.as_slice(),
++                Transfer::Fields(slots) | Transfer::Record(_, slots) | Transfer::Tuple(slots) | Transfer::Array(slots) => slots.as_slice(),
 +            };
 +            let arity = p.fn_info(id).params.len();
-+            if !super::imports::linear_transfer(slots, arity) {
++            let fields = if matches!(t, Transfer::Fields(_)) {
++                let owner = p.fn_info(id).owner.ok_or("missing transferred record")?;
++                let adt = p.adt(owner);
++                if arity != 1 || adt.is_enum || adt.variants.len() != 1 || p.drop_adts.contains(&owner) {
++                    return Err("unproved field transfer".into());
++                }
++                Some(adt.variants[0].fields.len())
++            } else { None };
++            if !super::imports::linear_transfer(slots, fields.unwrap_or(arity)) {
 +                return Err("unbalanced generic transfer".into());
 +            }
 +            // Resolve the defining namespace before exporting the witness.
@@ -19628,7 +19674,7 @@ index 0000000000000000000000000000000000000000..56de06d9137afa1c9001d8a393ed3d70
 +                if owner.parent != Some(root) { return Err("unrepresented transfer namespace".into()); }
 +                format!("{}::{leaf}", p.interner.get(owner.name))
 +            };
-+            transfers.push((name, arity, slots.to_vec()));
++            transfers.push((name, arity, fields, slots.to_vec()));
 +        }
 +        let count = declarations.providers.len();
 +        if (count == 0 && transfers.is_empty()) || !p.statics.is_empty() || !p.body_consts.is_empty() {
@@ -22955,7 +23001,7 @@ index fcafe901776537f1806d71104b397fb537a3cf27..66d0d7434dc9d49032f20bc4ebacc3e1
      /// letter, out-of-order marks, and Hangul jamo are not.
      #[test]
 diff --git a/src/lower.rs b/src/lower.rs
-index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..8c80637a16007dc17b6d0a51ac4cdd765deb2b99 100644
+index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..a423cb6a97cd0fee0815bb55442e6b645690f885 100644
 --- a/src/lower.rs
 +++ b/src/lower.rs
 @@ -31,6 +31,9 @@ struct Lower<'p> {
@@ -23180,7 +23226,7 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..8c80637a16007dc17b6d0a51ac4cdd76
                  match res {
 +                    Res::NativeFn(def) => {
 +                        if let Some((_, _, _, transfer)) = self.p.native_template(def) {
-+                            self.native_transfer_into(transfer, ops, dest, ty, span);
++                            self.native_transfer_into(transfer, ops, args[0], dest, ty, span);
 +                        } else {
 +                            let d = self.call_dest(dest, ty);
 +                            self.call_into(CallTarget::NativeFn(def), ops, d, span);
@@ -23323,12 +23369,12 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..8c80637a16007dc17b6d0a51ac4cdd76
                  let parts = if prim {
                      // A format argument is a reference to the value.
                      let dbg = FmtSpec { kind: FmtKind::Debug, ..FmtSpec::default() };
-@@ -4829,7 +4908,58 @@ impl<'p> Lower<'p> {
+@@ -4829,7 +4908,69 @@ impl<'p> Lower<'p> {
          Some(t)
      }
  
 +    fn native_transfer_into(
-+        &mut self, transfer: &crate::check::generics::Transfer, ops: Vec<Operand>, dest: Option<&Place>, ty: Ty, span: Span,
++        &mut self, transfer: &crate::check::generics::Transfer, ops: Vec<Operand>, first: ExprId, dest: Option<&Place>, ty: Ty, span: Span,
 +    ) {
 +        use crate::check::generics::Transfer;
 +        // Argument evaluation already ran in call order.
@@ -23337,6 +23383,17 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..8c80637a16007dc17b6d0a51ac4cdd76
 +        let mut take = |slot: u32| args[slot as usize].take().expect("checked linear transfer");
 +        let value = match transfer {
 +            Transfer::Argument(slot) => Rvalue::Use(take(*slot)),
++            Transfer::Fields(slots) => {
++                // Consume the caller's entire owner exactly once. Only
++                // the compiler's private temporary is partially moved.
++                let held = self.temp(self.ty(first));
++                self.assign(Place::local(held), Rvalue::Use(take(0)), span);
++                let field = |&slot: &u32| Operand::Move(Place::local(held).project(Proj::Field(slot)));
++                match slots.as_slice() {
++                    [one] => Rvalue::Use(field(one)),
++                    _ => Rvalue::TupleAgg(ty, slots.iter().map(field).collect()),
++                }
++            }
 +            Transfer::Tuple(slots) => Rvalue::TupleAgg(ty, slots.iter().copied().map(&mut take).collect()),
 +            Transfer::Array(slots) => Rvalue::ArrayAgg(ty, slots.iter().copied().map(&mut take).collect()),
 +            Transfer::Record(_, slots) => {
@@ -23370,7 +23427,7 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..8c80637a16007dc17b6d0a51ac4cdd76
 +                // operand order, including effects in later arguments.
 +                let all: Vec<_> = std::iter::once(recv).chain(args.iter().copied()).collect();
 +                let ops = self.call_arg_operands(&all, span);
-+                self.native_transfer_into(transfer, ops, dest, self.ty(e), span);
++                self.native_transfer_into(transfer, ops, recv, dest, self.ty(e), span);
 +                return;
 +            }
 +            let mut ops = vec![self.native_value_receiver(recv)];
@@ -23382,7 +23439,7 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..8c80637a16007dc17b6d0a51ac4cdd76
          // A method call reports caller locations (track_caller builtins
          // such as unwrap and pow) at the method name, as rustc does, not
          // at the receiver. A qualified-path call (`Type::name(..)`) is a
-@@ -4971,12 +5101,14 @@ impl<'p> Lower<'p> {
+@@ -4971,12 +5112,14 @@ impl<'p> Lower<'p> {
          /// What a method call calls once its receiver is in place.
          enum Callee {
              Fn(LocalDefId),
@@ -23397,7 +23454,7 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..8c80637a16007dc17b6d0a51ac4cdd76
              Res::Method { f, derefs, autoref } => (Callee::Fn(f), derefs, autoref),
              Res::BuiltinMethod { b, derefs, autoref } => (Callee::Builtin(b), derefs, autoref),
              Res::DynMethod { owner, cand, slot, derefs, autoref } => (Callee::Dyn(owner, cand, slot), derefs, autoref),
-@@ -5197,6 +5329,7 @@ impl<'p> Lower<'p> {
+@@ -5197,6 +5340,7 @@ impl<'p> Lower<'p> {
              ops.push(Operand::Copy(Place::local(l)));
          }
          let target = match callee {
@@ -23405,7 +23462,7 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..8c80637a16007dc17b6d0a51ac4cdd76
              Callee::Fn(f) => CallTarget::Fn(self.resolve_generic_fn(e, f)),
              Callee::Builtin(b) => CallTarget::Builtin(b),
              Callee::Dyn(owner, cand, slot) => {
-@@ -7627,8 +7760,24 @@ impl<'p> Lower<'p> {
+@@ -7627,8 +7771,24 @@ impl<'p> Lower<'p> {
                              _ => unreachable!("borrow_of gives a place operand"),
                          };
                          let (pa, pb) = (place_of(&a), place_of(&b));

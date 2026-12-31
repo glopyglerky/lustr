@@ -273,6 +273,7 @@ pub(crate) struct Template {
     pub inputs: Vec<(String, diag::Span, FieldType)>,
     pub output: FieldType,
     pub result_span: diag::Span,
+    pub projected: bool,
     pub moves: Vec<u32>,
 }
 
@@ -394,6 +395,7 @@ fn complete_template(
     }
     let output = record_field(p, info.ret, slots, parameters.len(), &mut used, 0)?;
     let moves = match (checked.transfer.as_deref(), &output) {
+        (Some(Transfer::Fields(slots)), _) if f.self_param.is_some() && inputs.len() == 1 => slots.clone(),
         (Some(Transfer::Argument(0)), _) if inputs.len() == 1 && inputs[0].2 == output => vec![0],
         (Some(Transfer::Tuple(args)), FieldType::Tuple(fields))
             if fields.len() == args.len() && args.len() == inputs.len() => args.clone(),
@@ -406,6 +408,7 @@ fn complete_template(
     if used.len() != parameters.len() { return Err(unsupported()); }
     Ok(Template {
         id: p.disk_id(id), implementation, inherited, definition: NamedDefinition { name: name.into(), name_span: f.name_span, span },
+        projected: matches!(checked.transfer.as_deref(), Some(Transfer::Fields(_))),
         docs, parameters, inputs, output, result_span: p.ast.ty_span(f.ret.ok_or_else(unsupported)?), moves,
     })
 }
@@ -1664,7 +1667,7 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                 return Err(Error::Failed("linear call has no template inventory"));
             };
             if !templates.iter().any(|t| t.id == transfer && t.inputs.len() == 1
-                && t.moves == [0] && t.inputs[0].2 == t.output) {
+                && !t.projected && t.moves == [0] && t.inputs[0].2 == t.output) {
                 return Err(Error::Unintegrated("linear call does not match the published template"));
             }
         }

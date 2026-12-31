@@ -342,7 +342,7 @@ fn mapped_templates(types: Option<&Types>) -> Vec<metadata::Template> {
         id: native_id(t.id), definition: definition(&t.definition), docs: mapped_docs(&t.docs),
         parameters: t.parameters.iter().map(definition).collect(),
         inputs: t.inputs.iter().map(|(name, token, ty)| (name.clone(), span(*token), mapped_field(ty))).collect(),
-        output: mapped_field(&t.output), result_span: span(t.result_span), moves: t.moves.clone(),
+        output: mapped_field(&t.output), result_span: span(t.result_span), projected: t.projected, moves: t.moves.clone(),
     }).collect()
 }
 

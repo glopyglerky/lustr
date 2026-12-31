@@ -10171,3 +10171,76 @@ fn main() {
     f.source(path, provider);
     f.compare_library_readers("repair", "model", "model", &main, &exe, b"42 true 7 5 9 false\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_field_moves_preserve_private_ownership_and_order() {
+    let f = Fixture::new("generic-fields");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "model/src/lib.rs";
+    let provider = r#"#![no_std]
+pub struct Checked<T>(T);
+impl<T> Checked<T> {
+    pub fn new(value: T) -> Self { Checked(value) }
+    pub fn into_target(self) -> T { self.0 }
+}
+pub struct Joint<A, B>(A, B);
+impl<A, B> Joint<A, B> {
+    pub fn new(a: A, b: B) -> Self { Joint(a, b) }
+    pub fn into_targets(self) -> (A, B) { (self.0, self.1) }
+}
+"#;
+    f.source(path, provider);
+    let client = r#"use model::{Checked, Joint};
+fn main() {
+    let owner = Checked::new(45u64);
+    let targets = Joint::new(owner, Checked::new(7u32));
+    let (a, b) = targets.into_targets();
+    println!("{} {}", a.into_target(), Checked::into_target(b));
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/calls");
+    f.compare_library_readers("initial", "model", "model", &main, &exe, b"45 7\n");
+    for (phase, invalid) in [
+        ("moved", client.replace("a.into_target()", "owner.into_target()")),
+        ("twice", client.replace("a.into_target()", "targets.into_targets().0.into_target()")),
+        ("private", client.replace("a.into_target()", "a.0")),
+    ] {
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{phase}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+        }
+    }
+    f.source("src/main.rs", client);
+    f.source(path, &provider.replace("(A, B) { (self.0, self.1)", "(B, A) { (self.1, self.0)"));
+    f.compare_library_readers("edited", "model", "model", &main, &exe, b"7 45\n");
+    f.source(path, provider);
+    f.compare_library_readers("repair", "model", "model", &main, &exe, b"45 7\n");
+    let log = f.root.join("proofs.jsonl");
+    for op in ["check", "build"] {
+        f.succeeds(&format!("proof-{op}"), f.native_cargo()
+            .args([op, "--manifest-path", "model/Cargo.toml", "--lib", "--offline"])
+            .env("CARGO_TARGET_DIR", f.root.join("verified"))
+            .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+            .env("LUSTR_PROOF_PATH", &log));
+        let rows = std::fs::read_to_string(&log).unwrap();
+        let last: serde_json::Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+        assert_eq!(last["mode"], op);
+        assert_eq!(last["schema"], "lustr-purity-v3");
+        assert_eq!(last["functions"], 4);
+        assert_eq!(last["backend_verified"], false);
+        let mut moves = last["linear_transfers"].as_array().unwrap().clone();
+        moves.sort_by_key(|t| t["name"].as_str().unwrap().to_string());
+        assert_eq!(moves, [
+            serde_json::json!({"name":"Checked::into_target", "inputs":1, "receiver_fields":1, "moves":[0]}),
+            serde_json::json!({"name":"Checked::new", "inputs":1, "moves":[0]}),
+            serde_json::json!({"name":"Joint::into_targets", "inputs":1, "receiver_fields":2, "moves":[0,1]}),
+            serde_json::json!({"name":"Joint::new", "inputs":2, "moves":[0,1]}),
+        ]);
+    }
+}
