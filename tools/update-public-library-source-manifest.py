@@ -49,7 +49,7 @@ FILES=[
  "crates/lustr-darwin-artifact-qualification/Cargo.toml","crates/lustr-darwin-artifact-qualification/Cargo.lock","crates/lustr-darwin-artifact-qualification/src/main.rs","crates/lustr-darwin-artifact-qualification/source-slices.json",
  "docs/compiler-set/evidence/darwin-metadata-sdk-20261231/host-sdk.txt","docs/compiler-set/evidence/darwin-metadata-sdk-20261231/receipt.json",
  "tools/build-metadata-sdk-receipt.py",
- "tools/build-native-toolchain.rs","tools/construction-wrapper.rs","tools/native-test-runtime.rs","tools/install-native-metadata-sdk.py","tools/check-exclusive-coverage.py",
+ "tools/native-query.rs","tools/test-native-query.rs","tools/build-native-toolchain.rs","tools/construction-wrapper.rs","tools/native-test-runtime.rs","tools/install-native-metadata-sdk.py","tools/check-exclusive-coverage.py",
  "tools/update-public-library-source-manifest.py","upstream/metadata-artifact-tools.json","upstream/metadata-dependency-closure.json",
  "upstream/rustdoc-test-builders.patch",
  "tools/host-proc-macro.rs","tools/host-crate-interface.rs","upstream/complement-imports.json","upstream/proc-macro-expansion.patch",

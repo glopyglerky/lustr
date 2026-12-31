@@ -283,6 +283,7 @@ fn main() {
             "upstream",
             "tools/build-native-toolchain.rs",
             "tools/construction-wrapper.rs",
+            "tools/native-query.rs",
             "tools/selection-toolchain-receipt.rs",
             "tools/host-sdk.rs",
             "tools/host-proc-macro.rs",

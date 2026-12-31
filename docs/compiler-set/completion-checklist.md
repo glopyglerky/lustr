@@ -25,6 +25,13 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 31 construction follow-up to the Darwin adapter checkpoint isolates
+only typed native identity, host-cfg and wasm-cfg queries from Cargo wrapper
+environment. Real compilation retains admission, exact compiler flags and SDK
+receipt checks; the product helpers still reject delegated compiler contexts.
+A real-helper regression checks both boundaries and parent environment retention.
+The constructor now includes the query adapter in its clean-source check.
+
 December 31 Darwin metadata adapter follow-up starts at `4c9f24e0`.
 The [focused artifact checkpoint](evidence/darwin-artifact-adapters-20261231/qualification.json)
 records an authenticated pinned Darwin core/builtins receipt, target-aware
