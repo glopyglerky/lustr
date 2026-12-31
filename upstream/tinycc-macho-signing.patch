@@ -1,9 +1,10 @@
 --- a/tccmacho.c
 +++ b/tccmacho.c
-@@ -16,6 +16,47 @@
+@@ -16,6 +16,48 @@
   * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
   */
  #include "tcc.h"
++#include <limits.h>
 +
 +#ifdef CONFIG_CODESIGN
 +#include <spawn.h>
@@ -45,11 +46,38 @@
 +    return tcc_error_noabort("codesign failed for '%s' (unrecognized wait status)", filename);
 +}
 +#endif
- 
+
  /* In order to make life easy for us we are generating Mach-O files which
     don't make use of some modern features, but which aren't entirely classic
-@@ -2235,15 +2276,8 @@
- 
+@@ -1842,6 +1884,13 @@ static void collect_sections(TCCState *s1, struct macho *mo, const char *filenam
+             if (seg->vmaddr == -1) {
+                 curaddr = (curaddr + SEG_PAGE_SIZE - 1) & -SEG_PAGE_SIZE;
+                 seg->vmaddr = curaddr;
++                /* Keep symbol bytes out of the zero-fill tail. On Darwin a
++                   shared image can be mapped at its file offsets. If the
++                   symbol table overlaps __bss, an uninitialized TLS key
++                   can then start with the contents of a symbol record. */
++                if (sk == sk_linkedit && s1->output_type == TCC_OUTPUT_DLL
++                    && fileofs < curaddr)
++                    fileofs = curaddr;
+                 fileofs = (fileofs + SEG_PAGE_SIZE - 1) & -SEG_PAGE_SIZE;
+                 seg->fileoff = fileofs;
+             }
+@@ -1999,6 +2048,12 @@ static void macho_write(TCCState *s1, struct macho *mo, FILE *fp)
+         /*seg =*/ get_segment(mo, mo->segment[sk]);
+         for (s = mo->sk_to_sect[sk].s; s; s = s->prev) {
+             if (s->sh_type != SHT_NOBITS) {
++                /* A regular output file can leave a sparse zero-filled
++                   gap. Preserve sequential output on nonseekable streams. */
++                if (fileofs + SEG_PAGE_SIZE < s->sh_offset
++                    && s->sh_offset <= LONG_MAX
++                    && fseek(fp, (long)s->sh_offset, SEEK_SET) == 0)
++                    fileofs = s->sh_offset;
+                 while (fileofs < s->sh_offset)
+                   fputc(0, fp), fileofs++;
+                 if (s->sh_size) {
+@@ -2235,15 +2290,8 @@ ST_FUNC int macho_output_file(TCCState *s1, const char *filename)
+
      fclose(fp);
  #ifdef CONFIG_CODESIGN
 -    if (!ret) {
