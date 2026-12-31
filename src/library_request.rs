@@ -26,6 +26,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     let mut error_format = None;
     let mut json = None;
     let mut cfg = BTreeSet::new();
+    let mut target_options = Vec::new();
     let mut check_cfg = Vec::new();
     let mut features = BTreeSet::new();
     let mut search_paths = Vec::new();
@@ -88,6 +89,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
             let (key,value) = value.split_once('=')?;
             match key {
                 // Rust resolves -g and the explicit level in argument order.
+                "target-feature" | "target_feature" => target_options.push(value),
                 "debuginfo" => options.debug.info = DebugInfo::parse(value)?,
                 "split-debuginfo" => options.debug.split = SplitDebug::parse(value)?,
                 "strip" => options.debug.strip = Strip::parse(value)?,
@@ -261,7 +263,8 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         if dependencies.windows(2).any(|pair| pair[0].alias == pair[1].alias) { return None; }
         (dependencies, None)
     };
-    let context = LibraryKey { edition, emit_object, crate_name:name, metadata, extra_filename, source_path,
+    let target_features = crate::library_contract::host_target_features(target_options)?;
+    let context = LibraryKey { target_features, edition, emit_object, crate_name:name, metadata, extra_filename, source_path,
         working_directory: std::env::current_dir().ok()?, cfg: cfg.into_iter().collect(), check_cfg, search_paths, external, executable_dependencies,
         standalone, optimization, single_codegen_unit, thin_lto, custom_test, sdk_receipt:SDK_RECEIPT.into() };
     if test && panic != "panic=unwind" { return None; }
@@ -359,6 +362,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         ("--lustr-library-cwd",context.working_directory.to_str()?)] {
         native.extend([flag.into(),value.into()]);
     }
+    for feature in context.target_features { native.extend(["--lustr-library-target-feature".into(),feature]); }
     for cfg in context.cfg { native.extend(["--lustr-library-cfg".into(),cfg]); }
     for cfg in context.check_cfg { native.extend(["--lustr-library-check-cfg".into(),cfg]); }
     for path in context.search_paths { native.extend(["--lustr-library-search".into(),path.to_str()?.into()]); }
@@ -423,6 +427,17 @@ mod tests {
         request.args.windows(2)
             .find(|pair| pair[0] == "--lustr-library-debug-options")
             .map_or(*b"000", |pair| pair[1].as_bytes().try_into().unwrap())
+    }
+
+    #[test]
+    fn native_target_features_respect_order_and_keep_the_required_abi() {
+        let args = request("dep-info,link", &["-Ctarget-feature=+aes,+avx2", "--codegen", "target-feature=-sse4.2"]).unwrap().args;
+        let enabled: Vec<_> = args.windows(2).filter(|pair| pair[0] == "--lustr-library-target-feature")
+            .map(|pair| pair[1].as_str()).collect();
+        assert_eq!(enabled, ["aes", "sse3", "sse4.1", "ssse3"]);
+        for flag in ["-sse", "-sse2", "-fxsr", "-x87", "avx2", "+unknown", "+aes,", "+aes,-", ""] {
+            assert!(request("dep-info,link", &[&format!("-Ctarget-feature={flag}")]).is_none());
+        }
     }
 
     #[test]

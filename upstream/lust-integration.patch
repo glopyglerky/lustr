@@ -14432,7 +14432,7 @@ index da28835400f894866adb85f436e2cbdf109797d7..c2a8d6a10a776fba1df984670ff8b994
          assert_eq!((back.stdout.as_str(), back.stderr.as_str(), back.code), (r.stdout.as_str(), r.stderr.as_str(), 1));
          assert!(decode_response(b"short").is_none());
 diff --git a/src/driver/compile.rs b/src/driver/compile.rs
-index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a02c3d066 100644
+index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..ab903cfb5b14c48173dd58e6d415c37df5d9da82 100644
 --- a/src/driver/compile.rs
 +++ b/src/driver/compile.rs
 @@ -30,7 +30,7 @@ use crate::check::collect::{self, LocalDefId};
@@ -14927,7 +14927,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          t.lap("build script outputs");
          // Cargo runs rustc from the workspace root, so `file!` shows member paths relative to it.
          front.client.shown_root = Some((graph.workspace_root.clone(), PathBuf::new()));
-@@ -2131,10 +2330,20 @@ fn resolved_setup(
+@@ -2131,10 +2330,23 @@ fn resolved_setup(
          (unit.target.src_path.clone(), root_text, ids, env, deps, unit.package.name.replace('-', "_"), cargo_env)
      } else {
          front.display_root = None;
@@ -14937,6 +14937,9 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          (key.krate.root.clone(), user_src.to_string(), crate_ids_default, env, Vec::new(), stem, Vec::new())
      };
 +    if let Some(library) = &key.library {
++        for feature in &library.target_features {
++            env.pairs.push(("target_feature".into(), feature.clone()));
++        }
 +        for cfg in &library.check_cfg {
 +            env.add_check_cfg(cfg);
 +        }
@@ -14949,7 +14952,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      // Body patch (driver/patch.rs): when every edit since the last full
      // resolve sits inside a fn body, edit the merged Ast in place.
      let inputs = super::patch::inputs_fingerprint(&(
-@@ -2153,8 +2362,34 @@ fn resolved_setup(
+@@ -2153,8 +2365,34 @@ fn resolved_setup(
      // PatchBase below asks `macro_scope::dep_macros_shut`).
      let patch_expand = (env.clone(), crate_name.clone());
      let has_deps = !externs.is_empty();
@@ -14986,7 +14989,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      if super::resolve_oracle::on()
          && let Ok(p) = &patched
      {
-@@ -2165,22 +2400,8 @@ fn resolved_setup(
+@@ -2165,22 +2403,8 @@ fn resolved_setup(
      match patched {
          // Nothing changed since the last check of this same request:
          // its answer stands (`check_fingerprint`).
@@ -15011,7 +15014,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          }
          // An item patch (sigedit P1.3): the new item scans take the
          // resolve path's slot update, in signatures mode with the edited
-@@ -2207,7 +2428,7 @@ fn resolved_setup(
+@@ -2207,7 +2431,7 @@ fn resolved_setup(
              let mode = if p.item_full { "full" } else { "signatures" };
              caches.derive_only = p.derive_only;
              let narrow = (!p.item_full).then_some(&p.item_fns[..]);
@@ -15020,7 +15023,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              let (changed, mention_only, const_fn) = match slots {
                  Ok(c) => c,
                  Err(e) => {
-@@ -2307,6 +2528,7 @@ fn resolved_setup(
+@@ -2307,6 +2531,7 @@ fn resolved_setup(
              front.resolve_cache.seed_root(&root_path, &root_text, lexed);
          }
          let input = CrateInput {
@@ -15028,7 +15031,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              root_path: root_path.clone(),
              root_text: root_text.clone(),
              env: env.clone(),
-@@ -2321,7 +2543,24 @@ fn resolved_setup(
+@@ -2321,7 +2546,24 @@ fn resolved_setup(
          // The cache's final chunks are parts of the session's merged Ast: the resolve takes
          // its hits out of it, and lets go of it before any patch writes it.
          front.resolve_cache.set_merged(front.ast.clone(), front.ast_gen);
@@ -15054,7 +15057,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          front.resolve_cache.clear_merged();
          if super::item_oracle::on() || super::resolve_oracle::on() {
              oracle_input = Some(super::item_oracle::ColdInput { input: input.clone(), platform: plan.platform });
-@@ -2379,6 +2618,7 @@ fn resolved_setup(
+@@ -2379,6 +2621,7 @@ fn resolved_setup(
      let old_kept = std::mem::take(&mut front.kept);
      let old_ast = std::mem::replace(&mut front.ast, Arc::new(ast));
      front.ast_gen = generation;
@@ -15062,7 +15065,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      front.fresh_exprs = front.ast.exprs.len();
      if (old_ast.exprs.len() > 20_000 || old_kept.iter().any(Option::is_some)) && caches.persistent {
          // Nested token trees in the Ast drop recursively; use the
-@@ -2461,7 +2701,7 @@ fn resolved_setup(
+@@ -2461,7 +2704,7 @@ fn resolved_setup(
      let hashes = body_hashes.clone();
      let scan_of = |_: &Front, i: usize| (hashes[i], lines[i]);
      let (changed, mention_only, const_fn_changed) =
@@ -15071,7 +15074,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              Ok(c) => c,
              Err(e) => {
                  front.env_hash = None;
-@@ -2552,10 +2792,425 @@ fn location_path(p: &str, library: &Path, display_root: Option<&Path>, client: &
+@@ -2552,10 +2795,425 @@ fn location_path(p: &str, library: &Path, display_root: Option<&Path>, client: &
  }
  
  pub fn compile(req: &Request, session: &mut Session) -> Response {
@@ -15498,7 +15501,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              stderr: format!(
                  "error: internal: request routed to the wrong session\n  request: {}\n  session: {}\n",
                  req.session.describe(),
-@@ -2563,16 +3218,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2563,16 +3221,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              ),
              code: 3,
              ..Default::default()
@@ -15537,7 +15540,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      }
      // Lust links for the host target only (tcc). A named non-host triple
      // is a clear error for a link, not a host binary under a foreign
-@@ -2591,23 +3264,29 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2591,23 +3267,29 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // product; no link runs).
      let cc_build = req.cc && (triple.is_empty() || crate::resolve::cfg::CfgEnv::is_release_target(triple));
      if foreign && !foreign_check && !cc_build && req.emit_c.is_none() {
@@ -15573,7 +15576,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      let crate_ids = session.crate_ids();
      // Open the disk cache once per session and seed slot assignment from
      // the stored manifest, so a restarted daemon gives every fn the slot
-@@ -2643,11 +3322,16 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2643,11 +3325,16 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      }
      let session_key = session.key.clone();
      session.front.client = client_view(req);
@@ -15591,7 +15594,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      t.lap("read");
  
      // Resolver routing (W-RESOLVE): a manifest-selected crate, or a root
-@@ -2670,7 +3354,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2670,7 +3357,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      } else {
          crate::resolve::worklist::route_root_std(&src, &front.interner, true)
      };
@@ -15600,7 +15603,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      let route_std_mods = req.session.krate.manifest_path.is_none().then_some(std_mods);
      if front.resolved_crate && !wants_resolver {
          front.ast = Arc::default();
-@@ -2719,16 +3403,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2719,16 +3406,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      if needs.any() {
          match splice_std(&mut src, std_cache, needs) {
              Ok(sp) => (std_ranges, std_routes, std_methods) = (sp.ranges, sp.routes, sp.methods),
@@ -15622,7 +15625,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          }
      } else {
      // Lex and scan in chunks of whole items, in parallel. Only the region an edit touched is
-@@ -2849,6 +3535,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2849,6 +3538,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              if old_len == 0 { LineIndex::new(&src) } else { map.lines(ROOT_FILE).splice(&src, region_start, region_end_old, region_end) };
          map.set_file(ROOT_FILE, &path, lines, &src);
      }
@@ -15632,7 +15635,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      let mut ranges: Vec<(usize, usize)> = kept_front.iter().map(|c| (c.start, c.start + c.text.len())).collect();
      let headers = if region_start == 0 && region_end == src.len() { fresh_headers.as_deref() } else { None };
      let middle =
-@@ -2873,7 +3562,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2873,7 +3565,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // A macro error in a chunk is the answer, not a lexing fallback.
      if let Some(Err(d)) = fresh.iter().find(|l| matches!(l, Err(d) if d.code.starts_with("L08"))) {
          let mut d = d.clone();
@@ -15641,7 +15644,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      }
      let split_inner_attr = ranges.len() > 1
          && (reused.iter().flatten().any(|c| c.inner_attr) || fresh.iter().flatten().any(|&(_, _, _, inner_attr)| inner_attr));
-@@ -2889,7 +3578,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -2889,7 +3581,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          // file has an inner attribute (`has_inner_attr`): lex the whole file. Its error is the
          // answer; if it lexes, compile as one chunk. Never panic.
          match lexer::lex(&src, ROOT_FILE, 0, &front.interner).and_then(|l| expand_tokens(front, l, &req.file, &src, test_mode, req.session.profile, &req.session)) {
@@ -15650,7 +15653,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              Ok((whole, deps)) => {
                  let mut sc = scan::scan(&whole);
                  fold_fn_text(&mut sc, &whole, &src);
-@@ -3072,7 +3761,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3072,7 +3764,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                      front.chunks[fn_at[i].0].items = None;
                  }
                  front.chunks_blanked = true;
@@ -15659,7 +15662,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              }
              for (&i, (body_ast, body, exprs, pats)) in changed.iter().zip(parsed) {
                  let before = (front.ast.exprs.len() as u32, front.ast.pats.len() as u32, front.ast.blocks.len() as u32);
-@@ -3145,7 +3834,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3145,7 +3837,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          if let Some(Err(d)) = parsed.iter().find(|p| p.is_err()) {
              let d = d.clone();
              front.chunks_blanked = old_len > 0;
@@ -15668,7 +15671,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          }
          let mut new_asts: FxMap<usize, Ast> = todo.iter().copied().zip(parsed.into_iter().map(|p| p.unwrap())).collect();
          // Splice every per-chunk list in chunk order: a re-parsed chunk
-@@ -3217,11 +3906,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3217,11 +3909,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          Arc::make_mut(&mut front.ast).items = items;
          Arc::make_mut(&mut front.ast).stmt_items = stmt_items;
          Arc::make_mut(&mut front.ast).inner_attrs = inner_attrs;
@@ -15682,7 +15685,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              }
          }
      } else {
-@@ -3255,25 +3944,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3255,25 +3947,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                      Ok((w, _deps)) => w,
                      Err(mut d) => {
                          front.env_hash = None;
@@ -15712,7 +15715,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              }
          }
      };
-@@ -3335,6 +4024,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3335,6 +4027,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // slots. Body hashes do not hold the fn's line, so a shift does not move it.
      let const_fns = {
          let mut h = crate::intern::FxHasher::default();
@@ -15726,7 +15729,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          for (i, &(item, sub)) in front.fn_loc.iter().enumerate().take(fn_count) {
              if fn_def_at(&front.ast, item, sub).qual.is_const {
                  std::hash::Hash::hash(&(i, body_hashes_all.get(i)), &mut h);
-@@ -3567,6 +4263,19 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3567,6 +4266,19 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Template check errors from the kept program are collect's errors
      // (`gen_reuse.template_errors` counts them).
      let collect = |front: &mut Front, caches: &mut Caches| {
@@ -15746,7 +15749,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          collect::collect_reuse(
              front.ast.clone(),
              front.interner.clone(),
-@@ -3666,7 +4375,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3666,7 +4378,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              front.last_visits.clear();
              visits.render(&mut front.last_visits);
              log_visits(&front.last_visits);
@@ -15755,7 +15758,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          }
      };
      // Every body of a generic program rechecks when the trait system
-@@ -3726,6 +4435,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3726,6 +4438,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      program.record_reads = caches.persistent;
      program.unwind = !session_key.profile.panic_abort;
      program.overflow_checks = session_key.profile.overflow_checks;
@@ -15765,7 +15768,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      program.debug_assertions = session_key.profile.debug_assertions;
      // Unwind tables need a C compiler with -fexceptions and a C++ driver, never tcc: a
      // release driver build uses them, one-shot or from a persistent session such as a
-@@ -3734,8 +4446,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3734,8 +4449,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // build ignores the variable: it would link that C without the C++ unit, and
      // catch_unwind would return Ok after a panic (rel-opt).
      let tables_env = std::env::var("LUST_UNWIND_TABLES").ok();
@@ -15778,7 +15781,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              tables_env.as_deref() != Some("0")
          } else {
              !caches.persistent && req.emit_c.is_some() && tables_env.as_deref() == Some("1")
-@@ -3757,11 +4472,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3757,11 +4475,11 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
                  None => {
                      front.env_hash = None;
@@ -15792,7 +15795,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
                  }
              }
          }
-@@ -3772,7 +4487,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3772,7 +4490,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      if program.fns.len() < fn_count {
          // The scanner and the parser disagree (only possible with unusual syntax). Start over.
          front.env_hash = None;
@@ -15801,7 +15804,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      }
      // Mono instance slots (docs/ARCH.md section 4.2; W-TRAITS-CORE
      // through W-DRIVER): collect appends materialized instances
-@@ -3790,7 +4505,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -3790,7 +4508,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              let disk = program.disk_id(LocalDefId(i as u32));
              if let Err(c) = def::insert_path(&mut front.slot_paths, disk, &format!("instance#{}", disk.hash.0)) {
                  front.env_hash = None;
@@ -15810,7 +15813,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              }
              let slot = match front.slot_of.get(&disk) {
                  Some(&slot) => slot,
-@@ -4040,7 +4755,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4040,7 +4758,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  continue;
              }
              let s = slot(i);
@@ -15821,7 +15824,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
                  continue;
              }
              let Some(Some(cached)) = caches.slot_ir.get(s) else {
-@@ -4054,12 +4771,15 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4054,12 +4774,15 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              };
              let moved = cached.slot_at_gen != s as u32
                  || cached.used_at_gen.iter().any(|(disk, at_gen)| front.slot_of.get(disk) != Some(at_gen));
@@ -15840,7 +15843,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
                  super::ir_cache::rebuild(&program, cached, LocalDefId(i as u32))
              } else {
                  None
-@@ -4068,6 +4788,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4068,6 +4791,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  Some(body) if super::ir_cache::ir_fingerprint(&program, &body, &map, scan_of(front, i).1) == cached.ir_fp => {
                      reemit.push((i, body))
                  }
@@ -15851,7 +15854,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
                  _ => reemit_failed.push(i),
              }
          }
-@@ -4081,9 +4805,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4081,9 +4808,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // switches, debug info, unwind tables) makes every slot's C again, as a one-shot build
      // does: its slot cache holds C of the other form (a front image saved by a tcc build,
      // then a release driver build). A check makes no C and keeps the key.
@@ -15868,7 +15871,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          if caches.codegen_key != key {
              caches.codegen_key = key;
              caches.has_out.iter_mut().for_each(|h| *h = false);
-@@ -4091,12 +4820,26 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4091,12 +4823,26 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              caches.glue = GlueSet::default();
              caches.objects = None;
          }
@@ -15896,7 +15899,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      }
      // The instance Adt ids this build generates C under, and whether one
      // names another instance than in the C made since the last full
-@@ -4285,28 +5028,69 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4285,28 +5031,69 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // A one-shot check needs no IR after borrowck: dropping each body on
      // its worker lets the allocator reuse the memory for the next body,
      // instead of touching fresh pages for every function.
@@ -15967,7 +15970,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              (Some(body), errs)
          });
          let body = body.filter(|_| keep_bodies).map(|mut b| {
-@@ -4315,6 +5099,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4315,6 +5102,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          });
          (body, errs)
      });
@@ -15978,7 +15981,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      let mut diags: Vec<Diag> = Vec::new();
      for (k, &i) in work.iter().enumerate() {
          caches.ok[slot(i)] = results[k].1.is_empty();
-@@ -4350,6 +5138,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4350,6 +5141,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              stored.verified[mode_at] = verified;
              caches.slot_reads[slot(i)] = Some(stored);
          }
@@ -15992,7 +15995,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          diags.extend(results[k].1.iter().cloned());
      }
      // rustc stops before monomorphization once a pre-mono check fails, so an
-@@ -4366,14 +5161,77 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4366,14 +5164,77 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // A lust file is a bin crate, so check needs `main` too, as `rustc --emit=metadata`
      // does. `lust test` sets `harness`: it adds a generated `main` after this check.
      // A Cargo lib target (`--lib`) is a lib crate: rustc needs no `main` there.
@@ -16071,7 +16074,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      let leak_at_exit = caches.leak_at_exit;
      if !diags.is_empty() {
          // The visits line for tests and logs only: an error answer must
-@@ -4396,10 +5254,174 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4396,10 +5257,174 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
              }
          }
@@ -16247,7 +16250,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          // The answer, before the timing and stats lines, for a no-op
          // check of the same request to reuse.
          if let Some(fp) = check_fp {
-@@ -4446,10 +5468,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4446,10 +5471,34 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          return resp;
      }
  
@@ -16282,7 +16285,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      // Each fn's base line: cgen stores its line numbers relative to it
      // and the main unit adds each slot's base back, so a reused body's
      // C stays right when its source text moves. An instance's base is
-@@ -4471,8 +5517,16 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4471,8 +5520,16 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      let line_base_of = |_: &Front, i: usize| -> u32 { line_bases.get(i).copied().unwrap_or(0) };
      // Release C (driver/release_c.rs): content-addressed names, set as cgen's naming
      // context around every step that prints C.
@@ -16300,7 +16303,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      // A release C build to the release driver streams its cc step (`cc::Stream`): each unit the
      // assembly makes compiles from the time its text exists. Not with --emit-c nor LLVM units.
      // The stream starts on a thread of its own while codegen runs (its compiler check and warm
-@@ -4495,10 +5549,28 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4495,10 +5552,28 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // FnOuts share their extern declarations.
      let layout_tag = cgen::layout_phase();
      cgen::clear_extern_pool();
@@ -16330,7 +16333,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              })
          })
      })
-@@ -4519,7 +5591,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4519,7 +5594,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Cached IR serves only the slot-moved re-emit, which runs only in a
      // program with no generics: a generic program caches none (on tsgo it
      // was 1.5 GB of a daemon session, made serially per generated body).
@@ -16339,7 +16342,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      // The stable id of each fn whose slot the new C prints (`FnOut::used`),
      // by slot: the pairs below are the next renumber's re-emit trigger.
      let mut wanted = vec![false; if keep_ir { front.slot_of.len() } else { 0 }];
-@@ -4552,10 +5624,22 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4552,10 +5627,22 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          caches.out[s] = out;
          caches.has_out[s] = true;
          dirty_slots.push(s);
@@ -16363,7 +16366,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      // LUST_CHECK_GENREUSE=1 (genreuse_oracle.rs): every concrete body a release C build keeps
      // is checked, lowered and generated again without reuse (nothing stored), and its C must
      // equal the kept C. Release C names are content-addressed; dev C names a vtable by a
-@@ -4602,7 +5686,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4602,7 +5689,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // a daemon keeps units smaller, about four per core, so a warm
      // edit recompiles little code.
      let covered = caches.groups.last().map_or(0, |g| g.end);
@@ -16375,7 +16378,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          let sizes: Vec<usize> = caches.out.iter().map(FnOut::code_len).collect();
          if caches.unit_bytes == 0 {
              let cores = crate::pool::threads().max(1);
-@@ -4681,6 +5768,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4681,6 +5771,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      }
      let glue_changed = shared_changed || regenerated || statics_changed;
      t.lap("codegen (par)");
@@ -16390,7 +16393,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      // Nothing reads the IR after codegen. A one-shot build leaks it at exit
      // (`leak_at_exit`), but on a large program it is the largest block
      // alive at the peak (ts-rust's bins: about 2.4 GB of 9.4 GB, through
-@@ -4718,7 +5813,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4718,7 +5816,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      const SHARD_RECORD: &str = "glue shard ";
      let fn_units: Vec<usize> = (0..groups.len()).map(|g| g + FIRST_FN_UNIT).collect();
      let dirty_fn_units: Vec<usize> = (0..groups.len()).filter(|&g| dirty_groups[g]).map(|g| g + FIRST_FN_UNIT).collect();
@@ -16404,7 +16407,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      // Instance slots take their template's line: cgen stores an
      // instance's panic lines relative to it (see `line_base_of`).
      let mut slot_lines = vec![0u32; n_slots];
-@@ -4751,7 +5851,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4751,7 +5854,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // rebuilds and the base
      // relinks over the existing unit objects. Unrelated units keep
      // their objects, in the session and in the disk unit cache.
@@ -16420,7 +16423,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      let cap_grown = n_slots > caches.table_cap;
      if fresh_base || cap_grown {
          caches.table_cap = n_slots * 2 + 64;
-@@ -4760,7 +5867,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4760,7 +5870,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          caches.base_units = groups.len();
      }
      let table_dirty = cap_grown || groups.len() != caches.base_units;
@@ -16431,7 +16434,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      let dir = caches.obj_dir.clone();
      let base_obj = |u: usize| dir.join(format!("u{u}.o"));
      let overlay_obj = |u: usize| dir.join(format!("o{u}.o"));
-@@ -4829,6 +5938,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4829,6 +5941,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // Release C's fn units, cut beside the statics unit, the glue shard cut and B1's
      // fingerprints (below); `rgroups` after the assembly.
      let rg_cell: std::sync::OnceLock<Vec<(String, Vec<usize>)>> = std::sync::OnceLock::new();
@@ -16440,7 +16443,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      let cut_fn_units = |names: &cgen::names::Names| {
          let mut file = vec![String::new(); caches.out.len()];
          let mut line = vec![0u32; caches.out.len()];
-@@ -4839,12 +5950,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4839,12 +5953,14 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  *l = line_base_of(front, i);
              }
          }
@@ -16458,7 +16461,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          3 => cgen::table_unit(caches.table_cap, &fn_units),
          LOC_UNIT => cgen::loc_unit(&files, &slot_lines),
          g => {
-@@ -4853,7 +5966,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -4853,7 +5969,13 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      };
      // Release C: whether fn bodies are LLVM IR (cgen/ll.rs), and B1's switches.
@@ -16473,7 +16476,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      // B1 (`cgen::record`): each C fn unit records the pieces it is made of and what it
      // read, and the next build sets the record against its program
      // (`Caches::unit_records`). A session that keeps its caches (a daemon, a front
-@@ -5007,7 +6126,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5007,7 +6129,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              let assemble = |u: usize, inl: &[Vec<usize>], c_refs: Option<&cgen::ll::CRefs>, copy_hot: Option<&cgen::CopyHot>| {
                  let t = Instant::now();
                  let (c, helpers) = cgen::in_layout_phase(asm_tag, || cgen::names::with(rn, || match u {
@@ -16482,7 +16485,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
                      1 => match super::release_c::statics_bytes() {
                          0 => (adapt(cgen::names::statics_unit(&program, &caches.glue), &Default::default()), String::new()),
                          target => {
-@@ -5023,7 +6142,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5023,7 +6145,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                              (adapt(index, &Default::default()), String::new())
                          }
                      },
@@ -16491,7 +16494,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
                      3 => {
                          let rg = rg_cell.get().expect("the fn units are cut before unit 3");
                          (super::release_c::table_unit(&rg.iter().filter(|(_, s)| s.contains(&(main_slot as usize))).map(|(r, _)| r.clone()).collect::<Vec<_>>()), String::new())
-@@ -5037,7 +6156,20 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5037,7 +6159,20 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                          if b1_record {
                              cgen::record::open();
                          }
@@ -16513,7 +16516,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
                          if b1_record {
                              let rec = cgen::record::close(&c);
                              b1_records.lock().unwrap_or_else(|e| e.into_inner()).push((g - FIRST_FN_UNIT, rec));
-@@ -5291,7 +6423,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5291,7 +6426,9 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                          if k < n_early {
                              Ok(assemble(first[k], &[], None, None))
                          } else {
@@ -16524,7 +16527,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
                          }
                      })
                      .into_iter()
-@@ -5329,7 +6463,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5329,7 +6466,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  b1_skipped.extend(shard_made.iter().map(|&(_, skipped)| skipped));
                  b1_ms[3] = t_clean.elapsed().as_secs_f64() * 1e3 - b1_ms[2];
                  asm_ms[2] = t_asm.elapsed().as_secs_f64() * 1e3;
@@ -16533,7 +16536,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
                      // The C units, glue shards and statics parts are made this build; each fn's C was read when
                      // its FnOut was made (`FnOut::ll_c_refs`; a C body's `text` is read here).
                      let statics_now = statics_out.lock().unwrap_or_else(|e| e.into_inner());
-@@ -5617,7 +6751,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5617,7 +6754,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      };
      let rgroups = rg_cell.into_inner();
      // The LLVM backend (cgen/ll.rs) wrote `.ll` companions: only cc.rs builds them.
@@ -16542,7 +16545,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      // The units the link takes after 1..4: release C has its own fn units, glue shards and
      // statics parts.
      let link_fn_units: Vec<usize> = match &rgroups {
-@@ -5656,7 +6790,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5656,7 +6793,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              return Response { code: 0, ..Default::default() };
          }
      }
@@ -16551,7 +16554,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          return Response {
              stderr: "error: LUST_RELEASE_BACKEND=llvm builds through the release driver (`lust build --release --target <triple>`) or with --emit-c\n".into(),
              code: 2,
-@@ -5671,7 +6805,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5671,7 +6808,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // frozen, so a clean unit's C is the same as last time and its object
      // comes from the cache. Overlays do not exist here: every build emits
      // the base form of each unit.
@@ -16560,7 +16563,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          // The release driver returns before the visits line at the end: its log line is here
          // (front-check's path coverage).
          front.last_visits.clear();
-@@ -5688,7 +6822,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5688,7 +6825,10 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
                  }
              }
          }
@@ -16572,7 +16575,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              // Release C (`LUST_RELEASE_C=1`) already holds the content-addressed units.
              let mut all: Vec<(String, String)> = if rgroups.is_some() {
                  // An LLVM companion keeps its `.ll` name (cc.rs pairs it with its C unit). The
-@@ -5749,8 +6886,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5749,8 +6889,12 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          {
              let _ = writeln!(resp.stderr, "b1: {l}");
          }
@@ -16586,7 +16589,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              // A build that leaks at exit leaks the unit texts too (they moved out of `units`).
              if leak_at_exit {
                  std::mem::forget(all);
-@@ -5807,6 +6948,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5807,6 +6951,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // this check keeps that a pin, not a hope.
      if let Some(run_args) = &req.run_args
          && !caches.persistent
@@ -16594,7 +16597,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          && fresh_base
          && groups.len() == 1
          && !req.debug
-@@ -5837,7 +6979,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5837,7 +6982,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
      }
      // Disk unit objects key on each unit's full C text (see cache.rs):
@@ -16603,7 +16606,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      // compiler, so a hit can never serve an object whose C differs. The
      // C is already built here for every unit in `todo`, so the key costs
      // one hash per unit.
-@@ -5847,7 +6989,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5847,7 +6992,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
      let keys: Vec<Option<String>> = match &disk_cache {
@@ -16612,7 +16615,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          None => vec![None; units.len()],
      };
      // The units move into the miss list, and their C is freed before the
-@@ -5866,7 +7008,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5866,7 +7011,7 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              miss_keys.push(key);
          }
      }
@@ -16621,7 +16624,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          caches.objects = None;
          return Response { stderr: format!("error: {e}\n"), code: 3, ..Default::default() };
      }
-@@ -5883,10 +7025,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5883,10 +7028,18 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      caches.objects = Some(req.debug);
      t.lap("tcc compile");
      let all_base: Vec<PathBuf> = [1, 2, 3, LOC_UNIT].into_iter().chain(link_fn_units.iter().copied()).map(base_obj).collect();
@@ -16642,7 +16645,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      } else {
          // The base library lives in a persistent dir under a content name
          // (see `resolve_base_dir`): the executable loads it by absolute
-@@ -5901,18 +7051,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5901,18 +7054,31 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
          }
          let base = if rebuild_base {
              caches.base_gen += 1;
@@ -16683,7 +16686,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
                      install_base(&tmp, &base_dir.join(&soname))?;
                      if !caches.base_files.contains(&soname) {
                          caches.base_files.push_back(soname);
-@@ -5922,24 +7085,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5922,24 +7088,25 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
              if built.is_err() {
                  let _ = std::fs::remove_file(&tmp);
              }
@@ -16715,7 +16718,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
              built
          } else {
              Ok(())
-@@ -5958,8 +7122,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
+@@ -5958,8 +7125,8 @@ pub fn compile(req: &Request, session: &mut Session) -> Response {
      // a small grace count while no known output file still references them. A binary the user
      // kept keeps its base; one that was overwritten or deleted does not. A running program
      // keeps its mapped copy after unlink.
@@ -16726,7 +16729,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          if let Some(base_dir) = caches.base_dir.clone() {
              record_base_user(&base_dir, &soname, &req.out);
          }
-@@ -6034,7 +7198,7 @@ mod tests {
+@@ -6034,7 +7201,7 @@ mod tests {
      /// is installed, and a workspace file relative to the workspace root.
      #[test]
      fn location_paths_do_not_hold_the_install_path() {
@@ -16735,7 +16738,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
          let at = |lust: &str, p: &str| location_path(&format!("{lust}{p}"), &Path::new(lust).join("library"), Some(Path::new("/ws")), &client);
          for lust in ["/opt/lust", "/home/u/tools/lust-0.2"] {
              assert_eq!(at(lust, "/library/deps/bumpalo/src/lib.rs"), "library/deps/bumpalo/src/lib.rs");
-@@ -6058,6 +7222,66 @@ mod tests {
+@@ -6058,6 +7225,66 @@ mod tests {
          panic!("{}: still busy", bin.display())
      }
  
@@ -16802,7 +16805,7 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      /// The base sweep never deletes a live owner's base (it may be a live
      /// session's current base, found by fuzz seed 7 multi when a guard
      /// session's first-build sweep deleted the warm session's base), but
-@@ -6417,10 +7641,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
+@@ -6417,10 +7644,547 @@ fn main() { println!(\"{}\", f0() + 5i64.d()); }
              max_errors: 20,
              run_args: None,
              harness: false, cc: false,
@@ -25379,7 +25382,7 @@ index c4b23e007d746b984e392919dcf1bc9bc87a265e..95388151c9549970f5d6266ffbc45cdb
 +    comma_pieces(trees).iter().any(|piece| lint_path(piece, interner).as_deref() == Some("unsafe_code"))
 +}
 diff --git a/src/protocol.rs b/src/protocol.rs
-index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2a16f4011 100644
+index 504b467a9d240272c85f999b59f57a5d52b3cd4e..422cf10028470f6f906d356a157f26dd4b9f29da 100644
 --- a/src/protocol.rs
 +++ b/src/protocol.rs
 @@ -6,7 +6,7 @@
@@ -25548,11 +25551,12 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
      let mut features = flags.features;
      sort_features(&mut features);
      key.features = features;
-@@ -625,6 +685,22 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
+@@ -625,6 +685,23 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
      let (mut release, mut profile, mut rustc) = (false, None, false);
      let mut max_errors = 20usize;
      let mut crate_flags = CrateFlags::default();
 +    let (mut library_name, mut library_metadata, mut library_extra, mut library_cwd) = (None,None,None,None);
++    let mut target_features = Vec::new();
 +    let (mut library_cfg, mut library_check_cfg, mut library_search) = (Vec::new(),Vec::new(),Vec::new());
 +    let mut library_external = Vec::new();
 +    let mut executable_artifacts = false;
@@ -25571,7 +25575,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
      // Every --target named, in order. One builds a session; several are
      // the release driver's list and build one session each.
      let mut targets: Vec<String> = Vec::new();
-@@ -652,6 +728,37 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
+@@ -652,6 +729,38 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
      }
      while let Some(a) = it.next() {
          match a.as_str() {
@@ -25579,6 +25583,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
 +            "--lustr-library-metadata" if library_metadata.is_none() => library_metadata = Some(it.next()?.clone()),
 +            "--lustr-library-extra-filename" if library_extra.is_none() => library_extra = Some(it.next()?.clone()),
 +            "--lustr-library-cwd" if library_cwd.is_none() => library_cwd = Some(PathBuf::from(it.next()?)),
++            "--lustr-library-target-feature" => target_features.push(it.next()?.clone()),
 +            "--lustr-library-cfg" => library_cfg.push(it.next()?.clone()),
 +            "--lustr-library-check-cfg" => library_check_cfg.push(it.next()?.clone()),
 +            "--lustr-library-search" => library_search.push(PathBuf::from(it.next()?)),
@@ -25609,12 +25614,12 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
              "--json" => json = true,
              "--timings" => timings = true,
              "-g" => debug = true,
-@@ -696,6 +803,12 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
+@@ -696,6 +805,12 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
      if file.as_os_str().is_empty() {
          return None;
      }
 +    let library_supplied = library_name.is_some() || library_metadata.is_some() || library_extra.is_some() || library_cwd.is_some()
-+        || !library_cfg.is_empty() || !library_check_cfg.is_empty() || !library_search.is_empty() || !library_external.is_empty()
++        || !target_features.is_empty() || !library_cfg.is_empty() || !library_check_cfg.is_empty() || !library_search.is_empty() || !library_external.is_empty()
 +        || edition != Edition::Rust2024 || emit_object
 +        || executable_artifacts || standalone || single_codegen_unit || thin_lto || executable_test || custom_test || !executable_dependencies.is_empty()
 +        || library_debug_supplied || library_opt.is_some() || library_options != LibraryOptions::default();
@@ -25622,7 +25627,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
      let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
      // Release and the rustc oracle are build/check-only, with no extra lust flags.
      // Crate-selection flags are lust dev flags today: reject them there rather
-@@ -756,6 +869,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
+@@ -756,6 +871,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
                  run_args: None,
                  harness: false,
                  cc: true,
@@ -25630,7 +25635,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
                  client: Client::current(&typed),
              });
          }
-@@ -781,7 +895,14 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
+@@ -781,7 +897,14 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
      if let Some(p) = crate_flags.manifest_path.take() {
          crate_flags.manifest_path = Some(abs(&p));
      }
@@ -25645,14 +25650,14 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
      if let Some(abort) = panic_abort {
          session.profile.panic_abort = abort;
      }
-@@ -791,6 +912,32 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
+@@ -791,6 +914,32 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
      if let Some(on) = debug_assertions {
          session.profile.debug_assertions = on;
      }
 +    if library_supplied {
 +        if !executable_artifacts && !executable_dependencies.is_empty() { return None; }
 +        let key = LibraryKey {edition, emit_object, crate_name:library_name?, metadata:library_metadata?, extra_filename:library_extra?,
-+            source_path:file.clone(), working_directory:library_cwd?, cfg:library_cfg, check_cfg:library_check_cfg, search_paths:library_search, external:library_external,
++            source_path:file.clone(), working_directory:library_cwd?, target_features, cfg:library_cfg, check_cfg:library_check_cfg, search_paths:library_search, external:library_external,
 +            executable_dependencies:executable_artifacts.then_some(executable_dependencies),
 +            standalone, optimization:library_opt.unwrap_or_default(), single_codegen_unit, thin_lto, custom_test,
 +            sdk_receipt:library_contract::SDK_RECEIPT.into()};
@@ -25678,7 +25683,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
      let req = Request {
          cmd: if cmd == "check" { Cmd::Check } else { Cmd::Build },
          session,
-@@ -803,6 +950,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
+@@ -803,6 +952,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
          max_errors,
          run_args: if run { Some(run_args.clone()) } else { None },
          harness: false, cc: false,
@@ -25686,13 +25691,20 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
          client: Client::current(&typed),
      };
      Some(Invocation::Compile { req, run, args: run_args })
-@@ -909,8 +1057,64 @@ pub fn encode(r: &Request) -> Vec<u8> {
+@@ -909,8 +1059,71 @@ pub fn encode(r: &Request) -> Vec<u8> {
      path_field(&mut out, s.krate.manifest_path.as_deref());
      put_field(&mut out, s.krate.target_kind.as_bytes());
      put_field(&mut out, s.krate.target_name.as_bytes());
 +    put_field(&mut out, if s.krate.target_explicit { b"1" } else { b"0" });
      path_field(&mut out, Some(&s.krate.root));
      put_field(&mut out, s.target_triple.as_bytes());
++    // Preserve the legacy frame for baseline requests. Older daemons
++    // reject tag 8 before interpreting any extended request as a baseline.
++    if let Some(key) = &s.library && !key.target_features.is_empty() {
++        put_field(&mut out, b"8");
++        put_field(&mut out, key.target_features.len().to_string().as_bytes());
++        for feature in &key.target_features { put_field(&mut out, feature.as_bytes()); }
++    }
 +    put_field(&mut out, match &s.library {
 +        Some(library) if library.standalone && !library.is_executable() => b"7",
 +        Some(library) if library.standalone => b"5",
@@ -25751,7 +25763,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
      for f in &s.features {
          put_field(&mut out, f.as_bytes());
      }
-@@ -951,8 +1155,78 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
+@@ -951,8 +1164,86 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
      let manifest = get_field(r)?;
      let target_kind = text(get_field(r)?)?;
      let target_name = text(get_field(r)?)?;
@@ -25763,8 +25775,16 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
      let root = path(get_field(r)?);
      let target_triple = text(get_field(r)?)?;
 +    let mut library_options = LibraryOptions::default();
-+    let library = match get_field(r)?.as_slice() {
-+        b"0" => None,
++    let mut mode = get_field(r)?;
++    let mut target_features = Vec::new();
++    if mode == b"8" {
++        let count: usize = text(get_field(r)?)?.parse().ok()?;
++        if !(1..=64).contains(&count) { return None; }
++        for _ in 0..count { target_features.push(text(get_field(r)?)?); }
++        mode = get_field(r)?;
++    }
++    let library = match mode.as_slice() {
++        b"0" if target_features.is_empty() => None,
 +        mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6" | b"7") => {
 +            let crate_name=text(get_field(r)?)?; let metadata=text(get_field(r)?)?;
 +            let extra_filename=text(get_field(r)?)?; let sdk_receipt=text(get_field(r)?)?;
@@ -25819,7 +25839,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
 +            let standalone = matches!(mode, b"5" | b"7");
 +            if custom_test && f[5] != "1" { return None; }
 +            if standalone && (f[5] == "1" || !manifest.is_empty()) { return None; }
-+            let library=LibraryKey{edition,emit_object,crate_name,metadata,extra_filename,source_path,working_directory,cfg,check_cfg,search_paths,external,executable_dependencies,standalone,optimization,single_codegen_unit,thin_lto,custom_test,sdk_receipt};
++            let library=LibraryKey{edition,emit_object,crate_name,metadata,extra_filename,source_path,working_directory,target_features,cfg,check_cfg,search_paths,external,executable_dependencies,standalone,optimization,single_codegen_unit,thin_lto,custom_test,sdk_receipt};
 +            if !library.valid() || !library.valid_output(&out, f[0] == "check", library_options) || library.source_path!=file
 +                || target_triple!=library_contract::TARGET || target_kind!=library.target_kind()
 +                || !library.matches_target_name(&target_name) || !matches!(f[0], "build" | "check") {return None;}
@@ -25830,7 +25850,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
      // A feature count this large is a bad request, not a loop to run.
      let n_features: usize = f[11].parse().ok()?;
      if n_features > 4096 {
-@@ -982,11 +1256,13 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
+@@ -982,11 +1273,13 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
      Some(Request {
          cmd: if f[0] == "check" { Cmd::Check } else { Cmd::Build },
          session: SessionKey {
@@ -25844,7 +25864,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
                  root,
                  test: f[5] == "1",
              },
-@@ -1006,12 +1282,17 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
+@@ -1006,12 +1299,17 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
          max_errors: f[4].parse().ok()?,
          run_args: None,
          harness: false, cc: false,
@@ -25863,7 +25883,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
  }
  
  /// The whole answer to a request of another build: a head no client takes
-@@ -1020,37 +1301,78 @@ pub fn write_other_build(w: &mut impl Write) -> std::io::Result<()> {
+@@ -1020,37 +1318,78 @@ pub fn write_other_build(w: &mut impl Write) -> std::io::Result<()> {
      write!(w, "- - - {}\n", build_id())
  }
  
@@ -25971,7 +25991,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
  }
  
  /// Prints a response. For `run`, runs the program after a successful build. Never returns.
-@@ -1331,9 +1653,49 @@ fn cargo_target_dir(manifest: &Path) -> Option<PathBuf> {
+@@ -1331,9 +1670,49 @@ fn cargo_target_dir(manifest: &Path) -> Option<PathBuf> {
      Some(PathBuf::from(text[at..end].replace("\\\\", "\\")))
  }
  
@@ -26021,7 +26041,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
  pub fn run_release(file: &Path, out: Option<&Path>, profile: Option<&str>, debug: bool, net: CargoNet) -> ! {
      let profile = profile.unwrap_or("release");
      let dev = profile == "dev";
-@@ -1408,12 +1770,18 @@ pub fn run_release(file: &Path, out: Option<&Path>, profile: Option<&str>, debug
+@@ -1408,12 +1787,18 @@ pub fn run_release(file: &Path, out: Option<&Path>, profile: Option<&str>, debug
      exit_with(status);
  }
  
@@ -26040,7 +26060,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
  pub fn run_rustc_check(file: &Path) -> ! {
      let obj = std::env::temp_dir().join(format!("lust-rustc-check-{}.o", std::process::id()));
      eprintln!("lust: checking with rustc (oracle): rustc --edition 2024 --emit=obj {}", file.display());
-@@ -1461,6 +1829,150 @@ pub fn daemon_idle() -> Option<std::time::Duration> {
+@@ -1461,6 +1846,150 @@ pub fn daemon_idle() -> Option<std::time::Duration> {
  mod tests {
      use super::*;
  
@@ -26191,7 +26211,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
      fn args(list: &[&str]) -> Vec<String> {
          list.iter().map(|s| s.to_string()).collect()
      }
-@@ -1486,6 +1998,23 @@ mod tests {
+@@ -1486,6 +2015,23 @@ mod tests {
          assert_ne!(k, SessionKey::synthetic(Path::new("/tmp/x/other.rs"), false), "file differs");
      }
  
@@ -26215,7 +26235,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
      /// Two feature selections of one file are two session keys (the S6
      /// routing rule), and flag order or repetition does not make a third.
      #[test]
-@@ -1661,6 +2190,41 @@ mod tests {
+@@ -1661,6 +2207,41 @@ mod tests {
          assert_eq!(read_request(&mut std::io::Cursor::new(other.as_bytes())).err(), Some(ReadError::OtherBuild));
      }
  
@@ -26227,7 +26247,7 @@ index 504b467a9d240272c85f999b59f57a5d52b3cd4e..915099b09d9b835986604e1767619ea2
 +            edition: Edition::Rust2024, emit_object: false,
 +            crate_name: "consumer".into(), metadata: "h".into(), extra_filename: "-h".into(),
 +            source_path: req.file.clone(), working_directory: PathBuf::from("/tmp/x"),
-+            cfg: Vec::new(), check_cfg: Vec::new(), search_paths: Vec::new(),
++            target_features: Vec::new(), cfg: Vec::new(), check_cfg: Vec::new(), search_paths: Vec::new(),
 +            external: vec![ExternMetadata::parse("alpha=/tmp/x/liba-h.rmeta").unwrap(),
 +                           ExternMetadata::parse("zebra=/tmp/x/libz-h.rmeta").unwrap()],
 +            executable_dependencies: None, standalone: false, optimization: OptLevel::None,
@@ -27405,7 +27425,7 @@ index 0000000000000000000000000000000000000000..5d82db493cae392a5c7332be95e0153c
 +    }
 +}
 diff --git a/src/resolve/cfg.rs b/src/resolve/cfg.rs
-index 55a9c568452cde1f283fc02894b4d304b14891cb..39a4d7181544df715c298b703868ec1d686be5b7 100644
+index 55a9c568452cde1f283fc02894b4d304b14891cb..063b6b2ec9f93112788614c56c1c1ffc7bc07bd2 100644
 --- a/src/resolve/cfg.rs
 +++ b/src/resolve/cfg.rs
 @@ -31,6 +31,9 @@ pub const KNOWN_CFG_NAMES: &[&str] = &[
@@ -27480,7 +27500,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..39a4d7181544df715c298b703868ec1d
              ],
              ("x86_64", "windows", _) => &["cmpxchg16b", "fxsr", "sse", "sse2", "sse3"],
              ("aarch64", "windows", _) => &["neon"],
-@@ -191,6 +201,46 @@ impl CfgEnv {
+@@ -191,6 +201,50 @@ impl CfgEnv {
          for f in features {
              env.pair("target_feature", f);
          }
@@ -27492,7 +27512,11 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..39a4d7181544df715c298b703868ec1d
 +        if triple == "x86_64-unknown-linux-gnu" {
 +            env.pair("target_feature", "x87");
 +            env.pair("target_object_format", "elf");
-+            env.flags.insert("target_has_threads".into());
++            for flag in ["target_has_threads", "target_has_atomic", "target_has_atomic_load_store",
++                "target_has_reliable_f16", "target_has_reliable_f16_math",
++                "target_has_reliable_f128", "target_has_reliable_f128_math"] {
++                env.flags.insert(flag.into());
++            }
 +            for width in ["8", "16", "32", "64", "ptr"] {
 +                env.pair("target_has_atomic_load_store", width);
 +            }
@@ -27527,7 +27551,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..39a4d7181544df715c298b703868ec1d
          if !arch.starts_with("wasm") {
              env.flags.insert("target_thread_local".into());
          }
-@@ -207,12 +257,12 @@ impl CfgEnv {
+@@ -207,12 +261,12 @@ impl CfgEnv {
          env
      }
  
@@ -27546,7 +27570,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..39a4d7181544df715c298b703868ec1d
      pub fn is_release_target(triple: &str) -> bool {
          matches!(
              triple,
-@@ -304,7 +354,7 @@ impl CfgEnv {
+@@ -304,7 +358,7 @@ impl CfgEnv {
          let name_of = |trees: &[TokenTree], at: usize| -> Option<(String, Span)> {
              match trees.get(at) {
                  Some(TokenTree::Token(t)) => match t.tok {
@@ -27555,7 +27579,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..39a4d7181544df715c298b703868ec1d
                      Tok::True => Some(("true".into(), t.span)),
                      Tok::False => Some(("false".into(), t.span)),
                      _ => None,
-@@ -355,7 +405,7 @@ impl CfgEnv {
+@@ -355,7 +409,7 @@ impl CfgEnv {
              let value = match trees.get(*pos + 1) {
                  Some(TokenTree::Token(t)) => match t.tok {
                      Tok::Str(i, _) => strings.get(i as usize).cloned().unwrap_or_default(),
@@ -27564,7 +27588,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..39a4d7181544df715c298b703868ec1d
                      _ => String::new(),
                  },
                  _ => String::new(),
-@@ -458,7 +508,7 @@ fn attr_from_trees(trees: &[TokenTree], span: Span, style: crate::ast::AttrStyle
+@@ -458,7 +512,7 @@ fn attr_from_trees(trees: &[TokenTree], span: Span, style: crate::ast::AttrStyle
      let mut i = 0;
      while let Some(TokenTree::Token(t)) = trees.get(i) {
          match t.tok {
@@ -27573,7 +27597,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..39a4d7181544df715c298b703868ec1d
                  path.push(crate::ast::PathSeg::plain(s));
                  i += 1;
                  if matches!(trees.get(i), Some(TokenTree::Token(t2)) if t2.tok == Tok::PathSep) {
-@@ -517,7 +567,8 @@ pub fn outline_cfg_attr_enabled(
+@@ -517,7 +571,8 @@ pub fn outline_cfg_attr_enabled(
                  end += 1;
              }
              let piece = &trees[start..end];
@@ -27583,7 +27607,7 @@ index 55a9c568452cde1f283fc02894b4d304b14891cb..39a4d7181544df715c298b703868ec1d
              if is_cfg
                  && let Some(TokenTree::Delim(_, inner, _)) = piece.get(1)
                  && !env.eval(inner, strings, interner, span)?
-@@ -607,6 +658,26 @@ mod tests {
+@@ -607,6 +662,26 @@ mod tests {
          // Gated even where `any` would not need its value.
          assert_eq!(eval_pred(&env, "any(unix, target_thread_local)").unwrap_err().code, "L0523");
          assert!(eval_pred(&env, "target_has_atomic_primitive_alignment = \"8\"").unwrap());

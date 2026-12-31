@@ -686,6 +686,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     let mut max_errors = 20usize;
     let mut crate_flags = CrateFlags::default();
     let (mut library_name, mut library_metadata, mut library_extra, mut library_cwd) = (None,None,None,None);
+    let mut target_features = Vec::new();
     let (mut library_cfg, mut library_check_cfg, mut library_search) = (Vec::new(),Vec::new(),Vec::new());
     let mut library_external = Vec::new();
     let mut executable_artifacts = false;
@@ -732,6 +733,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
             "--lustr-library-metadata" if library_metadata.is_none() => library_metadata = Some(it.next()?.clone()),
             "--lustr-library-extra-filename" if library_extra.is_none() => library_extra = Some(it.next()?.clone()),
             "--lustr-library-cwd" if library_cwd.is_none() => library_cwd = Some(PathBuf::from(it.next()?)),
+            "--lustr-library-target-feature" => target_features.push(it.next()?.clone()),
             "--lustr-library-cfg" => library_cfg.push(it.next()?.clone()),
             "--lustr-library-check-cfg" => library_check_cfg.push(it.next()?.clone()),
             "--lustr-library-search" => library_search.push(PathBuf::from(it.next()?)),
@@ -804,7 +806,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
         return None;
     }
     let library_supplied = library_name.is_some() || library_metadata.is_some() || library_extra.is_some() || library_cwd.is_some()
-        || !library_cfg.is_empty() || !library_check_cfg.is_empty() || !library_search.is_empty() || !library_external.is_empty()
+        || !target_features.is_empty() || !library_cfg.is_empty() || !library_check_cfg.is_empty() || !library_search.is_empty() || !library_external.is_empty()
         || edition != Edition::Rust2024 || emit_object
         || executable_artifacts || standalone || single_codegen_unit || thin_lto || executable_test || custom_test || !executable_dependencies.is_empty()
         || library_debug_supplied || library_opt.is_some() || library_options != LibraryOptions::default();
@@ -915,7 +917,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     if library_supplied {
         if !executable_artifacts && !executable_dependencies.is_empty() { return None; }
         let key = LibraryKey {edition, emit_object, crate_name:library_name?, metadata:library_metadata?, extra_filename:library_extra?,
-            source_path:file.clone(), working_directory:library_cwd?, cfg:library_cfg, check_cfg:library_check_cfg, search_paths:library_search, external:library_external,
+            source_path:file.clone(), working_directory:library_cwd?, target_features, cfg:library_cfg, check_cfg:library_check_cfg, search_paths:library_search, external:library_external,
             executable_dependencies:executable_artifacts.then_some(executable_dependencies),
             standalone, optimization:library_opt.unwrap_or_default(), single_codegen_unit, thin_lto, custom_test,
             sdk_receipt:library_contract::SDK_RECEIPT.into()};
@@ -1060,6 +1062,13 @@ pub fn encode(r: &Request) -> Vec<u8> {
     put_field(&mut out, if s.krate.target_explicit { b"1" } else { b"0" });
     path_field(&mut out, Some(&s.krate.root));
     put_field(&mut out, s.target_triple.as_bytes());
+    // Preserve the legacy frame for baseline requests. Older daemons
+    // reject tag 8 before interpreting any extended request as a baseline.
+    if let Some(key) = &s.library && !key.target_features.is_empty() {
+        put_field(&mut out, b"8");
+        put_field(&mut out, key.target_features.len().to_string().as_bytes());
+        for feature in &key.target_features { put_field(&mut out, feature.as_bytes()); }
+    }
     put_field(&mut out, match &s.library {
         Some(library) if library.standalone && !library.is_executable() => b"7",
         Some(library) if library.standalone => b"5",
@@ -1163,8 +1172,16 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
     let root = path(get_field(r)?);
     let target_triple = text(get_field(r)?)?;
     let mut library_options = LibraryOptions::default();
-    let library = match get_field(r)?.as_slice() {
-        b"0" => None,
+    let mut mode = get_field(r)?;
+    let mut target_features = Vec::new();
+    if mode == b"8" {
+        let count: usize = text(get_field(r)?)?.parse().ok()?;
+        if !(1..=64).contains(&count) { return None; }
+        for _ in 0..count { target_features.push(text(get_field(r)?)?); }
+        mode = get_field(r)?;
+    }
+    let library = match mode.as_slice() {
+        b"0" if target_features.is_empty() => None,
         mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6" | b"7") => {
             let crate_name=text(get_field(r)?)?; let metadata=text(get_field(r)?)?;
             let extra_filename=text(get_field(r)?)?; let sdk_receipt=text(get_field(r)?)?;
@@ -1219,7 +1236,7 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
             let standalone = matches!(mode, b"5" | b"7");
             if custom_test && f[5] != "1" { return None; }
             if standalone && (f[5] == "1" || !manifest.is_empty()) { return None; }
-            let library=LibraryKey{edition,emit_object,crate_name,metadata,extra_filename,source_path,working_directory,cfg,check_cfg,search_paths,external,executable_dependencies,standalone,optimization,single_codegen_unit,thin_lto,custom_test,sdk_receipt};
+            let library=LibraryKey{edition,emit_object,crate_name,metadata,extra_filename,source_path,working_directory,target_features,cfg,check_cfg,search_paths,external,executable_dependencies,standalone,optimization,single_codegen_unit,thin_lto,custom_test,sdk_receipt};
             if !library.valid() || !library.valid_output(&out, f[0] == "check", library_options) || library.source_path!=file
                 || target_triple!=library_contract::TARGET || target_kind!=library.target_kind()
                 || !library.matches_target_name(&target_name) || !matches!(f[0], "build" | "check") {return None;}
@@ -2198,7 +2215,7 @@ mod tests {
             edition: Edition::Rust2024, emit_object: false,
             crate_name: "consumer".into(), metadata: "h".into(), extra_filename: "-h".into(),
             source_path: req.file.clone(), working_directory: PathBuf::from("/tmp/x"),
-            cfg: Vec::new(), check_cfg: Vec::new(), search_paths: Vec::new(),
+            target_features: Vec::new(), cfg: Vec::new(), check_cfg: Vec::new(), search_paths: Vec::new(),
             external: vec![ExternMetadata::parse("alpha=/tmp/x/liba-h.rmeta").unwrap(),
                            ExternMetadata::parse("zebra=/tmp/x/libz-h.rmeta").unwrap()],
             executable_dependencies: None, standalone: false, optimization: OptLevel::None,

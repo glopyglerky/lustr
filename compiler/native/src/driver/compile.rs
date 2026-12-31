@@ -2335,6 +2335,9 @@ fn resolved_setup(
         (key.krate.root.clone(), user_src.to_string(), crate_ids_default, env, Vec::new(), stem, Vec::new())
     };
     if let Some(library) = &key.library {
+        for feature in &library.target_features {
+            env.pairs.push(("target_feature".into(), feature.clone()));
+        }
         for cfg in &library.check_cfg {
             env.add_check_cfg(cfg);
         }
