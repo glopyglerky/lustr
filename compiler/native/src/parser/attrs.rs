@@ -85,6 +85,7 @@ pub(super) fn check_target(attrs: &[Attr], what: &str, flags: u8, interner: &Int
         }
         let name = interner.get(a.path[0].name);
         let bad = match name {
+            "no_mangle" => flags & T_FN == 0,
             "inline" => flags & (T_FN | T_FIELD) == 0,
             "cold" => flags & T_PARAM != 0,
             // The test harness attributes only warn on wrong item

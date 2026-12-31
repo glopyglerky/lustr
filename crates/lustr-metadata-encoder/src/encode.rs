@@ -278,9 +278,9 @@ pub(crate) fn encode(
         }
         definitions.push((index, hash));
         if link {
-            mappings.push(SymbolMapping { definition: function.definition, rust_def_index: index,
+            mappings.push(SymbolMapping { no_mangle: function.no_mangle, definition: function.definition, rust_def_index: index,
                 rust_def_path_hash: hash, native_symbol: emitted[&function.definition].clone(),
-                rust_symbol: trait_symbol.unwrap_or_else(|| crate::identity::nested_value_symbol(&function.name, input.crate_name, stable_id, receiver, module)), public: function.public });
+                rust_symbol: if function.no_mangle { function.name.clone() } else { trait_symbol.unwrap_or_else(|| crate::identity::nested_value_symbol(&function.name, input.crate_name, stable_id, receiver, module)) }, public: function.public });
         }
     }
 
@@ -549,7 +549,7 @@ pub(crate) fn encode(
             cx.opaque.emit_u8(if function.public { 0 } else { 1 });
             if !function.public { cx.local_def(function.module.map_or(0, |slot| first_module + slot)); }
         });
-        cx.fact("codegen_fn_attrs", index, |cx| codegen_attrs(cx, function.inline_never));
+        cx.fact("codegen_fn_attrs", index, |cx| codegen_attrs(cx, function.inline_never, function.no_mangle.then_some(function.name.as_str())));
         cx.array_fact::<()>("variances_of", index, &[], |_, _| unreachable!());
         let binders = function.parameters.iter().filter(|p| p.ty.borrowed()).count();
         // The same binder wraps FnSig and FnDef in the pinned type IR.
@@ -578,14 +578,25 @@ pub(crate) fn encode(
                     let (owner, _) = owners[&(0, &record.definition.name)];
                     projection::root_record_type(cx, stable_id, owner, record);
                 } else {
-                    cx.opaque.emit_raw_bytes(param.ty.scalar().metadata_tags());
+                    if let crate::InputType::Function { extern_c, inputs, output } = &param.ty {
+                        // TyKind::FnPtr(Binder<FnSigTys>, FnHeader).
+                        cx.opaque.emit_raw_bytes(&[14, 0]);
+                        cx.opaque.emit_usize(inputs.len() + 1);
+                        for input in inputs { cx.opaque.emit_raw_bytes(input.metadata_tags()); }
+                        cx.opaque.emit_raw_bytes(output.metadata_tags());
+                        cx.opaque.emit_raw_bytes(&[if *extern_c { 64 } else { 66 }, 255]);
+                    } else {
+                        cx.opaque.emit_raw_bytes(param.ty.scalar().expect("checked scalar input").metadata_tags());
+                    }
                 }
                 if let crate::InputType::Borrow { mutable, .. } = param.ty {
                     cx.opaque.emit_bool(mutable);
                 }
             }
             cx.opaque.emit_raw_bytes(function.result.metadata_tags());
-            cx.opaque.emit_u8(2 | (1 << 6)); // Rust packed ABI + safe.
+            // rustc_abi::ExternAbi::as_packed in the pinned SDK. The low
+            // six bits carry C (0) or Rust (2), bit 6 carries safety.
+            cx.opaque.emit_u8(if function.extern_c { 64 } else { 66 });
             cx.opaque.emit_u8(u8::MAX); // No splatted argument.
         });
         cx.fact("generics_of", index, |cx| {
@@ -638,7 +649,7 @@ pub(crate) fn encode(
     let exports = cx.array(&non_generic, |cx, mapping| {
         cx.opaque.emit_u8(0); // ExportedSymbol::NonGeneric
         cx.def(mapping.rust_def_index);
-        cx.opaque.emit_u8(1); // SymbolExportLevel::Rust
+        cx.opaque.emit_u8(u8::from(!mapping.no_mangle)); // C = 0, Rust = 1
         cx.opaque.emit_u8(0); // SymbolExportKind::Text
         cx.opaque.emit_bool(false); cx.opaque.emit_bool(false);
     });
@@ -804,13 +815,14 @@ pub(crate) fn encode(
     Ok(Encoded { metadata, metadata_stub, stable_crate_id: stable_id, crate_hash, symbols: mappings })
 }
 
-fn codegen_attrs(cx: &mut Context, inline_never: bool) {
+fn codegen_attrs(cx: &mut Context, inline_never: bool, symbol_name: Option<&str>) {
     // Original CodegenFnAttrs::new for the admitted ordinary function/profile:
     // every field follows the original struct's derived serialization order.
     cx.opaque.emit_u32(0); // flags
     cx.opaque.emit_u8(if inline_never { 3 } else { 0 }); // InlineAttr::Never or None.
     cx.opaque.emit_u8(0); // optimize Default
-    cx.opaque.emit_u8(0); // symbol_name None: preserve original v0 mangling
+    cx.opaque.emit_bool(symbol_name.is_some());
+    if let Some(name) = symbol_name { cx.symbol(name); }
     cx.opaque.emit_usize(0); // foreign_item_symbol_aliases
     cx.opaque.emit_u8(0); // link_ordinal
     cx.opaque.emit_usize(0); // target_features
@@ -1146,7 +1158,7 @@ fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter
         location(cx, span);
     };
     local(cx, true, result, ret);
-    for p in params { local(cx, false, p.ty.scalar(), p.span); }
+    for p in params { local(cx, false, p.ty.scalar().expect("validated scalar CTFE input"), p.span); }
     for op in ops.iter().take(ops.len().saturating_sub(1)) { local(cx, true, op.result(), value); }
     cx.opaque.emit_usize(0); // canonical user annotations
     cx.opaque.emit_usize(params.len());

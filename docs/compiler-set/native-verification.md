@@ -1404,3 +1404,28 @@ The compiler still refuses array constants and reference loads under
 the scalar purity contract. The [Verus run](evidence/native-verification-20261229/publication-5880a5dc.json)
 covers 35 obligations in the existing publication and transfer harness
 and rejects 28 mutations. It does not prove the new reference lowering.
+
+## Integer callbacks and C exports
+
+The exclusive Linux x86-64 library path keeps the calling convention on the
+function item, its pointer coercions and the imported signature. A direct
+`extern "C"` signature currently accepts 32-bit and 64-bit integer arguments
+and results. Exporting a public root function with `#[unsafe(no_mangle)]`
+preserves the symbol name and still observes `forbid(unsafe_code)`. The
+compiler rejects a possible panic across a C export when it cannot provide
+the required termination behavior.
+
+For a call through a function pointer parameter, completion checks the
+origin of the lowered callee and the number of uses of each parameter.
+The LLVM backend emits an indirect call. An integer signature alone gives
+no guarantee about effects. The pure verifier rejects the unconstrained
+callback before issuing a certificate.
+
+The [installed contracts](../../tests/compiler_contract.rs) exercise ABI
+changes in both directions, call the provider through the independent SDK
+and Lustr, and inspect the archive symbol. The original five-package
+foreign-function workspace also checks C literal byte views. Direct
+`to_bytes()` and `to_bytes_with_nul()` views preserve the exact literal
+bytes, and an immutable literal length or emptiness query folds during
+lowering. General CStr values, foreign declarations, variadic signatures
+and arbitrary panic boundaries remain open.

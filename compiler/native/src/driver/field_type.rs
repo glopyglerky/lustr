@@ -7,21 +7,26 @@ use self::alloc::{boxed::Box, vec::Vec};
 /// The binder of a borrowed argument is local to one signature. Each
 /// elided Rust input lifetime is a distinct universal in parameter order.
 /// An explicit, shared or escaping lifetime needs additional region facts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputType<T> {
     Value(T),
     Borrow { referent: T, mutable: bool },
+    /// Safe, non-variadic function pointer with no bound regions.
+    Function { extern_c: bool, inputs: Box<[T]>, output: T },
 }
 
-impl<T> InputType<T> {
+impl<T: Copy> InputType<T> {
     pub fn borrowed(&self) -> bool { matches!(self, Self::Borrow { .. }) }
-    pub fn scalar(self) -> T {
-        match self { Self::Value(t) | Self::Borrow { referent: t, .. } => t }
+    pub fn scalar(&self) -> Option<T> {
+        match *self { Self::Value(t) | Self::Borrow { referent: t, .. } => Some(t), Self::Function { .. } => None }
     }
-    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> InputType<U> {
-        match self {
+    pub fn map<U>(&self, mut f: impl FnMut(T) -> U) -> InputType<U> {
+        match *self {
             Self::Value(t) => InputType::Value(f(t)),
             Self::Borrow { referent, mutable } => InputType::Borrow { referent: f(referent), mutable },
+            Self::Function { extern_c, ref inputs, output } => InputType::Function {
+                extern_c, inputs: inputs.iter().copied().map(&mut f).collect(), output: f(output),
+            },
         }
     }
 }

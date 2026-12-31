@@ -38,11 +38,14 @@ fn native_field(ty: &lustr_metadata_encoder::FieldType) -> FieldType {
     }
 }
 
-fn native_input(t: lustr_metadata_encoder::InputType<lustr_metadata_encoder::ScalarType>) -> InputType<ScalarType> {
+fn native_input(t: &lustr_metadata_encoder::InputType<lustr_metadata_encoder::ScalarType>) -> InputType<ScalarType> {
     match t {
-        lustr_metadata_encoder::InputType::Value(t) => InputType::Value(native_scalar_type(t)),
+        lustr_metadata_encoder::InputType::Function { extern_c, inputs, output } => InputType::Function {
+            extern_c: *extern_c, inputs: inputs.iter().copied().map(native_scalar_type).collect(), output: native_scalar_type(*output),
+        },
+        lustr_metadata_encoder::InputType::Value(t) => InputType::Value(native_scalar_type(*t)),
         lustr_metadata_encoder::InputType::Borrow { referent, mutable } =>
-            InputType::Borrow { referent: native_scalar_type(referent), mutable },
+            InputType::Borrow { referent: native_scalar_type(*referent), mutable: *mutable },
     }
 }
 
@@ -211,6 +214,7 @@ impl Import {
             .functions
             .iter()
             .map(|function| ScalarFunction {
+                extern_c: function.extern_c,
                 module: function.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
                 const_body: function.const_body.as_ref().map(|body| {
                     use crate::{ast::BinOp as B, ty::defs::ScalarBody};
@@ -235,7 +239,7 @@ impl Import {
                 }),
                 name: function.name.into(),
                 hash: def::DefPathHash(function.path_hash),
-                parameters: function.parameters.iter().copied().map(native_input).collect(),
+                parameters: function.parameters.iter().map(native_input).collect(),
                 result: native_scalar_type(function.result),
                 symbol: leaf.function_symbol(function),
             })
@@ -264,10 +268,11 @@ impl Import {
             name: record.name.into(),
             hash: def::DefPathHash(record.path_hash),
             methods: record.methods.iter().map(|method| ScalarFunction {
+                extern_c: method.extern_c,
                 module: None, const_body: None,
                 name: method.name.into(),
                 hash: def::DefPathHash(method.path_hash),
-                parameters: method.parameters.iter().copied().map(native_input).collect(),
+                parameters: method.parameters.iter().map(native_input).collect(),
                 result: native_scalar_type(method.result),
                 symbol: leaf.method_symbol(record.name, method),
             }).collect(),
@@ -338,8 +343,9 @@ impl Import {
             traits: leaf.traits.iter().map(|t| driver::imports::TraitDefinition {
                 name: t.name.into(),
                 hash: def::DefPathHash(t.path_hash),
-                methods: t.methods.iter().map(|&(name, hash, input, ty)| {
-                    let input = match input {
+                methods: t.methods.iter().map(|&(name, hash, ref input, ty)| {
+                    let input = match *input {
+                        lustr_metadata_encoder::InputType::Function { .. } => unreachable!("validated trait receiver"),
                         lustr_metadata_encoder::InputType::Value(()) => InputType::Value(()),
                         lustr_metadata_encoder::InputType::Borrow { mutable, .. } => InputType::Borrow { referent: (), mutable },
                     };
@@ -353,9 +359,10 @@ impl Import {
                     driver::imports::TraitImplementation {
                         hash: def::DefPathHash(imp.path_hash), subject,
                         methods: imp.methods.iter().map(|method| ScalarFunction {
+                            extern_c: method.extern_c,
                             module: None, const_body: None, name: method.name.into(),
                             hash: def::DefPathHash(method.path_hash),
-                            parameters: method.parameters.iter().copied().map(native_input).collect(),
+                            parameters: method.parameters.iter().map(native_input).collect(),
                             result: native_scalar_type(method.result),
                             symbol: leaf.trait_symbol(t.name, imp.subject, method),
                         }).collect(),
@@ -423,7 +430,10 @@ impl Import {
         };
         self.callables().all(|(_, _, function)| {
             direct(function.result)
-                && function.parameters.iter().all(|input| direct(input.scalar()))
+                && function.parameters.iter().all(|input| match input {
+                    InputType::Function { inputs, output, .. } => direct(*output) && inputs.iter().copied().all(direct),
+                    _ => input.scalar().is_some_and(direct),
+                })
         })
     }
 
@@ -797,13 +807,20 @@ impl driver::imports::Definitions for Import {
             let mut params = Vec::with_capacity(function.parameters.len());
             let mut region_params = Vec::with_capacity(function.parameters.len());
             let mut names = Vec::new();
-            for (i, &input) in function.parameters.iter().enumerate() {
-                let base = match (owner, i, input.borrowed()) {
-                    (Some(owner), 0, true) => ty::TyKind::Adt(owner, ty::EMPTY_ARGS),
-                    _ => input.scalar().kind(),
+            for (i, input) in function.parameters.iter().enumerate() {
+                let base = match (owner, i, input) {
+                    (_, _, InputType::Function { extern_c, inputs, output }) => {
+                        let types = inputs.iter().map(|s| program.tys.intern(s.kind())).collect::<Vec<_>>();
+                        let types = program.tys.intern_tys(&types);
+                        let output = program.tys.intern(output.kind());
+                        let sig = ty::FnSig { extern_c: *extern_c, ..ty::FnSig::plain(types, output) };
+                        ty::TyKind::FnPtr(program.tys.intern_sig(ty::Binder::plain(sig)))
+                    }
+                    (Some(owner), 0, InputType::Borrow { .. }) => ty::TyKind::Adt(owner, ty::EMPTY_ARGS),
+                    (_, _, InputType::Value(s) | InputType::Borrow { referent: s, .. }) => s.kind(),
                 };
                 let scalar = program.tys.intern(base);
-                if let InputType::Borrow { mutable, .. } = input {
+                if let InputType::Borrow { mutable, .. } = *input {
                     let m = ty::Mut::from_bool(mutable);
                     let r = ty::Region::Param(names.len() as u32);
                     names.push(format!("argument {}", i + 1));
@@ -817,7 +834,7 @@ impl driver::imports::Definitions for Import {
             let ret = program.tys.intern(function.result.kind());
             data.sig = ty::SigData::Fn { params, ret };
             data.native_linkage = Some(Box::new(ty::defs::NativeLinkage {
-                const_body: function.const_body.clone(),
+                extern_c: function.extern_c, const_body: function.const_body.clone(),
                 id: def::DiskDefId { krate: self.facts.stable, hash: function.hash },
                 symbol: function.symbol.clone(),
             }));
@@ -876,6 +893,7 @@ impl driver::imports::Definitions for Import {
                 data.module = info.module;
                 let base = program.tys.intern(ty::TyKind::Param(ty::ParamId(0)));
                 let (param, kind) = match *input {
+                    InputType::Function { .. } => return Err(vec![Self::failure("callback trait receiver")]),
                     InputType::Value(()) => (base, crate::ast::SelfKind::Value),
                     InputType::Borrow { mutable, .. } => {
                         let ty = program.tys.intern(ty::TyKind::Ref(ty::Region::Erased, ty::Mut::from_bool(mutable), base));
@@ -1022,7 +1040,15 @@ impl driver::imports::Definitions for Import {
             }
             let (params, ret, linkage) = program.native_fn(id).ok_or("checked extern signature is absent")?;
             if params.len() != function.parameters.len()
-                || params.iter().zip(&function.parameters).enumerate().any(|(i, (&id, &kind))| match kind {
+                || params.iter().zip(&function.parameters).enumerate().any(|(i, (&id, kind))| match *kind {
+                    InputType::Function { extern_c, ref inputs, output } => {
+                        let ty::TyKind::FnPtr(index) = program.tys.kind(id) else { return true; };
+                        let binder = program.tys.sig(index);
+                        let sig = binder.value;
+                        binder.count != 0 || sig.is_unsafe || sig.extern_c != extern_c
+                            || program.tys.kind(sig.output) != output.kind()
+                            || program.tys.tys_of(sig.inputs).iter().map(|&t| program.tys.kind(t)).ne(inputs.iter().map(|s| s.kind()))
+                    }
                     InputType::Value(s) => program.tys.kind(id) != s.kind(),
                     InputType::Borrow { mutable, referent } => !matches!(program.tys.kind(id),
                         ty::TyKind::Ref(ty::Region::Erased, m, inner)
@@ -1034,6 +1060,7 @@ impl driver::imports::Definitions for Import {
                 || program.tys.kind(ret) != function.result.kind()
                 || linkage.id.krate != self.facts.stable
                 || linkage.id.hash != function.hash
+                || linkage.extern_c != function.extern_c
                 || linkage.const_body != function.const_body
                 || linkage.symbol != function.symbol
             {

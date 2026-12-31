@@ -88,6 +88,7 @@ impl StoredBody {
     fn bytes(&self)->usize {
         std::mem::size_of::<Self>()+self.facts.expressions.capacity()*std::mem::size_of::<Resolution>()
             +std::mem::size_of_val(&*self.facts.bindings)
+            +self.facts.lowered_callbacks.capacity()*std::mem::size_of::<usize>()
             +(self.facts.lowered_calls.as_ref().map_or(0,BTreeSet::len)+self.facts.generated_uses.as_ref().map_or(0,BTreeSet::len))*std::mem::size_of::<def::DiskDefId>()
     }
 }
@@ -331,6 +332,7 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
                     crate::ty::TyKind::Bool | crate::ty::TyKind::Char | crate::ty::TyKind::Int(_)))) => Resolution::ReferenceLoad,
         // Only the checker can authorize a folded layout query. It has
         // already recorded the transitive layout dependencies for reuse.
+        check::Res::Indirect => Resolution::Indirect,
         check::Res::ConstUsize(value) => Resolution::LayoutValue(*value),
         check::Res::None => Resolution::None,
         check::Res::Local(local) => checked.param_locals.iter().position(|param|param==local).map_or(Resolution::Local(*local),Resolution::Parameter),
@@ -356,6 +358,8 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
                 _ => Resolution::Other,
             }
         }
+        check::Res::BuiltinMethod { b: check::Builtin::SliceLen | check::Builtin::SliceIsEmpty, .. } =>
+            Resolution::SliceQuery,
         check::Res::BuiltinMethod { b: check::Builtin::DivCeil, derefs: 0, autoref: check::Autoref::None } => {
             match p.ast.exprs.get(checked.expr_base as usize + offset) {
                 Some(ast::Expr::MethodCall { recv, args, .. })
@@ -390,10 +394,14 @@ pub(super) fn capture(p: &check::collect::Program, id: def::LocalDefId, checked:
         _ => None,
     }).collect();
     AcceptedBody { local:id,definition:p.disk_id(id),body:p.fn_def(id).body.unwrap(),needs_totality,expr_base:checked.expr_base,
-        expressions:Arc::new(expressions),pat_base:checked.pat_base,bindings,lowered_calls:None,generated_uses:None }
+        expressions:Arc::new(expressions),pat_base:checked.pat_base,bindings,lowered_callbacks:Vec::new(),lowered_calls:None,generated_uses:None }
 }
 pub(super) fn lowered(p: &check::collect::Program, facts: &mut AcceptedBody, body: &ir::Body<'_>) {
     let mut calls = Some(BTreeSet::new());
+    // Lowering snapshots the pointer before evaluating its arguments.
+    // Only build this index for bodies with an actual indirect call.
+    let mut sources = None;
+    facts.lowered_callbacks.clear();
     for block in &body.blocks {
         if let ir::Terminator::Call { target, ref args, .. } = block.term {
             match target {
@@ -403,6 +411,29 @@ pub(super) fn lowered(p: &check::collect::Program, facts: &mut AcceptedBody, bod
                         if let Some(edges) = &mut calls { edges.insert(linkage.id); }
                     } else { calls = None; }
                 }
+                ir::CallTarget::Indirect(temp) => {
+                    let origins = sources.get_or_insert_with(|| {
+                        let mut copies = BTreeMap::new();
+                        for stmt in body.blocks.iter().flat_map(|b| &b.stmts) {
+                            if let ir::StmtKind::Assign(dst, value) = &stmt.kind {
+                                let slot = match value {
+                                    ir::Rvalue::Use(ir::Operand::Copy(src)) if src.proj.is_empty() && dst.proj.is_empty()
+                                        && (1..=body.arg_count).contains(&(src.local as usize)) => Some(src.local as usize - 1),
+                                    _ => None,
+                                };
+                                copies.entry(dst.local).and_modify(|v| *v = None).or_insert(slot);
+                            }
+                        }
+                        copies
+                    });
+                    if let Some(&Some(slot)) = origins.get(&temp)
+                        && let Some(&param) = p.fn_info(facts.local()).params.get(slot)
+                        && matches!(p.tys.kind(param), crate::ty::TyKind::FnPtr(s) if p.tys.tys_of(p.tys.sig(s).value.inputs).len() == args.len())
+                        && body.locals.get(temp as usize).is_some_and(|l| l.ty == param) {
+                        facts.lowered_callbacks.push(slot);
+                    } else { calls = None; }
+                }
+                ir::CallTarget::Builtin(check::Builtin::SliceLen | check::Builtin::SliceIsEmpty) if args.len() == 1 => {}
                 // These operations lower to integer expressions in the native
                 // emitter. They add no source-function edge to the archive.
                 ir::CallTarget::Builtin(check::Builtin::DivCeil) if ceiling_half(args) => {}
@@ -411,6 +442,7 @@ pub(super) fn lowered(p: &check::collect::Program, facts: &mut AcceptedBody, bod
             }
         }
     }
+    facts.lowered_callbacks.sort_unstable();
     facts.lowered_calls=calls;
 }
 // FnDef has only a name span. IR rebinding needs the complete function item

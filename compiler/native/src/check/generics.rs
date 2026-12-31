@@ -3648,7 +3648,7 @@ pub fn resolve_scoped(
             keep_object_lifetime(interner, tys, scope, ty, bounds, *lifetime, span)
         }
         TyExpr::FnPtr { qual, inputs, variadic, ret, binder } => {
-            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || qual.abi.is_some() {
+            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || (qual.abi.is_some() && !cfg!(feature = "exclusive-native")) {
                 return Err(not_yet("L0602", span, "qualified or variadic function pointer types"));
             }
             binder_shadow(interner, scope, binder)?;
@@ -3689,7 +3689,8 @@ pub fn resolve_scoped(
             };
             let (own_out, out_slots) = if free_slots == 0 { fn_ptr_own_output(ast, interner, known, cx, tys, outer, &in_tys, *ret, out) } else { (0, u8::MAX) };
             let inputs = tys.intern_tys(&ins);
-            let sig = tys.intern_sig(Binder::plain(FnSig { free_slots, free_region, own_out, out_slots, ..FnSig::plain(inputs, out) }));
+            if qual.abi.is_some() { super::collect::check_c_signature(tys, &ins, out, span)?; }
+            let sig = tys.intern_sig(Binder::plain(FnSig { extern_c: qual.abi.is_some(), free_slots, free_region, own_out, out_slots, ..FnSig::plain(inputs, out) }));
             Ok(tys.intern(TyKind::FnPtr(sig)))
         }
         TyExpr::QPath { self_ty, trait_path, segs } => {

@@ -242,7 +242,7 @@ mod tests {
                 module: None, name: "LIMIT", path_hash: id + 200,
                 ty: crate::ScalarType::Integer(IntegerType::U64), bits: crate::ConstantBits::Scalar(42),
             }],
-            functions: alloc::vec![ScalarFunction { module: None, const_body: None, impl_ordinal: 0, name: "run", path_hash: id + 100,
+            functions: alloc::vec![ScalarFunction { no_mangle: false, extern_c: false, module: None, const_body: None, impl_ordinal: 0, name: "run", path_hash: id + 100,
                 parameters: alloc::vec![crate::InputType::Value(crate::ScalarType::Integer(IntegerType::U64))], result: crate::ScalarType::Integer(IntegerType::U64) }], dependencies: Vec::new(),
         };
         let first = sdk.with_scalar_leaf(&leaf("left", 10)).unwrap();

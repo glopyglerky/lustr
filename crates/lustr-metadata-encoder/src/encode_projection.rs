@@ -571,7 +571,7 @@ pub(super) fn encode_records(
             cx.opaque.emit_u8(1); cx.symbol(name); cx.span(*span);
         });
         cx.table("constness").set(i, &[1]);
-        cx.fact("codegen_fn_attrs", i, |cx| super::codegen_attrs(cx, false));
+        cx.fact("codegen_fn_attrs", i, |cx| super::codegen_attrs(cx, false, None));
         cx.table("cross_crate_inlinable").set(i, &[1]);
         cx.fact("promoted_mir", i, |cx| cx.opaque.emit_usize(0));
         cx.fact("optimized_mir", i, |cx| transfer_body(cx, def, &TransferBody::Function(template), &inventory, false));
@@ -608,7 +608,7 @@ pub(super) fn encode_records(
             cx.array_fact("variances_of", index, &[2u8], |cx, &v| cx.opaque.emit_u8(v));
             cx.table("defaultness").set(index, &[1]); // Default without a body
             cx.table("constness").set(index, &[1]);
-            cx.fact("codegen_fn_attrs", index, |cx| super::codegen_attrs(cx, false));
+            cx.fact("codegen_fn_attrs", index, |cx| super::codegen_attrs(cx, false, None));
             cx.fact("generics_of", index, |cx| {
                 cx.opaque.emit_u8(1);
                 cx.def(id);
@@ -790,7 +790,7 @@ fn tuple_constructor(
     });
     for target in [owner as usize, i] { cx.table("fn_sig").set_position(target, sig); }
     cx.array_fact("fn_arg_idents", i, fields, |cx, _| cx.opaque.emit_u8(0));
-    cx.fact("codegen_fn_attrs", i, |cx| super::codegen_attrs(cx, false));
+    cx.fact("codegen_fn_attrs", i, |cx| super::codegen_attrs(cx, false, None));
     cx.table("cross_crate_inlinable").set(i, &[1]);
     cx.fact("promoted_mir", i, |cx| cx.opaque.emit_usize(0));
     // Reification and const evaluation require actual bodies. The

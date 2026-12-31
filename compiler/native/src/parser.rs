@@ -1811,9 +1811,17 @@ impl<'a> Parser<'a> {
                 self.cfg_attr_grammar(start, body_start, body_end)?;
                 continue;
             }
-            // Rust 2024 unsafe attributes (`#[unsafe(no_mangle)]`): lust has
-            // no unsafe code, so none of them is supported yet.
+            // Only the exact outer form marks an export. Bare no_mangle
+            // and other unsafe attributes retain their own diagnostics.
             if path.is_empty() && body.first().map(|t| t.tok) == Some(Tok::Unsafe) && body.get(1).map(|t| t.tok) == Some(Tok::LParen) {
+                if cfg!(feature = "exclusive-native") && item_level && !inner && body.len() == 4
+                    && let Tok::Ident(name, _) = body[2].tok
+                    && self.interner.get(name) == "no_mangle" && body[3].tok == Tok::RParen {
+                    if self.forbid_unsafe { return Err(unsafe_lint(start, "declaration of a no_mangle function")); }
+                    out.attrs.push(Attr { style: AttrStyle::Outer, path: vec![PathSeg::plain(name)],
+                        input: AttrInput::None, span: start.to(self.prev_span()) });
+                    continue;
+                }
                 let inner = match body.get(2).map(|t| t.tok) {
                     Some(Tok::Ident(s, _)) => self.interner.get(s).to_string(),
                     _ => "..".to_string(),
@@ -2192,6 +2200,8 @@ impl<'a> Parser<'a> {
         let kind = match self.peek() {
             Tok::Fn if has_qual && !((qual.is_const != qual.is_async) && !qual.is_unsafe && qual.abi.is_none())
                 && !(cfg!(feature = "exclusive-native") && qual.is_unsafe && !qual.is_const && !qual.is_async && qual.abi.is_none())
+                && !(cfg!(feature = "exclusive-native") && !qual.is_const && !qual.is_async && !qual.is_unsafe
+                    && qual.abi.is_some_and(|i| i == u32::MAX || self.ast.strings[i as usize] == "C"))
                 && !self.cfg_syntax => {
                 return Err(if qual.is_async {
                     async_error(start)
@@ -2208,6 +2218,10 @@ impl<'a> Parser<'a> {
                     if parsed.is_test || self.interner.get(def.name) == "main" || !def.generics.params.is_empty() || def.variadic {
                         return Err(not_yet(C_CORE, start, "unsafe entry points, test functions or generic signatures"));
                     }
+                }
+                if qual.abi.is_some() && !self.cfg_syntax && (parsed.is_test || self.interner.get(def.name) == "main"
+                    || !def.generics.params.is_empty() || def.variadic) {
+                    return Err(not_yet(C_EXTERN, start, "foreign entry points, tests, generic or variadic functions"));
                 }
                 def.is_test = parsed.is_test;
                 def.vis = vis.clone();
@@ -3660,6 +3674,23 @@ impl<'a> Parser<'a> {
                 }
                 self.ty()
             }
+            Tok::Extern if cfg!(feature = "exclusive-native") => {
+                self.bump();
+                let abi = match self.peek() {
+                    Tok::Str(i, _) if self.ast.strings[(i + self.str_base) as usize] == "C" => {
+                        self.bump();
+                        i + self.str_base
+                    }
+                    Tok::Fn => u32::MAX,
+                    _ => return Err(not_yet(C_TY, start, "non-C function pointer ABI")),
+                };
+                if self.peek() != Tok::Fn { return Err(syntax(self.span(), "expected fn after ABI")); }
+                let t = self.ty()?;
+                let TyExpr::FnPtr { qual, .. } = &mut self.ast.tys[t.0 as usize] else { unreachable!() };
+                qual.abi = Some(abi);
+                self.ast.ty_spans[t.0 as usize] = start.to(self.prev_span());
+                Ok(t)
+            }
             Tok::Extern => Err(not_yet(C_TY, start, "extern function types")),
             Tok::Lt | Tok::Shl => {
                 let (self_ty, trait_path, segs) = self.qpath_parts()?;
@@ -4526,7 +4557,9 @@ impl<'a> Parser<'a> {
     /// holding the bytes, which is its Rust type. The bytes stay one
     /// buffer, never one element node per byte, so a megabyte
     /// `include_bytes!` costs one node. C string literals share the
-    /// token and stay rejected.
+    /// token. The immediate CStr byte views use the same backing blob
+    /// and a checked array-to-slice coercion. A CStr itself is distinct
+    /// from either a Rust string or a reference to a byte array.
     fn byte_str_expr(&mut self, i: u32, start: Span) -> PResult<Expr> {
         let text = self.ast.strings[(i + self.str_base) as usize].clone();
         if text.starts_with('c') {
@@ -4534,7 +4567,26 @@ impl<'a> Parser<'a> {
                 let arr = self.push_expr(Expr::Array(Vec::new()), start);
                 return Ok(Expr::Ref { mutable: false, raw: false, expr: arr });
             }
-            return Err(not_yet(C_LIT, start, "C string literals"));
+            if cfg!(feature = "exclusive-native") && self.peek() == Tok::Dot
+                && let Tok::Ident(name, _) = self.peek_at(1)
+                && matches!(self.interner.get(name), "to_bytes" | "to_bytes_with_nul")
+                && self.peek_at(2) == Tok::LParen && self.peek_at(3) == Tok::RParen {
+                let mut bytes = Vec::with_capacity(text.len());
+                if !crate::lexer::visit_c_string(&text, |v| bytes.push(v)) {
+                    return Err(syntax(start, "invalid C string literal"));
+                }
+                if self.interner.get(name) == "to_bytes_with_nul" { bytes.push(0); }
+                for _ in 0..4 { self.bump(); }
+                let id = self.ast.blobs.len() as u32;
+                self.ast.blobs.push(crate::ast::ByteBlob::new(bytes));
+                let array = self.push_expr(Expr::ByteStr(id), start);
+                let expr = self.push_expr(Expr::Ref { mutable: false, raw: false, expr: array }, start);
+                let element = self.push_ty(TyExpr::Path(vec![PathSeg::plain(self.known.u8)]), start);
+                let inner = self.push_ty(TyExpr::Slice(element), start);
+                let ty = self.push_ty(TyExpr::Ref { lifetime: None, mutable: false, inner }, start);
+                return Ok(Expr::Cast { expr, ty });
+            }
+            return Err(not_yet(C_LIT, start, "unprojected C string literals"));
         }
         let Some(bytes) = decode_byte_str(&text) else { return Err(syntax(start, "invalid byte string literal")) };
         let id = self.ast.blobs.len() as u32;

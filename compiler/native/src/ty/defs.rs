@@ -103,6 +103,7 @@ pub enum ScalarStep {
 /// The provider owns format, ABI, generation and code-closure qualification.
 #[derive(Clone, Debug)]
 pub struct NativeLinkage {
+    pub extern_c: bool,
     pub const_body: Option<ScalarBody>,
     pub id: crate::def::DiskDefId,
     pub symbol: String,

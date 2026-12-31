@@ -223,6 +223,8 @@ impl Table {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ScalarFunction<'a> {
+    pub no_mangle: bool,
+    pub extern_c: bool,
     /// Parent module name, original Rust DefPathHash and declared visibility.
     /// Reexports always reference this child's original definition.
     pub module: Option<(&'a str, u64, bool)>,
@@ -359,6 +361,7 @@ impl ScalarCrate<'_> {
     }
 
     pub fn function_symbol(&self, function: &ScalarFunction<'_>) -> String {
+        if function.no_mangle { return function.name.into(); }
         if let Some((module, _, _)) = function.module {
             crate::identity::nested_value_symbol(function.name, self.name, self.stable_id, None, Some(module))
         } else {
@@ -1257,7 +1260,7 @@ fn read_traits<'a>(
             };
             let result = sig.scalar_type()?;
             (sig.take(2)? == [66, 255]).then_some(())?;
-            requirements.insert(method, (id, name, input, result));
+            requirements.insert(method, (id, name, input.clone(), result));
             methods.push((name, hash, input, result));
         }
         by_id.insert(id, traits.len());
@@ -1316,7 +1319,7 @@ fn read_traits<'a>(
                 let mut container = krate.record("assoc_container", method)?;
                 (method != 0 && indices.insert(method) && krate.value::<1>("def_kind", method)? == [15]
                     && container.take(2)? == [2, 0]).then_some(())?;
-                let &(family, name, input, result) = requirements.get(&container.local_def()?)?;
+                let &(family, name, ref input, result) = requirements.get(&container.local_def()?)?;
                 (id == family && seen.insert(name)).then_some(())?;
                 let scalar = match subject {
                     TraitSubject::Record(slot) => {
@@ -1913,8 +1916,13 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, mut receiver: Optio
     if late == 1 { generics.skip_span()?; }
     let mut codegen = krate.record("codegen_fn_attrs", index)?;
     // Both the default and InlineAttr::Never use the existing out-of-line call.
-    (codegen.byte()? == 0 && matches!(codegen.byte()?, 0 | 3)
-        && codegen.take(11)? == [0; 11] && codegen.byte()? == 2
+    (codegen.byte()? == 0 && matches!(codegen.byte()?, 0 | 3) && codegen.byte()? == 0).then_some(())?;
+    let no_mangle = match codegen.byte()? {
+        0 => false,
+        1 if module.is_none() && receiver.is_none() && constness == [1] && codegen.symbol()? == function_name => true,
+        _ => return None,
+    };
+    (codegen.take(9)? == [0; 9] && codegen.byte()? == 2
         && codegen.take(6)? == [0; 6]).then_some(())?;
     let mut signature = krate.record("fn_sig", index)?;
     // Check both copies of the binder. Unknown lifetime relationships
@@ -1941,6 +1949,17 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, mut receiver: Optio
     }
     let mut region = 0;
     while parameters.len() < count - 1 {
+        if signature.bytes.get(signature.at) == Some(&14) {
+            (receiver.is_none() && constness == [1] && signature.take(2)? == [14, 0]).then_some(())?;
+            let count = signature.leb()?;
+            (1..=65).contains(&count).then_some(())?;
+            let inputs = (1..count).map(|_| signature.scalar_type().filter(|s| s.direct_c_integer()))
+                .collect::<Option<alloc::boxed::Box<[_]>>>()?;
+            let output = signature.scalar_type().filter(|s| s.direct_c_integer())?;
+            let extern_c = match signature.take(2)? { [64, 255] => true, [66, 255] => false, _ => return None };
+            parameters.push(crate::InputType::Function { extern_c, inputs, output });
+            continue;
+        }
         let borrowed = signature.bytes.get(signature.at) == Some(&12);
         if borrowed {
             (region < binders && signature.take(4)? == [12, 1, 0, 0]
@@ -1963,18 +1982,23 @@ fn read_callable<'a>(krate: &IndexedCrate<'a>, index: usize, mut receiver: Optio
     }
     (region == binders).then_some(())?;
     let result = signature.scalar_type()?;
-    (signature.take(2)? == [66, 255]).then_some(())?;
+    let extern_c = match signature.take(2)? {
+        [66, 255] => false,
+        [64, 255] if receiver.is_none() && binders == 0 && constness == [1]
+            && result.direct_c_integer() && parameters.iter().all(|p| matches!(p, crate::InputType::Value(t) if t.direct_c_integer())) => true,
+        _ => return None,
+    };
     let path_hash = u64::from_le_bytes(krate.value("def_path_hashes", index)?);
     (path_hash == crate::identity::function_path_hash(parent_hash, function_name)).then_some(())?;
     let const_body = match constness {
         [1] if krate.position("mir_for_ctfe", index)? == 0 => None,
         [0] if receiver.is_none() && binders == 0 => {
-            let scalars: Vec<_> = parameters.iter().map(|p| p.scalar()).collect();
+            let scalars = parameters.iter().map(|p| p.scalar()).collect::<Option<Vec<_>>>()?;
             Some(read_const_body(krate, index, &scalars, result)?)
         }
         _ => return None,
     };
-    Some(Some(ScalarFunction { module: module.map(|(_, name, hash, public)| (name, hash, public)), const_body, impl_ordinal, name: function_name, parameters, result, path_hash }))
+    Some(Some(ScalarFunction { no_mangle, extern_c, module: module.map(|(_, name, hash, public)| (name, hash, public)), const_body, impl_ordinal, name: function_name, parameters, result, path_hash }))
 }
 
 /// Admit only a complete post-cleanup body whose single statement copies
