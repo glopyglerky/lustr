@@ -219,6 +219,7 @@ pub(super) struct Inherent<'a> {
     pub ordinal: u32,
     pub scope: u64,
     pub record: &'a Record,
+    pub parameters: &'a [NamedDefinition],
     pub span: Span,
     pub methods: Vec<u32>,
 }
@@ -244,10 +245,14 @@ impl Inherent<'_> {
 
     pub fn self_type(&self, cx: &mut Context, root: u64, first_module: u32) {
         let hash = type_path_hash(self.scope, &self.record.definition.name);
-        record_type(cx, self.owner, self.record, root.wrapping_mul(3).wrapping_add(hash), self.parent(first_module));
+        record_header(cx, self.owner, self.record, root.wrapping_mul(3).wrapping_add(hash), self.parent(first_module));
+        for (slot, param) in self.parameters.iter().enumerate() {
+            cx.opaque.emit_u8(1);
+            parameter_type(cx, slot as u32, &param.name);
+        }
     }
 
-    pub fn write(&self, cx: &mut Context, root: u64, first_module: u32, paths: &mut HashTableOwned) -> Result<(), String> {
+    pub fn write(&self, cx: &mut Context, sdk: &Sdk, root: u64, first_module: u32, paths: &mut HashTableOwned) -> Result<(), String> {
         let hash = crate::identity::impl_path_hash(self.scope, self.ordinal);
         if paths.insert(&hash, &self.id).is_some() {
             return Err("metadata impl definition path hash collision".into());
@@ -258,8 +263,7 @@ impl Inherent<'_> {
         cx.table("constness").set(index, &[1]); // NotConst
         cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
         method_inventory(cx, index, &self.methods);
-        cx.fact("generics_of", index, empty_generics);
-        cx.fact("explicit_clauses_of", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+        type_parameters(cx, sdk, paths, self.id, hash, self.parameters, false, None)?;
         cx.fact("type_of", index, |cx| self.self_type(cx, root, first_module));
         Ok(())
     }
@@ -273,9 +277,12 @@ fn parameter_type(cx: &mut Context, slot: u32, name: &str) {
 
 fn type_parameters(
     cx: &mut Context, sdk: &Sdk, paths: &mut HashTableOwned, id: u32, hash: u64,
-    params: &[NamedDefinition], record: bool, implementation: Option<u32>,
+    all: &[NamedDefinition], record: bool, parent: Option<&Inherent<'_>>,
 ) -> Result<(), String> {
     let index = id as usize;
+    let inherited = parent.map_or(0, |imp| imp.parameters.len());
+    let implementation = parent.map(|imp| imp.id);
+    let params = &all[inherited..];
     let mut ids = Vec::with_capacity(params.len());
     for param in params {
         let slot = id + 1 + ids.len() as u32;
@@ -290,18 +297,18 @@ fn type_parameters(
     cx.fact("generics_of", index, |cx| {
         cx.opaque.emit_bool(implementation.is_some());
         if let Some(parent) = implementation { cx.def(parent); }
-        cx.opaque.emit_usize(0); // An admitted impl has no inherited parameters.
+        cx.opaque.emit_usize(inherited);
         cx.opaque.emit_usize(params.len());
         for (slot, (&def, param)) in ids.iter().zip(params).enumerate() {
             cx.symbol(&param.name);
             cx.def(def);
-            cx.opaque.emit_usize(slot);
+            cx.opaque.emit_usize(inherited + slot);
             cx.opaque.emit_raw_bytes(&[0, 1, 0, 0]); // Type, no default, nonsynthetic.
         }
         cx.opaque.emit_usize(params.len());
         for (slot, &def) in ids.iter().enumerate() {
             cx.def(def);
-            cx.opaque.emit_usize(slot);
+            cx.opaque.emit_usize(inherited + slot);
         }
         cx.opaque.emit_raw_bytes(&[0, 0, 0]);
     });
@@ -315,14 +322,14 @@ fn type_parameters(
             cx.opaque.emit_usize(sdk.core_ordinal().unwrap());
             cx.opaque.emit_usize(sdk.core_size_traits.unwrap()[0]);
             cx.opaque.emit_raw_bytes(&[1, 1]);
-            parameter_type(cx, slot as u32, &param.name);
+            parameter_type(cx, (inherited + slot) as u32, &param.name);
             cx.opaque.emit_u8(0);
             cx.span(param.name_span);
         }
     });
     if !record {
         // Type parameters of function items are invariant.
-        cx.array_fact("variances_of", index, params, |cx, _| cx.opaque.emit_u8(2));
+        cx.array_fact("variances_of", index, all, |cx, _| cx.opaque.emit_u8(2));
         return Ok(());
     }
     // Parameters occur directly or through other covariant, by-value
@@ -528,7 +535,7 @@ pub(super) fn encode_records(
         if def != id || path_map.insert(&hash, &def).is_some() {
             return Err("invalid generic function definition allocation".into());
         }
-        id += 1 + template.parameters.len() as u32;
+        id += 1 + (template.parameters.len() - template.inherited) as u32;
         let i = def as usize;
         let kind = if implementation.is_some() {
             cx.fact("assoc_container", i, |cx| cx.opaque.emit_u8(1));
@@ -539,7 +546,7 @@ pub(super) fn encode_records(
         entry.write_key(cx, 0, &template.docs);
         public(cx, def);
         cx.fact("expn_that_defined", i, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
-        type_parameters(cx, sdk, path_map, def, hash, &template.parameters, false, implementation.map(|imp| imp.id))?;
+        type_parameters(cx, sdk, path_map, def, hash, &template.parameters, false, implementation)?;
         cx.fact("type_of", i, |cx| fn_type(cx, def, &template.parameters));
         cx.fact("fn_sig", i, |cx| {
             cx.opaque.emit_usize(0);

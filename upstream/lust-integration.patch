@@ -10541,7 +10541,7 @@ index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..c409302f8c709ec18a3cee890f2ac2aa
      // body end), two are ambiguous between traits (rustc E0034).
      if hits.is_empty() && deferred.len() == 1 {
 diff --git a/src/check/mod.rs b/src/check/mod.rs
-index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700f400b5b9 100644
+index 87ea220eacbf1765bd853a0afe6c1deb3a405988..5c7867b96542ad4fea7aedaf6f006d3805dcbea8 100644
 --- a/src/check/mod.rs
 +++ b/src/check/mod.rs
 @@ -1367,6 +1367,11 @@ pub enum Res {
@@ -10996,7 +10996,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
              },
              _ => None,
          }
-@@ -14450,6 +14580,34 @@ impl<'p> Ctx<'p> {
+@@ -14450,6 +14580,35 @@ impl<'p> Ctx<'p> {
          matches!(self.binding(Namespace::Value, name), BindingRes::Def(def) if matches!(self.p.binding_kind(def), Some(DefsKind::Const | DefsKind::Static)))
      }
  
@@ -11010,11 +11010,12 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
 +        let p = self.p;
 +        let (params, ret, generics, _) = p.native_template(def).expect("checked imported transfer");
 +        let params = &params[usize::from(receiver)..];
-+        if let Some(owner) = p.defs.get(def).and_then(|data| data.parent) {
++        let inherited = if let Some(owner) = p.defs.get(def).and_then(|data| data.parent) {
 +            let _ = p.sig_of(&mut self.out.reads, owner);
-+        }
++            p.defs.get(owner).expect("checked transfer owner").generics.params.len()
++        } else { 0 };
 +        let _ = p.sig_of(&mut self.out.reads, def);
-+        self.check_turbofish_min(generics, 0, supplied, span);
++        self.check_turbofish_min(generics, inherited, supplied, span);
 +        let actual = self.template_args(e, generics, explicit, span);
 +        let mut params: Vec<_> = params.iter().map(|&ty| subst(&mut self.tys, ty, &actual)).collect();
 +        let ret = subst(&mut self.tys, ret, &actual);
@@ -11031,7 +11032,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
      fn call(&mut self, e: ExprId, callee: ExprId, args: &[ExprId], span: Span, expected: Option<Ty>) -> Ty {
          let p = self.p;
          // A callee that names a local (or is not a path at all)
-@@ -14464,6 +14622,42 @@ impl<'p> Ctx<'p> {
+@@ -14464,6 +14623,57 @@ impl<'p> Ctx<'p> {
          if is_value {
              return self.value_call(e, callee, args, span);
          }
@@ -11044,7 +11045,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
 +                    BindingRes::Def(id) => Some(id),
 +                    _ => None,
 +                },
-+                [ty, member] if !p.imported_methods.is_empty() && !ty.has_args()
++                [ty, member] if !p.imported_methods.is_empty()
 +                    && self.body_item_of(ty.name).is_none() => match self.binding(Namespace::Type, ty.name) {
 +                    BindingRes::Def(owner) => p.imported_methods.get(&(owner, member.name)).copied(),
 +                    _ => None,
@@ -11054,7 +11055,22 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
 +            _ => None,
 +        };
 +        if let Some(def) = template && p.native_template(def).is_some() {
-+            let explicit = self.explicit_call_args(callee);
++            let mut explicit = Vec::new();
++            if let Some(owner) = p.defs.get(def).and_then(|data| data.parent)
++                && let Expr::Path(segs) = p.ast.expr(callee)
++                && let [head, _] = segs.as_slice()
++            {
++                let parent = &p.defs.get(owner).expect("checked transfer owner").generics;
++                if head.has_args() {
++                    explicit = self.explicit_seg_args(head);
++                    if explicit.len() != parent.params.len() {
++                        self.err("L0107", span, "incorrect number of type arguments for the owner",
++                            "Supply the owner's type parameters separately from the function's.");
++                    }
++                }
++                explicit.resize(parent.params.len(), None);
++            }
++            explicit.extend(self.explicit_call_args(callee));
 +            return self.native_transfer_call(e, def, false, args, span, expected, &explicit, self.path_supplied(callee));
 +        }
 +        if let Expr::Path(segs) = p.ast.expr(callee)
@@ -11074,7 +11090,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
          // `std::mem::drop(value)`: move the value and drop it now.
          // A user fn or body item named `drop` shadows the prelude
          // name, so the one-segment form checks those first.
-@@ -14920,6 +15114,10 @@ impl<'p> Ctx<'p> {
+@@ -14920,6 +15130,10 @@ impl<'p> Ctx<'p> {
                  BOOL
              }
              Res::Fn(f) => {
@@ -11085,7 +11101,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
                  // Path calls such as `Type::method(x)` pass `self` explicitly, so all params apply.
                  if let Some(Some(tmpl)) = p.gx.fn_templates.get(f.0 as usize).cloned() {
                      let explicit = self.explicit_path_args(callee, f);
-@@ -16621,6 +16819,29 @@ impl<'p> Ctx<'p> {
+@@ -16621,6 +16835,29 @@ impl<'p> Ctx<'p> {
      ) -> Ty {
          let p = self.p;
          let k = &*p.known;
@@ -11115,7 +11131,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
          // `Box` is a builtin deref step for method calls, as in
          // Rust. Its own `clone` is found before the step (it is
          // the one Box method this wave resolves at step zero),
-@@ -16638,7 +16859,13 @@ impl<'p> Ctx<'p> {
+@@ -16638,7 +16875,13 @@ impl<'p> Ctx<'p> {
                      self.check_args(&[], args, name_span);
                      return self.tys.mk_vec(el);
                  }
@@ -11130,24 +11146,28 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
                  "into_iter" => {
                      self.set_res(e, Res::BuiltinMethod { b: Builtin::BoxSliceIntoIter, derefs: 0, autoref: Autoref::None });
                      self.check_args(&[], args, name_span);
-@@ -16727,6 +16954,16 @@ impl<'p> Ctx<'p> {
+@@ -16727,6 +16970,20 @@ impl<'p> Ctx<'p> {
                  _ => None,
              })
              .collect();
 +        if !p.imported_methods.is_empty()
-+            && let TyKind::Adt(owner, _) = self.tys.kind(rt)
++            && let TyKind::Adt(owner, substitutions) = self.tys.kind(rt)
 +            && let Some(&def) = p.imported_methods.get(&(owner, name))
 +            && p.defs.get(def).is_some_and(|item| item.kind == DefsKind::Method)
 +            && let Some(([this, ..], _, _, _)) = p.native_template(def)
-+            && self.tys.kind(*this) == self.tys.kind(rt)
++            && matches!(p.tys.kind(*this), TyKind::Adt(subject, _) if subject == owner)
 +        {
++            // The reader admits only a positional impl head. Its type
++            // arguments come from this receiver, never the turbofish.
++            let mut aligned: Vec<_> = self.tys.args(substitutions).iter().copied().map(Some).collect();
++            aligned.extend(explicit);
 +            let supplied = (!turbofish.is_empty()).then_some(turbofish.len());
-+            return self.native_transfer_call(e, def, true, args, name_span, expected, &explicit, supplied);
++            return self.native_transfer_call(e, def, true, args, name_span, expected, &aligned, supplied);
 +        }
          // A call the template check resolved through a trait keeps
          // that trait in every other check of the body (ARCH 4.1):
          // selection on this body's Self type picks the impl, and no
-@@ -17542,7 +17779,7 @@ impl<'p> Ctx<'p> {
+@@ -17542,7 +17799,7 @@ impl<'p> Ctx<'p> {
              (_, TyKind::Error) => return ERROR,
              _ => None,
          };
@@ -11156,7 +11176,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
              Some((b, autoref, params, ret)) => {
                  if autoref != Autoref::None {
                      self.check_packed_borrow(recv, name_span);
-@@ -17635,6 +17872,20 @@ impl<'p> Ctx<'p> {
+@@ -17635,6 +17892,20 @@ impl<'p> Ctx<'p> {
      /// predicates, encoding; TRIAGE T8/T12). The receiver form
      /// follows std: ASCII predicates and case maps take `&self`,
      /// the Unicode predicates take `self`.
@@ -11177,7 +11197,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
      fn char_method(&mut self, name: Sym) -> Option<(Builtin, Autoref, Vec<Ty>, Ty)> {
          use Builtin as B;
          let k = &*self.p.known;
-@@ -19163,11 +19414,21 @@ impl<'p> Ctx<'p> {
+@@ -19163,11 +19434,21 @@ impl<'p> Ctx<'p> {
      }
  
      /// `assert_eq!`/`assert_ne!` operand types `a` and `b`: one type with
@@ -11200,7 +11220,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
          } else if self.unify(a, b) {
              let a = self.deep(a);
              if !has_eq(self.p, &self.tys, a) || !has_debug(self.p, &self.tys, a) {
-@@ -19566,13 +19827,18 @@ impl<'p> Ctx<'p> {
+@@ -19566,13 +19847,18 @@ impl<'p> Ctx<'p> {
          }
          let mut seen = vec![false; variant.fields.len()];
          for &(fname, fspan, fe) in fields {
@@ -11221,7 +11241,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
                      let want = if gen_args.is_empty() { variant.fields[i].ty } else { self.subst_norm(variant.fields[i].ty, &gen_args, fspan) };
                      self.expect_expr(fe, want);
                      self.reject_unsized_value(fe);
-@@ -20177,7 +20443,7 @@ impl<'p> Ctx<'p> {
+@@ -20177,7 +20463,7 @@ impl<'p> Ctx<'p> {
          // Edition 2024: once a pattern is implicitly borrowing (a default
          // binding mode shift happened above it), an explicit `ref` borrow
          // in it is an error.
@@ -11230,7 +11250,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
              self.err(
                  "L0122",
                  span,
-@@ -20185,7 +20451,9 @@ impl<'p> Ctx<'p> {
+@@ -20185,7 +20471,9 @@ impl<'p> Ctx<'p> {
                  "Remove `ref`: the binding already borrows by default. To borrow explicitly, dereference with `&` at the top of the pattern first.",
              );
          }
@@ -11241,7 +11261,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
          let lty = match mode {
              BindMode::Move => t,
              BindMode::Ref(m) => self.tys.mk_ref(m, t),
-@@ -21627,7 +21895,7 @@ impl<'p> Ctx<'p> {
+@@ -21627,7 +21915,7 @@ impl<'p> Ctx<'p> {
                  TyKind::Ref(_, m, inner_ty) => {
                      // Edition 2024: an explicit `&` dereference inside an
                      // implicitly-borrowing pattern is an error.
@@ -11250,7 +11270,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
                          self.err(
                              "L0122",
                              span,
-@@ -24947,8 +25215,8 @@ impl<'p> Ctx<'p> {
+@@ -24947,8 +25235,8 @@ impl<'p> Ctx<'p> {
                  self.err(
                      "L0640",
                      span,
@@ -11261,7 +11281,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
                  );
              }
          }
-@@ -25150,7 +25418,29 @@ impl<'p> Ctx<'p> {
+@@ -25150,7 +25438,29 @@ impl<'p> Ctx<'p> {
                  self.out.generic_args[ei] = zargs.clone();
              }
              self.out.generic_site_args.push((ei, template, zargs.clone()));
@@ -11292,7 +11312,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..c702349a380ffe2c79fb2e6c558f3700
          }
          self.hidden_fn_uses();
          // A generic Adt constructor names the template Adt; the
-@@ -25536,7 +25826,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
+@@ -25536,7 +25846,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,

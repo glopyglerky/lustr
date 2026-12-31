@@ -175,7 +175,7 @@ pub(crate) fn encode(
     let mut templates = Vec::with_capacity(input.templates.len());
     for t in input.templates {
         templates.push((t, next_id));
-        next_id += 1 + t.parameters.len() as u32;
+        next_id += 1 + (t.parameters.len() - t.inherited) as u32;
     }
     let first_alias = next_id;
     next_id += input.aliases.len() as u32;
@@ -202,24 +202,27 @@ pub(crate) fn encode(
     // and generic bodies. Definitions cannot be grouped by codegen class:
     // mixed impls must have a single DefKey and a single list of items.
     let mut groups = BTreeMap::new();
-    for ((name, span), lo, index) in input.functions.iter().enumerate().filter_map(|(i, f)|
-        Some((f.receiver.as_ref()?, f.span.lo, first_function + i as u32)))
-        .chain(templates.iter().filter_map(|(t, id)| Some((t.implementation.as_ref()?, t.definition.span.lo, *id)))) {
+    for ((name, span), lo, index, parameters) in input.functions.iter().enumerate().filter_map(|(i, f)|
+        Some((f.receiver.as_ref()?, f.span.lo, first_function + i as u32, &[][..])))
+        .chain(templates.iter().filter_map(|(t, id)| Some((t.implementation.as_ref()?, t.definition.span.lo, *id, &t.parameters[..t.inherited])))) {
         if trait_impls.contains_key(span) { continue; }
-        let group = groups.entry((span.file, span.lo)).or_insert((name, *span, Vec::new()));
-        if group.0 != name || group.1 != *span { return Err("conflicting inherent impl owners".into()); }
-        group.2.push((lo, index));
+        let group = groups.entry((span.file, span.lo)).or_insert((name, *span, parameters, Vec::new()));
+        if group.0 != name || group.1 != *span || group.2 != parameters {
+            return Err("conflicting inherent impl owners or substitutions".into());
+        }
+        group.3.push((lo, index));
     }
-    for (key, (name, span, mut methods)) in groups {
+    for (key, (name, span, parameters, mut methods)) in groups {
         let &(owner, record) = owners.get(&(span.file, name)).ok_or("missing inherent impl record")?;
         let scope = span.file.checked_sub(1).map_or(stable_id, |slot|
             crate::identity::type_path_hash(stable_id, &input.modules[slot as usize].definition.name));
         let ordinal = impl_counts[span.file as usize];
         impl_counts[span.file as usize] += 1;
-        let id = next_id + inherent.len() as u32;
+        let id = next_id;
+        next_id += 1 + parameters.len() as u32;
         owner_impls.entry(owner).or_default().push(id);
         methods.sort_unstable();
-        inherent.insert(key, projection::Inherent { id, owner, ordinal, scope, record, span,
+        inherent.insert(key, projection::Inherent { id, owner, ordinal, scope, record, span, parameters,
             methods: methods.into_iter().map(|(_, id)| id).collect() });
     }
     let mut children = Vec::new();
@@ -264,7 +267,7 @@ pub(crate) fn encode(
         }
     }
 
-    let first_module = next_id + (inherent.len() + input.constants.len() + input.reexports.len()) as u32;
+    let first_module = next_id + (input.constants.len() + input.reexports.len()) as u32;
     let sources = core::iter::once((input.source_path, input.source))
         .chain(input.modules.iter().map(|module| (module.path, module.source)));
     let (files, normalized_positions): (Vec<_>, Vec<_>) = sources.map(|(path, source)| {
@@ -316,7 +319,7 @@ pub(crate) fn encode(
         cx.array_fact("inherent_impls", owner as usize, &ids, |cx, id| cx.local_def(*id));
     }
     for implementation in inherent.values() {
-        implementation.write(&mut cx, stable_id, first_module, &mut path_map)?;
+        implementation.write(&mut cx, sdk, stable_id, first_module, &mut path_map)?;
     }
     let (traits, impls) = if let Some(family) = family {
         projection::encode_family(&mut cx, sdk, stable_id, &mut path_map, &mut children, family)?
@@ -355,7 +358,7 @@ pub(crate) fn encode(
     // Constants use the original value namespace and a zero-argument
     // CTFE body. They have no runtime symbol, codegen unit or archive member.
     for (ordinal, constant) in input.constants.iter().enumerate() {
-        let index = next_id + inherent.len() as u32 + ordinal as u32;
+        let index = next_id + ordinal as u32;
         let item = &constant.definition;
         let (parent, owner) = match item.span.file.checked_sub(1) {
             Some(slot) => {
@@ -421,7 +424,7 @@ pub(crate) fn encode(
             .filter(|(f, _)| f.public && f.receiver.is_none())
             .map(|(f, &(index, _))| (f.definition, index))
             .chain(templates.iter().filter(|(t, _)| t.implementation.is_none()).map(|&(t, index)| (t.id, index))).collect();
-        let first_const = next_id + inherent.len() as u32;
+        let first_const = next_id;
         let first_use = first_const + input.constants.len() as u32;
         let mut exports = Vec::with_capacity(input.reexports.len());
         for (ordinal, reexport) in input.reexports.iter().enumerate() {

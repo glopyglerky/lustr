@@ -337,6 +337,7 @@ fn mapped_aliases(types: Option<&Types>) -> Vec<metadata::Alias> {
 fn mapped_templates(types: Option<&Types>) -> Vec<metadata::Template> {
     let Some(Types::Items { templates, .. }) = types else { return Vec::new(); };
     templates.iter().map(|t| metadata::Template {
+        inherited: t.inherited,
         implementation: t.implementation.as_ref().map(|(owner, item)| (owner.clone(), span(*item))),
         id: native_id(t.id), definition: definition(&t.definition), docs: mapped_docs(&t.docs),
         parameters: t.parameters.iter().map(definition).collect(),

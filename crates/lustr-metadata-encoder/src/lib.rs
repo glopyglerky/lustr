@@ -133,6 +133,8 @@ pub struct Alias {
 /// fields to argument positions, independently of the argument names.
 #[derive(Clone, Debug)]
 pub struct Template {
+    /// Leading parameters bound once by the declaring impl.
+    pub inherited: usize,
     /// Inherent items belong to their impl, never to the file's value namespace.
     pub implementation: Option<(String, Span)>,
     pub id: NativeId,
@@ -283,7 +285,7 @@ pub struct ProjectionFamily {
     pub implementation: Option<ProjectionImplementation>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedDefinition {
     pub name: String,
     pub name_span: Span,
@@ -883,7 +885,12 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         check_docs(&alias.docs, 0, item.name_span.lo, 0)?;
     }
-    for t in input.templates { count = count.saturating_add(1 + t.parameters.len()); }
+    for t in input.templates {
+        if t.inherited > t.parameters.len() || t.inherited > 0 && t.implementation.is_none() {
+            return Err(failure("invalid inherited generic parameter count"));
+        }
+        count = count.saturating_add(1 + t.parameters.len() - t.inherited);
+    }
     if count > 65_535 || count == 0 && projection.is_none() {
         return Err(failure("a bounded completed declaration inventory is required"));
     }
@@ -907,11 +914,11 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                 if file != span.file || span.lo > d.span.lo || span.hi < d.span.hi
                     || text.get(span.lo as usize..span.hi as usize).is_none()
                     || !input.records.iter().any(|r| r.definition.span.file == file && r.definition.name == *name
-                        && r.parameters.is_empty() && r.variants.is_none()) {
+                        && r.parameters.len() == t.inherited && r.variants.is_none()) {
                     return Err(failure("associated template lacks a matching inherent impl"));
                 }
                 if inherent_spans.insert(*span) {
-                    count += 1;
+                    count += 1 + t.inherited;
                     if count > 65_535 { return Err(failure("too many inherent implementation definitions")); }
                 }
             }
@@ -923,14 +930,25 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                     &t.output, &t.moves, &shapes) {
                 return Err(failure("invalid checked template identity, signature or move sequence"));
             }
-            for param in &t.parameters {
+            if let Some((_, span)) = t.implementation.as_ref() {
+                let mut previous = span.lo;
+                for param in &t.parameters[..t.inherited] {
+                    if !named_in(param, file) || param.span.lo < previous || param.span.hi > d.name_span.lo
+                        || !params.insert(&param.name) {
+                        return Err(failure("invalid inherited type parameter"));
+                    }
+                    previous = param.span.hi;
+                }
+            }
+            for param in &t.parameters[t.inherited..] {
                 if !named_in(param, file) || param.span.lo < end || !params.insert(&param.name) {
                     return Err(failure("invalid template parameter"));
                 }
                 end = param.span.hi;
             }
             for (i, (name, span, ty)) in t.inputs.iter().enumerate() {
-                if name == "self" && !(i == 0 && matches!(ty, FieldType::Record(slot, vars) if vars.is_empty()
+                if name == "self" && !(i == 0 && matches!(ty, FieldType::Record(slot, vars)
+                    if vars.iter().cloned().eq((0..t.inherited as u32).map(FieldType::Parameter))
                     && input.records.get(*slot as usize).is_some_and(|r| owner == Some(&r.definition.name)
                         && r.definition.span.file == file))) {
                     return Err(failure("template receiver differs from its declared owner"));

@@ -10119,3 +10119,55 @@ fn main() {
     f.source(path, library);
     f.compare_library_readers("repair", "model", "model", &main, &exe, b"42 true 8 7\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_impl_keeps_parent_and_method_substitutions_distinct() {
+    let f = Fixture::new("generic-impl");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "model/src/lib.rs";
+    let provider = r#"#![no_std]
+pub struct Grant<T> { pub token: T }
+impl<A> Grant<A> {
+    pub fn new(token: A) -> Grant<A> { Grant { token } }
+    pub fn with<B>(self, data: B) -> (B, Grant<A>) { (data, self) }
+    pub fn both<B>(a: A, b: B) -> (A, B) { (a, b) }
+}
+impl<T> Grant<T> { pub fn retain(self) -> Self { self } }
+"#;
+    f.source(path, provider);
+    let client = r#"use model::Grant;
+fn main() {
+    let g = Grant::<u64>::new(42);
+    let (n, h) = g.with::<bool>(true);
+    let (b, r) = Grant::with(h.retain(), 7u32);
+    let (x, y) = Grant::<u32>::both::<u64>(5, 9);
+    let other = Grant::new(false);
+    println!("{} {} {} {} {} {}", r.token, n, b, x, y, other.token);
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/calls");
+    f.compare_library_readers("initial", "model", "model", &main, &exe, b"42 true 7 5 9 false\n");
+    for (phase, invalid) in [
+        ("moved", client.replace("r.token,", "g.token,")),
+        ("owner", client.replace("::<u64>::new(42)", "::<bool>::new(42)")),
+        ("method", client.replace("::<bool>(true)", "::<u64>(true)")),
+        ("extra-owner", client.replace("::<u64>::new(42)", "::<u64, u64>::new(42)")),
+        ("extra-method", client.replace("::<bool>(true)", "::<bool, bool>(true)")),
+    ] {
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{phase}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+        }
+    }
+    f.source("src/main.rs", client);
+    f.source(path, &provider.replace("-> (A, B) { (a, b) }", "-> (B, A) { (b, a) }"));
+    f.compare_library_readers("edited", "model", "model", &main, &exe, b"42 true 7 9 5 false\n");
+    f.source(path, provider);
+    f.compare_library_readers("repair", "model", "model", &main, &exe, b"42 true 7 5 9 false\n");
+}

@@ -1,7 +1,7 @@
 reference_revision = "240e08d91d4aed0299639f6f11fd522912b248f9"
 reference_tree = "0ab1b09815802894e6078de0af59273cbdf46cb0"
-patch_blob = "30ba052e2ef1760ae38e16ff9896803750593b0a"
-integrated_tree = "8e3d310f618d92ac93ed4aa81235fd6071825447"
+patch_blob = "7ed4a2b594f71563f14d91979762b0e926aabd4b"
+integrated_tree = "52ec1d65e1578358bb4b7a44db28e9f7b9e7f42b"
 status = "candidate"
 # Cargo checksum transport and the unsafe lint probe are candidate changes. Existing qualification covers only its recorded revisions.
 # December 29 candidate reconciles collected slots, primitive constant metadata, direct archives and generic async calls. Qualification applies only to the cited builds.

@@ -263,6 +263,8 @@ impl Types {
 /// The signature and transfer come from the same checked template. No
 /// AST body or lowered local number crosses the crate boundary.
 pub(crate) struct Template {
+    /// Prefix of the checked substitution owned by the enclosing impl.
+    pub inherited: usize,
     pub implementation: Option<(String, diag::Span)>,
     pub id: def::DiskDefId,
     pub definition: NamedDefinition,
@@ -284,6 +286,8 @@ fn complete_template(
     let info = p.fn_info(id);
     use check::collect::FnLoc;
     let f = p.fn_def(id);
+    let mut parameters = Vec::new();
+    let mut self_ty = None;
     let (item, implementation, span, attrs) = match info.loc {
         FnLoc::Item(i) => {
             let item = &p.ast.items[i as usize];
@@ -300,12 +304,25 @@ fn complete_template(
             let slot = *slots.get(&nominal).ok_or_else(unsupported)? as usize;
             let record = records.get(slot).ok_or_else(mismatch)?;
             if imp.trait_ref.is_some() || imp.is_unsafe || imp.is_negative || imp.in_body
-                || !item.attrs.is_empty() || !imp.inner_attrs.is_empty() || !imp.generics.params.is_empty()
+                || !item.attrs.is_empty() || !imp.inner_attrs.is_empty()
                 || !imp.where_clause.preds.is_empty() || !imp.consts.is_empty() || !imp.types.is_empty()
-                || !record.parameters.is_empty() || record.variants.is_some() || record.definition.span.file != item.span.file
+                || imp.generics.params.len() != record.parameters.len() || record.variants.is_some() || record.definition.span.file != item.span.file
                 || !p.methods.get(&(owner, f.name)).is_some_and(|list| list.as_slice() == [id]) {
                 return Err(unsupported());
             }
+            // Join the checked impl head, not its spelling. Positional
+            // identity permits renamed parameters but excludes e.g. a
+            // specialized Grant<u64> or a swapped Pair<B, A>.
+            let (pattern, env) = p.gx.inherent_self_pats.get(&id).ok_or_else(mismatch)?;
+            let ty::TyKind::Adt(subject, args) = p.tys.kind(*pattern) else { return Err(unsupported()); };
+            let args = p.tys.args(args);
+            if subject != nominal || args.len() != record.parameters.len()
+                || !args.iter().enumerate().all(|(slot, arg)| arg.as_ty().is_some_and(|t|
+                    matches!(p.tys.kind(t), ty::TyKind::Param(index) if index.0 as usize == slot))) {
+                return Err(unsupported());
+            }
+            self_ty = Some(*pattern);
+            parameters = type_parameters(p, &imp.generics, env)?;
             // The collector disambiguates method paths per (header, name)
             // across impl blocks. The parent DefId, in contrast, has a
             // per-header block ordinal. Check both original table entries.
@@ -326,23 +343,28 @@ fn complete_template(
     // The resolver's display symbol includes the defining path. The
     // DefKey stores the leaf and its parent separately. Reconcile them
     // with the module binding below, independently of any reexport.
+    let inherited = parameters.len();
     let name = transfer_leaf(p, f.name);
     if f.name_span.file != item.span.file || f.name_span.ctxt != diag::CtxtId::ROOT
         || map.text(item.span.file).and_then(|s| s.get(f.name_span.lo as usize..f.name_span.hi as usize)) != Some(name)
         || f.vis != ast::Vis::Public || !snake_case(name)
         || f.qual != Default::default() || f.is_test || f.variadic || f.body.is_none()
-        || !f.where_clause.preds.is_empty() || !(1..=16).contains(&f.generics.params.len()) {
+        || !f.where_clause.preds.is_empty() || !(1..=16).contains(&checked.generics.params.len()) {
         return Err(unsupported());
     }
     if p.def_id(id).krate != p.krate || p.fn_info(id).name != f.name
-        || checked.generics.params.len() != f.generics.params.len() || f.params.len() + usize::from(f.self_param.is_some()) != info.params.len() {
+        || checked.generics.params.len() != inherited + f.generics.params.len() || f.params.len() + usize::from(f.self_param.is_some()) != info.params.len() {
         return Err(mismatch());
     }
     let docs = attrs.iter().map(|attr| doc_comment(p, map, item.span.file, attr)).collect::<Result<_, _>>()?;
     // Other declarations may read imports. This transfer can mention only
     // local record slots, its own parameters and structural/scalar types.
     // record_field resolves every nested nominal by its checked DefId.
-    let parameters = type_parameters(p, &f.generics, &checked.generics)?;
+    let (parent, own) = checked.generics.params.split_at(inherited);
+    if !parent.iter().zip(&parameters).all(|(a, b)| p.interner.get(a.name) == b.name && matches!(a.kind, ty::ParamKind::Type)) {
+        return Err(mismatch());
+    }
+    parameters.extend(type_parameter_slice(p, &f.generics, own)?);
     let mut used = BTreeSet::new();
     let mut inputs = Vec::with_capacity(info.params.len());
     let mut params = info.params.iter();
@@ -351,9 +373,8 @@ fn complete_template(
             || !this.attrs.is_empty() || this.span.hi.saturating_sub(this.span.lo) < 4 {
             return Err(unsupported());
         }
-        let owner = p.def_of_adt(info.owner.ok_or_else(mismatch)?);
         let ty = *params.next().ok_or_else(mismatch)?;
-        if implementation.is_none() || p.tys.kind(ty) != ty::TyKind::Adt(owner, ty::EMPTY_ARGS) {
+        if implementation.is_none() || Some(ty) != self_ty {
             return Err(mismatch());
         }
         let token = diag::Span { lo: this.span.hi - 4, ..this.span };
@@ -384,7 +405,7 @@ fn complete_template(
     };
     if used.len() != parameters.len() { return Err(unsupported()); }
     Ok(Template {
-        id: p.disk_id(id), implementation, definition: NamedDefinition { name: name.into(), name_span: f.name_span, span },
+        id: p.disk_id(id), implementation, inherited, definition: NamedDefinition { name: name.into(), name_span: f.name_span, span },
         docs, parameters, inputs, output, result_span: p.ast.ty_span(f.ret.ok_or_else(unsupported)?), moves,
     })
 }
@@ -990,11 +1011,17 @@ fn complete_enum(
 fn type_parameters(p: &check::collect::Program, written: &ast::Generics, collected: &ty::Generics)
     -> Result<Vec<NamedDefinition>, Error>
 {
+    type_parameter_slice(p, written, &collected.params)
+}
+
+fn type_parameter_slice(p: &check::collect::Program, written: &ast::Generics, collected: &[ty::ParamDef])
+    -> Result<Vec<NamedDefinition>, Error>
+{
     let unsupported = Error::Unintegrated("unrepresented generic type parameters");
     let mismatch = || Error::Failed("generic type parameter count differs from checked declaration");
     let mut parameters = Vec::new();
-    if collected.params.len() != written.params.len() { return Err(mismatch()); }
-    for (param, checked) in written.params.iter().zip(&collected.params) {
+    if collected.len() != written.params.len() { return Err(mismatch()); }
+    for (param, checked) in written.params.iter().zip(collected) {
         let ast::GenericParam::Type { name, span, bounds, default: None, attrs } = param else {
             return Err(unsupported);
         };

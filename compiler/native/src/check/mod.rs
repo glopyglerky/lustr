@@ -14590,11 +14590,12 @@ impl<'p> Ctx<'p> {
         let p = self.p;
         let (params, ret, generics, _) = p.native_template(def).expect("checked imported transfer");
         let params = &params[usize::from(receiver)..];
-        if let Some(owner) = p.defs.get(def).and_then(|data| data.parent) {
+        let inherited = if let Some(owner) = p.defs.get(def).and_then(|data| data.parent) {
             let _ = p.sig_of(&mut self.out.reads, owner);
-        }
+            p.defs.get(owner).expect("checked transfer owner").generics.params.len()
+        } else { 0 };
         let _ = p.sig_of(&mut self.out.reads, def);
-        self.check_turbofish_min(generics, 0, supplied, span);
+        self.check_turbofish_min(generics, inherited, supplied, span);
         let actual = self.template_args(e, generics, explicit, span);
         let mut params: Vec<_> = params.iter().map(|&ty| subst(&mut self.tys, ty, &actual)).collect();
         let ret = subst(&mut self.tys, ret, &actual);
@@ -14631,7 +14632,7 @@ impl<'p> Ctx<'p> {
                     BindingRes::Def(id) => Some(id),
                     _ => None,
                 },
-                [ty, member] if !p.imported_methods.is_empty() && !ty.has_args()
+                [ty, member] if !p.imported_methods.is_empty()
                     && self.body_item_of(ty.name).is_none() => match self.binding(Namespace::Type, ty.name) {
                     BindingRes::Def(owner) => p.imported_methods.get(&(owner, member.name)).copied(),
                     _ => None,
@@ -14641,7 +14642,22 @@ impl<'p> Ctx<'p> {
             _ => None,
         };
         if let Some(def) = template && p.native_template(def).is_some() {
-            let explicit = self.explicit_call_args(callee);
+            let mut explicit = Vec::new();
+            if let Some(owner) = p.defs.get(def).and_then(|data| data.parent)
+                && let Expr::Path(segs) = p.ast.expr(callee)
+                && let [head, _] = segs.as_slice()
+            {
+                let parent = &p.defs.get(owner).expect("checked transfer owner").generics;
+                if head.has_args() {
+                    explicit = self.explicit_seg_args(head);
+                    if explicit.len() != parent.params.len() {
+                        self.err("L0107", span, "incorrect number of type arguments for the owner",
+                            "Supply the owner's type parameters separately from the function's.");
+                    }
+                }
+                explicit.resize(parent.params.len(), None);
+            }
+            explicit.extend(self.explicit_call_args(callee));
             return self.native_transfer_call(e, def, false, args, span, expected, &explicit, self.path_supplied(callee));
         }
         if let Expr::Path(segs) = p.ast.expr(callee)
@@ -16955,14 +16971,18 @@ impl<'p> Ctx<'p> {
             })
             .collect();
         if !p.imported_methods.is_empty()
-            && let TyKind::Adt(owner, _) = self.tys.kind(rt)
+            && let TyKind::Adt(owner, substitutions) = self.tys.kind(rt)
             && let Some(&def) = p.imported_methods.get(&(owner, name))
             && p.defs.get(def).is_some_and(|item| item.kind == DefsKind::Method)
             && let Some(([this, ..], _, _, _)) = p.native_template(def)
-            && self.tys.kind(*this) == self.tys.kind(rt)
+            && matches!(p.tys.kind(*this), TyKind::Adt(subject, _) if subject == owner)
         {
+            // The reader admits only a positional impl head. Its type
+            // arguments come from this receiver, never the turbofish.
+            let mut aligned: Vec<_> = self.tys.args(substitutions).iter().copied().map(Some).collect();
+            aligned.extend(explicit);
             let supplied = (!turbofish.is_empty()).then_some(turbofish.len());
-            return self.native_transfer_call(e, def, true, args, name_span, expected, &explicit, supplied);
+            return self.native_transfer_call(e, def, true, args, name_span, expected, &aligned, supplied);
         }
         // A call the template check resolved through a trait keeps
         // that trait in every other check of the body (ARCH 4.1):
