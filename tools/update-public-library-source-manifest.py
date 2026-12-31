@@ -46,7 +46,7 @@ FILES=[
  "crates/lustr-metadata-encoder/src/extern_metadata.rs","crates/lustr-metadata-encoder/src/sdk.rs",
  "crates/lustr-metadata-encoder/src/upstream/predefined_symbols.rs",
  "crates/lustr-metadata-sdk/Cargo.toml","crates/lustr-metadata-sdk/src/lib.rs",
- "tools/build-native-toolchain.rs","tools/native-test-runtime.rs","tools/install-native-metadata-sdk.py","tools/check-exclusive-coverage.py",
+ "tools/build-native-toolchain.rs","tools/construction-wrapper.rs","tools/native-test-runtime.rs","tools/install-native-metadata-sdk.py","tools/check-exclusive-coverage.py",
  "tools/update-public-library-source-manifest.py","upstream/metadata-artifact-tools.json","upstream/metadata-dependency-closure.json",
  "upstream/rustdoc-test-builders.patch",
  "tools/host-proc-macro.rs","tools/host-crate-interface.rs","upstream/complement-imports.json","upstream/proc-macro-expansion.patch",

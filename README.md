@@ -293,6 +293,17 @@ python3 tools/test-retained-cargo-work.py --require-native-only \
   --package "$work/native/toolchain" --output "$work/native-work.jsonl"
 ```
 
+If the build host requires a compiler admission wrapper, keep
+`RUSTC_WRAPPER` set to its canonical executable path. Compile the constructor
+through that wrapper, then pass `--compiler-wrapper-sha256` with its independently
+reviewed digest to the constructor. Construction verifies that identity before
+and after each child, preserves the wrapper for Cargo, and wraps direct Rust
+compiler calls too. The output records its identity in `COMPILER-WRAPPER.txt`
+and `lib/lustr-build.json`. An inherited wrapper without this explicit
+declaration, a changed executable, and other implicit compiler overrides remain
+errors. This declaration does not grant host admission or relax the wrapper's
+resource and placement checks.
+
 In a Cargo project use a separate target directory so Cargo cannot reuse
 artifacts from a previous compiler. The installed `bin/rustc` points to Lustr.
 
