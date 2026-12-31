@@ -286,7 +286,7 @@ impl Import {
                 }
             };
             Ok(driver::imports::TransferDefinition {
-                owner: t.owner.map(def::DefPathHash),
+                owner: t.owner.map(def::DefPathHash), has_receiver: t.has_receiver,
                 module: t.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
                 name: t.name.into(), hash: def::DefPathHash(t.path_hash),
                 parameters: t.parameters.iter().map(|name| (*name).into()).collect(),
@@ -925,8 +925,8 @@ impl driver::imports::Definitions for Import {
                 }
                 name
             } else { info.flat };
-            let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::ForeignFn, parent,
-                name, ty::defs::Vis::Pub, Span::default());
+            let kind = if t.has_receiver { ty::defs::DefKind::Method } else { ty::defs::DefKind::ForeignFn };
+            let mut data = ty::defs::DefData::skeleton(kind, parent, name, ty::defs::Vis::Pub, Span::default());
             data.module = info.module;
             data.generics = Self::type_parameters(program, &t.parameters);
             data.sig = ty::SigData::Fn {
@@ -988,7 +988,8 @@ impl driver::imports::Definitions for Import {
             let id = def::DefId { krate: self.facts.index, hash: t.hash };
             let (inputs, output, generic, transfer) = program.native_template(id).ok_or("extern generic signature missing")?;
             let data = program.defs.get(id).ok_or("missing template definition")?;
-            if data.parent != t.owner.map(|hash| def::DefId { krate: self.facts.index, hash })
+            if (data.kind == ty::defs::DefKind::Method) != t.has_receiver
+                || data.parent != t.owner.map(|hash| def::DefId { krate: self.facts.index, hash })
                 || data.parent.is_some_and(|owner| program.interner.get(data.name) != t.name
                     || program.imported_methods.get(&(owner, data.name)) != Some(&id))
                 || transfer != &t.transfer || inputs.len() != t.inputs.len()

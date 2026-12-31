@@ -330,12 +330,12 @@ fn complete_template(
     if f.name_span.file != item.span.file || f.name_span.ctxt != diag::CtxtId::ROOT
         || map.text(item.span.file).and_then(|s| s.get(f.name_span.lo as usize..f.name_span.hi as usize)) != Some(name)
         || f.vis != ast::Vis::Public || !snake_case(name)
-        || f.qual != Default::default() || f.is_test || f.variadic || f.self_param.is_some() || f.body.is_none()
+        || f.qual != Default::default() || f.is_test || f.variadic || f.body.is_none()
         || !f.where_clause.preds.is_empty() || !(1..=16).contains(&f.generics.params.len()) {
         return Err(unsupported());
     }
     if p.def_id(id).krate != p.krate || p.fn_info(id).name != f.name
-        || checked.generics.params.len() != f.generics.params.len() || f.params.len() != info.params.len() {
+        || checked.generics.params.len() != f.generics.params.len() || f.params.len() + usize::from(f.self_param.is_some()) != info.params.len() {
         return Err(mismatch());
     }
     let docs = attrs.iter().map(|attr| doc_comment(p, map, item.span.file, attr)).collect::<Result<_, _>>()?;
@@ -344,8 +344,22 @@ fn complete_template(
     // record_field resolves every nested nominal by its checked DefId.
     let parameters = type_parameters(p, &f.generics, &checked.generics)?;
     let mut used = BTreeSet::new();
-    let mut inputs = Vec::new();
-    for (arg, &t) in f.params.iter().zip(&info.params) {
+    let mut inputs = Vec::with_capacity(info.params.len());
+    let mut params = info.params.iter();
+    if let Some(this) = &f.self_param {
+        if this.kind != ast::SelfKind::Value || this.mutable || this.lifetime.is_some() || this.ty.is_some()
+            || !this.attrs.is_empty() || this.span.hi.saturating_sub(this.span.lo) < 4 {
+            return Err(unsupported());
+        }
+        let owner = p.def_of_adt(info.owner.ok_or_else(mismatch)?);
+        let ty = *params.next().ok_or_else(mismatch)?;
+        if implementation.is_none() || p.tys.kind(ty) != ty::TyKind::Adt(owner, ty::EMPTY_ARGS) {
+            return Err(mismatch());
+        }
+        let token = diag::Span { lo: this.span.hi - 4, ..this.span };
+        inputs.push(("self".into(), token, record_field(p, ty, slots, parameters.len(), &mut used, 0)?));
+    }
+    for (arg, &t) in f.params.iter().zip(params) {
         let ident = p.interner.get(arg.name);
         if arg.mutable || arg.pat.is_some() || !arg.attrs.is_empty() || !snake_case(ident) {
             return Err(unsupported());

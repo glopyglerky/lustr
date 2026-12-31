@@ -248,6 +248,7 @@ pub struct RecordDefinition<'a> {
 
 #[derive(Debug)]
 pub struct TransferDefinition<'a> {
+    pub has_receiver: bool,
     pub owner: Option<u64>,
     pub module: Option<(&'a str, u64, bool)>,
     pub name: &'a str,
@@ -1691,6 +1692,7 @@ fn read_record<'a>(
                     && krate.record("assoc_container", method)?.byte()? == 1).then_some(())?;
                 if krate.position("optimized_mir", method)? != 0 {
                     let t = read_transfer(krate, method, indices, sdk, reader, module, Some((implementation, impl_hash, path_hash)))?;
+                    if t.has_receiver && t.inputs.first() != Some(&expected) { return None; }
                     method_names.insert(t.name).then_some(())?;
                     templates.push(t);
                     continue;
@@ -1728,7 +1730,13 @@ fn read_transfer<'a>(
     read_doc_comments(krate, index)?;
     let parameters = type_parameters(krate, index, path_hash, indices, sdk, false, implementation.map(|v| v.0))?;
     let (inputs, output, moves) = read_move_body(krate, index, &parameters, fields, None)?;
-    Some(TransferDefinition { owner: implementation.map(|v| v.2), module: module.map(|(_, name, hash, public)| (name, hash, public)),
+    // read_move_body has matched each identifier against its MIR local.
+    // An ordinary first argument of the same type is not a receiver.
+    let (at, _) = krate.array("fn_arg_idents", index)?;
+    let mut names = Read::new(krate.data, at);
+    let has_receiver = names.byte()? == 1 && names.symbol()? == "self";
+    if has_receiver && implementation.is_none() { return None; }
+    Some(TransferDefinition { has_receiver, owner: implementation.map(|v| v.2), module: module.map(|(_, name, hash, public)| (name, hash, public)),
         name, path_hash, parameters, inputs, output, moves })
 }
 

@@ -11422,7 +11422,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
         if e.is_empty() {
             let body = crate::lower::lower(p, t, c);
             e.extend(crate::borrowck::borrowck(p, &body));
-            if e.is_empty() && closure_fns.is_empty() && p.fn_def(t).self_param.is_none()
+            if e.is_empty() && closure_fns.is_empty()
                 && matches!(p.fn_info(t).loc, crate::check::collect::FnLoc::Item(_) | crate::check::collect::FnLoc::Impl(..))
                 && p.fn_def(t).vis == ast::Vis::Public && p.fn_shipped_crate(t).is_none() {
                 transfer = Transfer::checked(p, &body);

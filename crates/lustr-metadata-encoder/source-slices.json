@@ -1130,9 +1130,9 @@
   "adapted_sources_sha256": {
     "src/encode.rs": "5139ce2b21fb6490839e6aeb9ef63073e218e9b058f5f306288445d35e4c5e2c",
     "src/encode_projection.rs": "e3fe0b1f4b9e023157969954b35696a755dd9f9ec0b9954dfb7d9611349afc15",
-    "src/extern_metadata.rs": "dc8a632baf2ab1d4cd0d499d245821e94b6264fb892e8655c711a0f1b33f1b89",
+    "src/extern_metadata.rs": "50e37679bb59cf50d530864d95817ade135cb692264b657e5320961c92b10f9e",
     "src/identity.rs": "386e9ad87275b5fbc2d13a08175f1cd0b062d5bde9e5b704ec01a6a096993de3",
-    "src/lib.rs": "6b023ddeee656d29494d2196e4da023712ec8748de80d837fd6518fdc0a8aed3",
+    "src/lib.rs": "ac278de83143e49431453079c324ff738eddb6ab413614144a4a96acf9f1562b",
     "src/sdk.rs": "5e78be88b4fa24a8d7c7f7c2129bbaa515d42aedc7a69dac95d15692c454c4ae",
     "src/table.rs": "5ad2fa46decc550bfd5f7d23cc051c7087d4ef1f5b361b154630c122097c92bb",
     "src/upstream/codec.rs": "916922c930d3dc46c7003d65d920b6c84efa780ac5b0c06eec1586ead0216a7a",

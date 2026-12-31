@@ -2408,6 +2408,8 @@ fn sig_fingerprint(p: &Program, def: DefId) -> Fingerprint {
             // An edit can permute the returned fields without changing
             // any type. Consumers inline these moves during lowering.
             4u8.hash(&mut h);
+            (data.kind == crate::ty::defs::DefKind::Method).hash(&mut h);
+            if let Some(parent) = data.parent { hash_def_pub(&mut h, p, parent); }
             (generics.params.len() as u64).hash(&mut h);
             (params.len() as u64).hash(&mut h);
             for &t in params { hash_ty(&mut h, p, &p.tys, t); }

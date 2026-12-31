@@ -929,7 +929,12 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                 }
                 end = param.span.hi;
             }
-            for (name, span, _) in &t.inputs {
+            for (i, (name, span, ty)) in t.inputs.iter().enumerate() {
+                if name == "self" && !(i == 0 && matches!(ty, FieldType::Record(slot, vars) if vars.is_empty()
+                    && input.records.get(*slot as usize).is_some_and(|r| owner == Some(&r.definition.name)
+                        && r.definition.span.file == file))) {
+                    return Err(failure("template receiver differs from its declared owner"));
+                }
                 if span.file != file || span.lo < end || !args.insert(name) ||
                     text.get(span.lo as usize..span.hi as usize) != Some(name) {
                     return Err(failure("invalid template argument"));

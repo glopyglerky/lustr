@@ -2448,22 +2448,7 @@ impl<'p> Lower<'p> {
                 match res {
                     Res::NativeFn(def) => {
                         if let Some((_, _, _, transfer)) = self.p.native_template(def) {
-                            use crate::check::generics::Transfer;
-                            // Argument evaluation already ran in call order.
-                            // Only the by-value moves are permuted here.
-                            let mut args: Vec<_> = ops.into_iter().map(Some).collect();
-                            let mut take = |slot: u32| args[slot as usize].take().expect("checked linear transfer");
-                            let value = match transfer {
-                                Transfer::Argument(slot) => Rvalue::Use(take(*slot)),
-                                Transfer::Tuple(slots) => Rvalue::TupleAgg(ty, slots.iter().copied().map(&mut take).collect()),
-                                Transfer::Array(slots) => Rvalue::ArrayAgg(ty, slots.iter().copied().map(&mut take).collect()),
-                                Transfer::Record(_, slots) => {
-                                    let adt = self.body.tys.local_adt(ty)
-                                        .expect("checked concrete record result");
-                                    Rvalue::Aggregate(adt, 0, slots.iter().copied().map(&mut take).collect())
-                                }
-                            };
-                            self.set_or_temp(dest, value, ty, span);
+                            self.native_transfer_into(transfer, ops, dest, ty, span);
                         } else {
                             let d = self.call_dest(dest, ty);
                             self.call_into(CallTarget::NativeFn(def), ops, d, span);
@@ -4923,6 +4908,27 @@ impl<'p> Lower<'p> {
         Some(t)
     }
 
+    fn native_transfer_into(
+        &mut self, transfer: &crate::check::generics::Transfer, ops: Vec<Operand>, dest: Option<&Place>, ty: Ty, span: Span,
+    ) {
+        use crate::check::generics::Transfer;
+        // Argument evaluation already ran in call order.
+        // Only the by-value moves are permuted here.
+        let mut args: Vec<_> = ops.into_iter().map(Some).collect();
+        let mut take = |slot: u32| args[slot as usize].take().expect("checked linear transfer");
+        let value = match transfer {
+            Transfer::Argument(slot) => Rvalue::Use(take(*slot)),
+            Transfer::Tuple(slots) => Rvalue::TupleAgg(ty, slots.iter().copied().map(&mut take).collect()),
+            Transfer::Array(slots) => Rvalue::ArrayAgg(ty, slots.iter().copied().map(&mut take).collect()),
+            Transfer::Record(_, slots) => {
+                let adt = self.body.tys.local_adt(ty)
+                    .expect("checked concrete record result");
+                Rvalue::Aggregate(adt, 0, slots.iter().copied().map(&mut take).collect())
+            }
+        };
+        self.set_or_temp(dest, value, ty, span);
+    }
+
     fn native_value_receiver(&mut self, recv: ExprId) -> Operand {
         // Move the entire nominal receiver before evaluating arguments.
         // Only the private temporary is projected to its scalar ABI.
@@ -4940,6 +4946,14 @@ impl<'p> Lower<'p> {
 
     fn method_into(&mut self, e: ExprId, recv: ExprId, args: &[ExprId], dest: Option<&Place>, span: Span) {
         if let Res::NativeFn(def) = self.ck.res(e) {
+            if let Some((_, _, _, transfer)) = self.p.native_template(def) {
+                // A transfer must retain every field. Use the normal
+                // operand order, including effects in later arguments.
+                let all: Vec<_> = std::iter::once(recv).chain(args.iter().copied()).collect();
+                let ops = self.call_arg_operands(&all, span);
+                self.native_transfer_into(transfer, ops, dest, self.ty(e), span);
+                return;
+            }
             let mut ops = vec![self.native_value_receiver(recv)];
             ops.extend(self.call_arg_operands(args, span));
             let d = self.call_dest(dest, self.ty(e));

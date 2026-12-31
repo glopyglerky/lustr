@@ -14580,6 +14580,34 @@ impl<'p> Ctx<'p> {
         matches!(self.binding(Namespace::Value, name), BindingRes::Def(def) if matches!(self.p.binding_kind(def), Some(DefsKind::Const | DefsKind::Static)))
     }
 
+    // The provider binds a whole, by-value receiver in slot zero. Its
+    // nominal identity is fixed before the remaining arguments are inferred.
+    #[allow(clippy::too_many_arguments)]
+    fn native_transfer_call(
+        &mut self, e: ExprId, def: crate::def::DefId, receiver: bool, args: &[ExprId], span: Span,
+        expected: Option<Ty>, explicit: &[Option<GenericArg>], supplied: Option<usize>,
+    ) -> Ty {
+        let p = self.p;
+        let (params, ret, generics, _) = p.native_template(def).expect("checked imported transfer");
+        let params = &params[usize::from(receiver)..];
+        if let Some(owner) = p.defs.get(def).and_then(|data| data.parent) {
+            let _ = p.sig_of(&mut self.out.reads, owner);
+        }
+        let _ = p.sig_of(&mut self.out.reads, def);
+        self.check_turbofish_min(generics, 0, supplied, span);
+        let actual = self.template_args(e, generics, explicit, span);
+        let mut params: Vec<_> = params.iter().map(|&ty| subst(&mut self.tys, ty, &actual)).collect();
+        let ret = subst(&mut self.tys, ret, &actual);
+        let ret = self.callee_ret(ret);
+        self.push_predicates_with(&generics.predicates, &actual, span, &[]);
+        self.normalize_params(&mut params, span);
+        self.expected_output_first(ret, expected, args);
+        self.set_res(e, Res::NativeFn(def));
+        self.check_args(&params, args, span);
+        self.check_native_const_call(Res::NativeFn(def), span);
+        self.normalize_use(ret, span)
+    }
+
     fn call(&mut self, e: ExprId, callee: ExprId, args: &[ExprId], span: Span, expected: Option<Ty>) -> Ty {
         let p = self.p;
         // A callee that names a local (or is not a path at all)
@@ -14612,26 +14640,9 @@ impl<'p> Ctx<'p> {
             },
             _ => None,
         };
-        if let Some(def) = template
-            && let Some((params, ret, generics, _)) = p.native_template(def)
-        {
-            if let Some(owner) = p.defs.get(def).and_then(|data| data.parent) {
-                let _ = p.sig_of(&mut self.out.reads, owner);
-            }
-            let _ = p.sig_of(&mut self.out.reads, def);
+        if let Some(def) = template && p.native_template(def).is_some() {
             let explicit = self.explicit_call_args(callee);
-            self.check_turbofish_min(generics, 0, self.path_supplied(callee), span);
-            let actual = self.template_args(e, generics, &explicit, span);
-            let mut params: Vec<_> = params.iter().map(|&ty| subst(&mut self.tys, ty, &actual)).collect();
-            let ret = subst(&mut self.tys, ret, &actual);
-            let ret = self.callee_ret(ret);
-            self.push_predicates_with(&generics.predicates, &actual, span, &[]);
-            self.normalize_params(&mut params, span);
-            self.expected_output_first(ret, expected, args);
-            self.set_res(e, Res::NativeFn(def));
-            self.check_args(&params, args, span);
-            self.check_native_const_call(Res::NativeFn(def), span);
-            return self.normalize_use(ret, span);
+            return self.native_transfer_call(e, def, false, args, span, expected, &explicit, self.path_supplied(callee));
         }
         if let Expr::Path(segs) = p.ast.expr(callee)
             && segs.len() == 1 && self.body_item_of(segs[0].name).is_none()
@@ -16943,6 +16954,16 @@ impl<'p> Ctx<'p> {
                 _ => None,
             })
             .collect();
+        if !p.imported_methods.is_empty()
+            && let TyKind::Adt(owner, _) = self.tys.kind(rt)
+            && let Some(&def) = p.imported_methods.get(&(owner, name))
+            && p.defs.get(def).is_some_and(|item| item.kind == DefsKind::Method)
+            && let Some(([this, ..], _, _, _)) = p.native_template(def)
+            && self.tys.kind(*this) == self.tys.kind(rt)
+        {
+            let supplied = (!turbofish.is_empty()).then_some(turbofish.len());
+            return self.native_transfer_call(e, def, true, args, name_span, expected, &explicit, supplied);
+        }
         // A call the template check resolved through a trait keeps
         // that trait in every other check of the body (ARCH 4.1):
         // selection on this body's Self type picks the impl, and no

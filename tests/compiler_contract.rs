@@ -10068,3 +10068,54 @@ fn main() {
         ]);
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_receiver_consumes_the_entire_owner_once() {
+    let f = Fixture::new("generic-receiver");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let library = r#"#![no_std]
+pub struct Grant { pub id: u64, pub quota: u32 }
+impl Grant {
+    pub fn with<T>(self, data: T) -> (T, Grant) { (data, self) }
+    pub fn attach<T>(grant: Grant, data: T) -> (T, Grant) { (data, grant) }
+}
+"#;
+    let path = "model/src/lib.rs";
+    f.source(path, library);
+    let client = r#"use model::Grant;
+fn main() {
+    let g = Grant { id: 41, quota: 8 };
+    let (n, h) = g.with::<u64>(1);
+    let (b, k) = Grant::with(h, true);
+    let (m, r) = Grant::attach(k, 7u32);
+    println!("{} {} {} {}", r.id + n, b, r.quota, m);
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/calls");
+    f.compare_library_readers("initial", "model", "model", &main, &exe, b"42 true 8 7\n");
+    for (phase, invalid, code) in [
+        ("after-move", client.replace("r.id + n", "g.id + n"), "L0301"),
+        ("not-method", client.replace("Grant::attach(k, ", "k.attach("), "L0104"),
+        ("wrong-type", client.replace("::<u64>(1)", "::<u64>(false)"), "L0110"),
+    ] {
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{phase}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && err.contains(code) && !err.contains("panicked"), "{err}");
+        }
+    }
+    // Keep the exact same function name, input and output types.
+    // The method call must be invalidated on this receiver-only edit.
+    f.source("src/main.rs", client);
+    f.source(path, &library.replace("(self,", "(grant: Grant,").replace("(data, self)", "(data, grant)"));
+    let out = f.invoke("lost-receiver", f.native_cargo().args(["check", "--offline"]));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && err.contains("L0104") && !err.contains("panicked"), "{err}");
+    f.source(path, library);
+    f.compare_library_readers("repair", "model", "model", &main, &exe, b"42 true 8 7\n");
+}

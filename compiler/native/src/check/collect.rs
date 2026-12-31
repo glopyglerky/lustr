@@ -572,7 +572,7 @@ impl Program {
         if def.krate == self.krate { return None; }
         let data = self.defs.get(def)?;
         let transfer = data.transfer.as_deref()?;
-        if data.kind != DefsKind::ForeignFn || data.native_linkage.is_some() { return None; }
+        if !matches!(data.kind, DefsKind::ForeignFn | DefsKind::Method) || data.native_linkage.is_some() { return None; }
         match &data.sig {
             SigData::Fn { params, ret } => Some((params, *ret, &data.generics, transfer)),
             _ => None,
