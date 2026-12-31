@@ -25,6 +25,19 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 31 native abort diagnosis at local `b30b0b6b`, compared with
+reviewed PR #37 `894caf11`. The [focused checkpoint](evidence/darwin-native-root-20261231/qualification.json)
+identifies Mach-O link-edit bytes exposed as zero-initialized runtime storage.
+The reviewed TinyCC corrections already own the product repair; they are not
+duplicated in this local lane. Linking the same 26 unmodified C units and ELF
+objects changes the application from SIGABRT to the exact SDK result. Rebuilding
+the unchanged native compiler with that dependency also passes the original
+application, the single-execution test contract and all four cold/retained
+main-return histories. `tools/qualify-native-application.py` retains a normal
+native build and exact exit/stdout/stderr comparison for the original program.
+The final integrated package, Darwin Cargo artifact support and broader gates
+still require qualification; previous failed evidence remains historical.
+
 December 31 local qualification of PR #37 at `9ec000d2`, with host
 corrections `8aa6560c` and `e01c2e56`. The source-identified Darwin debug
 compiler now constructs successfully. The [checkpoint](evidence/darwin-qualification-20261231/results.json)
