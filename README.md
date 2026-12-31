@@ -71,6 +71,14 @@ Lustr took longer than Lust for edited and unchanged checks
 and 7.916× against rustc.
 Run the same replay command with `3fe85215` to verify this sample.
 
+At [revision 5cadcf02](https://github.com/glopyglerky/lustr/commit/5cadcf02195a831d1ea5e4d31a257908e4d71f6e)
+the [fresh build](docs/compiler-set/evidence/native-verification-20261227/direct-cold-5cadcf02.json)
+ratios were 1.067× against Lust and 1.317× against rustc.
+The 95% interval against Lust spans 0.935–1.203×, so either compiler
+could be faster on fresh builds. For [edited builds](docs/compiler-set/evidence/native-verification-20261227/direct-warm-5cadcf02.json)
+the ratios were 1.282× and 7.237×. Replay this sample with the same
+command and revision 5cadcf02.
+
 Compare the previous [fresh](docs/compiler-set/evidence/native-verification-20261227/direct-cold-60c15574.json)
 and [warm](docs/compiler-set/evidence/native-verification-20261227/direct-warm-60c15574.json) runs on the same shared Linux x86-64 host.
 Load varies across runs, so these measurements cannot isolate the
@@ -200,6 +208,13 @@ at `3fe85215` recorded verified Lustr medians of 1,840.07 ms fresh,
 569.77 ms after editing the provider and 33.57 ms unchanged. Stock Rust
 took 673.75 ms, 514.42 ms and 50.40 ms respectively. The fresh Cargo
 build remains a substantial gap on this workload.
+
+With the in-process archive writer, [5cadcf02](docs/compiler-set/evidence/native-verification-20261229/verified-cargo-5cadcf02.json)
+recorded 1,734.07 ms fresh, 796.62 ms edited and 35.37 ms unchanged
+under verification. The corresponding rustc medians were 860.51 ms,
+418.39 ms and 57.33 ms. The direct speedups above do not carry over
+to a fresh or edited Cargo build of this verified workspace. This run
+also includes other compiler changes and cannot isolate archive cost.
 
 ### Optimized execution
 
