@@ -25,6 +25,17 @@ orders the work below without introducing another register.
 
 ## December 31 qualification
 
+The [installed d4271062 run](evidence/native-verification-20261231/installed-d4271062.json)
+exercised 154 passes and eleven failures. The policy harness passed 24
+tests but check and build still refused publication. The package predates
+`97b998bb`, which passed the existing union, crate policy and x86 feature
+case and a separate layout edit test. Both native and pinned SDK clients
+checked and ran using the same native library artifacts. The latter test
+changes the size of one field and checks the resulting layout inside a
+C record, as well as the provider's own size and alignment queries.
+Union initialization, active field reads, non-C representation and
+generic unions still require qualification.
+
 The [installed f27bb8d4 run](evidence/native-verification-20261231/installed-f27bb8d4.json)
 had 150 exercised passes, one early return and ten failures. The
 [installed 920333f5 run](evidence/native-verification-20261231/installed-920333f5.json)

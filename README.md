@@ -92,6 +92,17 @@ ratios were 1.033× and 7.622× respectively. The 95% intervals against
 Lust include parity on five of six operations. Only the unchanged
 build interval lies entirely above parity. Replay with `f27bb8d4`.
 
+A later run on the same shared host used [revision d4271062](https://github.com/glopyglerky/lustr/commit/d4271062435c09eed05e243bbab020f0f48de8cf).
+The [fresh build](docs/compiler-set/evidence/native-verification-20261227/direct-cold-d4271062.json)
+took 487.91 ms at the median versus 473.67 ms for Lust and 640.00 ms
+for rustc. By total time the ratios were 1.150× and 1.526×. The
+[edited build](docs/compiler-set/evidence/native-verification-20261227/direct-warm-d4271062.json)
+took 40.78 ms at the median, with ratios of 1.172× and 9.012× by total
+time. All six totals favored Lustr. Five of the six intervals against
+Lust included parity. Replay with `d4271062` and the accompanying
+[cold](docs/compiler-set/evidence/native-verification-20261227/direct-cold-d4271062.jsonl.gz)
+and [warm](docs/compiler-set/evidence/native-verification-20261227/direct-warm-d4271062.jsonl.gz) requests.
+
 Compare the previous [fresh](docs/compiler-set/evidence/native-verification-20261227/direct-cold-60c15574.json)
 and [warm](docs/compiler-set/evidence/native-verification-20261227/direct-warm-60c15574.json) runs on the same shared Linux x86-64 host.
 Load varies across runs, so these measurements cannot isolate the
@@ -215,6 +226,12 @@ The [54 observations](docs/compiler-set/evidence/native-verification-20261229/ve
 and [runner](docs/compiler-set/evidence/native-verification-20261229/verified-cargo.py)
 cover the optimized native package at `920333f5`. Stock Lust has no
 equivalent Cargo measurement here.
+
+The [d4271062 run](docs/compiler-set/evidence/native-verification-20261229/verified-cargo-d4271062.json)
+recorded verified Cargo medians of 1,571.13 ms fresh, 908.81 ms after
+a provider edit and 46.82 ms unchanged. Stock rustc recorded 818.92 ms,
+588.30 ms and 44.57 ms. The direct compiler advantage did not carry
+over to the verified workspace in any of these phases.
 
 The [earlier c93b06f5 sample](docs/compiler-set/evidence/native-verification-20261229/verified-cargo-c93b06f5.json) is also available.
 The [verified Cargo run](docs/compiler-set/evidence/native-verification-20261229/verified-cargo-3fe85215.json)
