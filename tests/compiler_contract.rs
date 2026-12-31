@@ -7313,12 +7313,20 @@ fn main() {
     assert_eq!(f.succeeds("unit-run", f.native_cargo().args(run)).stdout, b"42 true\n");
     f.source("src/main.rs", &reader.replace("x.fits()", "x.fits() && (model::Decision::No as u8 == 1)"));
     assert_eq!(f.succeeds("unit-consumer", f.native_cargo().args(run)).stdout, b"42 true\n");
+    // Preserve the original payload refusal witness verbatim and now
+    // require the client to construct and match the newly published type.
+    f.source("model/src/lib.rs", &format!("{provider}pub enum Decision {{ Yes(u64), No }}\n"));
+    f.source("src/main.rs", reader);
+    f.succeeds("payload-check", f.native_cargo().args(["check", "--offline"]));
+    assert_eq!(f.succeeds("payload-run", f.native_cargo().args(run)).stdout, b"42 true\n");
+    f.source("src/main.rs", &reader.replace("x.fits()", "x.fits() && match model::Decision::Yes(N) { model::Decision::Yes(v) => v == 42, model::Decision::No => false }"));
+    assert_eq!(f.succeeds("payload-consumer", f.native_cargo().args(run)).stdout, b"42 true\n");
     let previous = std::fs::read(&binary).unwrap();
     for (label, new_provider, new_reader, expected) in [
         ("consumer", provider.to_string(), reader.replace("ok: bool", "ok: u8"), "L0110"),
         ("provider", provider.replace("-> u64 { n }", "-> u64 { true }"), reader.to_string(), "L0110"),
         ("generic", format!("{provider}impl Offer {{ pub fn id<T>(x: T) -> T {{ x }} }}\n"), reader.to_string(), "UnintegratedInventory"),
-        ("unrepresented", format!("{provider}pub enum Decision {{ Yes(u64), No }}\n"), reader.to_string(), "payloads"),
+        ("unrepresented", format!("{provider}pub enum Decision {{ Yes = 7, No }}\n"), reader.to_string(), "discriminants"),
     ] {
         f.source("model/src/lib.rs", &new_provider);
         f.source("src/main.rs", &new_reader);
