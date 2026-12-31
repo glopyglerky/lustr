@@ -174,10 +174,14 @@ impl ProofRecord {
         // v1 consumers must fail closed on mixed scalar and generic
         // certificates. The move witness is part of the admitted record.
         if !proof.transfers.is_empty() {
-            record["schema"] = json!("lustr-purity-v2");
+            let fields = proof.transfers.iter().any(|t| t.2.is_some());
+            record["schema"] = json!(if fields { "lustr-purity-v3" } else { "lustr-purity-v2" });
             record["scope"] = json!("scalar-ir-and-linear-transfers");
-            record["linear_transfers"] = json!(proof.transfers.iter().map(|(name, arity, slots)|
-                json!({"name":name, "inputs":arity, "moves":slots})).collect::<Vec<_>>());
+            record["linear_transfers"] = json!(proof.transfers.iter().map(|(name, arity, fields, slots)| {
+                let mut t = json!({"name":name, "inputs":arity, "moves":slots});
+                if let Some(n) = fields { t["receiver_fields"] = json!(n); }
+                t
+            }).collect::<Vec<_>>());
         }
         // Bind the source snapshots actually checked, not a late reread of
         // whatever is on disk when a worker finishes linking.

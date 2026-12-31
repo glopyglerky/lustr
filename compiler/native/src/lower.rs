@@ -2448,7 +2448,7 @@ impl<'p> Lower<'p> {
                 match res {
                     Res::NativeFn(def) => {
                         if let Some((_, _, _, transfer)) = self.p.native_template(def) {
-                            self.native_transfer_into(transfer, ops, dest, ty, span);
+                            self.native_transfer_into(transfer, ops, args[0], dest, ty, span);
                         } else {
                             let d = self.call_dest(dest, ty);
                             self.call_into(CallTarget::NativeFn(def), ops, d, span);
@@ -4909,7 +4909,7 @@ impl<'p> Lower<'p> {
     }
 
     fn native_transfer_into(
-        &mut self, transfer: &crate::check::generics::Transfer, ops: Vec<Operand>, dest: Option<&Place>, ty: Ty, span: Span,
+        &mut self, transfer: &crate::check::generics::Transfer, ops: Vec<Operand>, first: ExprId, dest: Option<&Place>, ty: Ty, span: Span,
     ) {
         use crate::check::generics::Transfer;
         // Argument evaluation already ran in call order.
@@ -4918,6 +4918,17 @@ impl<'p> Lower<'p> {
         let mut take = |slot: u32| args[slot as usize].take().expect("checked linear transfer");
         let value = match transfer {
             Transfer::Argument(slot) => Rvalue::Use(take(*slot)),
+            Transfer::Fields(slots) => {
+                // Consume the caller's entire owner exactly once. Only
+                // the compiler's private temporary is partially moved.
+                let held = self.temp(self.ty(first));
+                self.assign(Place::local(held), Rvalue::Use(take(0)), span);
+                let field = |&slot: &u32| Operand::Move(Place::local(held).project(Proj::Field(slot)));
+                match slots.as_slice() {
+                    [one] => Rvalue::Use(field(one)),
+                    _ => Rvalue::TupleAgg(ty, slots.iter().map(field).collect()),
+                }
+            }
             Transfer::Tuple(slots) => Rvalue::TupleAgg(ty, slots.iter().copied().map(&mut take).collect()),
             Transfer::Array(slots) => Rvalue::ArrayAgg(ty, slots.iter().copied().map(&mut take).collect()),
             Transfer::Record(_, slots) => {
@@ -4951,7 +4962,7 @@ impl<'p> Lower<'p> {
                 // operand order, including effects in later arguments.
                 let all: Vec<_> = std::iter::once(recv).chain(args.iter().copied()).collect();
                 let ops = self.call_arg_operands(&all, span);
-                self.native_transfer_into(transfer, ops, dest, self.ty(e), span);
+                self.native_transfer_into(transfer, ops, recv, dest, self.ty(e), span);
                 return;
             }
             let mut ops = vec![self.native_value_receiver(recv)];

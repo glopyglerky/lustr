@@ -271,7 +271,9 @@ impl Import {
         }).collect();
         let templates = leaf.templates.iter().map(|t| {
             use crate::check::generics::Transfer;
-            let transfer = if t.inputs.len() == 1 && t.inputs[0] == t.output {
+            let transfer = if t.projected {
+                Transfer::Fields(t.moves.clone())
+            } else if t.inputs.len() == 1 && t.inputs[0] == t.output {
                 Transfer::Argument(0)
             } else {
                 use lustr_metadata_encoder::FieldType;

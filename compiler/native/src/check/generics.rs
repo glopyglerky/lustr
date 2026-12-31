@@ -5582,6 +5582,8 @@ pub struct FnTemplate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transfer {
     Argument(u32),
+    /// All fields of the sole by-value receiver, in result order.
+    Fields(Vec<u32>),
     Record(DefId, Vec<u32>),
     Tuple(Vec<u32>),
     Array(Vec<u32>),
@@ -5598,11 +5600,30 @@ impl Transfer {
         for (i, slot) in locals.get_mut(1..=body.arg_count)?.iter_mut().enumerate() {
             *slot = Some(Self::Argument(i as u32));
         }
-        fn take(locals: &mut [Option<Transfer>], op: &Operand) -> Option<Transfer> {
+        // Keep the original receiver live until its last field is moved.
+        // A partial move cannot license a drop, a whole-value read or a
+        // transfer certificate. The final permutation checks every field.
+        let mut projected = 0;
+        let mut take = |locals: &mut [Option<Transfer>], op: &Operand| -> Option<Transfer> {
             let Operand::Move(Place { local, proj }) = op else { return None; };
-            if !proj.is_empty() { return None; }
-            locals.get_mut(*local as usize)?.take()
-        }
+            if proj.is_empty() {
+                if *local == 1 && projected != 0 { return None; }
+                return locals.get_mut(*local as usize)?.take();
+            }
+            let [crate::ir::Proj::Field(field)] = proj.as_slice() else { return None; };
+            if body.arg_count != 1 || *local != 1 || locals[1] != Some(Self::Argument(0))
+                || p.fn_def(body.fn_id).self_param.as_ref()?.kind != ast::SelfKind::Value {
+                return None;
+            }
+            let owner = p.fn_info(body.fn_id).owner?;
+            let adt = p.adt(owner);
+            let [variant] = adt.variants.as_slice() else { return None; };
+            if adt.is_enum || p.drop_adts.contains(&owner) || variant.fields.len() > 64
+                || *field as usize >= variant.fields.len() { return None; }
+            projected += 1;
+            if projected == variant.fields.len() { locals[1] = None; }
+            Some(Self::Fields(vec![*field]))
+        };
         // Retained checks can run with panic=unwind already set. Lowering
         // attaches conservative cleanup edges to potentially dropping
         // assignments and drops. A move into an empty local and a drop
@@ -5617,6 +5638,15 @@ impl Transfer {
                     StmtKind::Assign(dest, rhs) if dest.proj.is_empty() => {
                         let value = match rhs {
                             Rvalue::Use(op) => take(&mut locals, op)?,
+                            Rvalue::TupleAgg(_, ops) if body.arg_count == 1 && (2..=64).contains(&ops.len()) => {
+                                let mut slots = Vec::with_capacity(ops.len());
+                                for op in ops {
+                                    let Self::Fields(field) = take(&mut locals, op)? else { return None; };
+                                    let [slot] = field.as_slice() else { return None; };
+                                    slots.push(*slot);
+                                }
+                                Self::Fields(slots)
+                            }
                             Rvalue::Aggregate(_, 0, ops) | Rvalue::TupleAgg(_, ops) | Rvalue::ArrayAgg(_, ops)
                                 if ops.len() == body.arg_count => {
                                 let mut fields = Vec::with_capacity(ops.len());
@@ -5641,8 +5671,15 @@ impl Transfer {
             }
             match block.term {
                 Terminator::Goto(next) => index = next.0 as usize,
-                Terminator::Return if locals[1..].iter().all(Option::is_none) =>
-                    return locals[0].take().map(std::sync::Arc::new),
+                Terminator::Return if locals[1..].iter().all(Option::is_none) => {
+                    if let Some(Self::Fields(slots)) = &locals[0] {
+                        let owner = p.fn_info(body.fn_id).owner?;
+                        if !crate::driver::imports::linear_transfer(slots, p.adt(owner).variants.first()?.fields.len()) {
+                            return None;
+                        }
+                    }
+                    return locals[0].take().map(std::sync::Arc::new);
+                }
                 _ => return None,
             }
         }

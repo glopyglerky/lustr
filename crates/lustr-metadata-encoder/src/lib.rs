@@ -144,6 +144,7 @@ pub struct Template {
     pub inputs: Vec<(String, Span, FieldType)>,
     pub output: FieldType,
     pub result_span: Span,
+    pub projected: bool,
     pub moves: Vec<u32>,
 }
 
@@ -151,7 +152,7 @@ pub struct Template {
 /// independent decoding. Compare by reference so nested substitutions
 /// cannot expand into unbounded cloned type trees.
 fn valid_transfer(
-    arity: usize, inputs: &[&FieldType], output: &FieldType, moves: &[u32],
+    projected: bool, arity: usize, inputs: &[&FieldType], output: &FieldType, moves: &[u32],
     records: &[(usize, Option<Vec<&FieldType>>)],
 ) -> bool {
     use FieldType::*;
@@ -177,10 +178,20 @@ fn valid_transfer(
             _ => false,
         }
     }
-    if !(1..=16).contains(&arity) || !field_type::linear_transfer(moves, inputs.len())
+    if !(1..=16).contains(&arity)
         || !fits(output, arity, records, 0) || !inputs.iter().all(|t| fits(t, arity, records, 0)) {
         return false;
     }
+    if projected {
+        let [Record(slot, args)] = inputs else { return false; };
+        let Some(fields) = &records[*slot as usize].1 else { return false; };
+        if !field_type::linear_transfer(moves, fields.len()) { return false; }
+        if fields.len() == 1 { return same(fields[0], output, args); }
+        let Tuple(result) = output else { return false; };
+        return result.len() == fields.len() && result.iter().zip(moves)
+            .all(|(ty, &slot)| same(fields[slot as usize], ty, args));
+    }
+    if !field_type::linear_transfer(moves, inputs.len()) { return false; }
     if moves == [0] && inputs[0] == output { return true; }
     match output {
         // Structural fields already refer to the function's own binders.
@@ -926,7 +937,8 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             check_docs(&t.docs, 0, d.name_span.lo, file)?;
             if !named_in(d, file) || sdk.core_size_traits.is_none() || sdk.core_ordinal().is_none()
                 || !fresh || !template_ids.insert(t.id)
-                || !valid_transfer(t.parameters.len(), &t.inputs.iter().map(|arg| &arg.2).collect::<Vec<_>>(),
+                || t.projected && (owner.is_none() || t.inputs.first().is_none_or(|p| p.0 != "self"))
+                || !valid_transfer(t.projected, t.parameters.len(), &t.inputs.iter().map(|arg| &arg.2).collect::<Vec<_>>(),
                     &t.output, &t.moves, &shapes) {
                 return Err(failure("invalid checked template identity, signature or move sequence"));
             }
@@ -1178,19 +1190,38 @@ mod field_graph_tests {
         let nested = Tuple(vec![t.clone()]);
         let wrapped = Tuple(vec![u.clone()]);
         let shapes = [(2, Some(vec![&nested, &u])), (2, None)];
-        let check = |order: &[u32]| valid_transfer(2, &[&t, &wrapped], &pair, order, &shapes);
+        let check = |order: &[u32]| valid_transfer(false, 2, &[&t, &wrapped], &pair, order, &shapes);
         assert!(check(&[1, 0]));
         for order in [&[0, 1][..], &[0, 0], &[1, 1], &[1, 2], &[1], &[1, 0, 0]] {
             assert!(!check(order));
         }
         let homogeneous = [(1, Some(vec![&t, &t]))];
         let same = Record(0, vec![t.clone()]);
-        assert!(valid_transfer(1, &[&t, &t], &same, &[0, 1], &homogeneous));
-        assert!(!valid_transfer(1, &[&t, &t], &same, &[0, 0], &homogeneous));
-        assert!(!valid_transfer(1, &[&t, &t], &pair, &[0, 1], &shapes));
-        assert!(!valid_transfer(2, &[&t, &wrapped], &Record(1, vec![u.clone(), t.clone()]), &[1, 0], &shapes));
-        assert!(valid_transfer(1, &[&t], &t, &[0], &[]));
-        assert!(!valid_transfer(1, &[&t], &t, &[1], &[]));
+        assert!(valid_transfer(false, 1, &[&t, &t], &same, &[0, 1], &homogeneous));
+        assert!(!valid_transfer(false, 1, &[&t, &t], &same, &[0, 0], &homogeneous));
+        assert!(!valid_transfer(false, 1, &[&t, &t], &pair, &[0, 1], &shapes));
+        assert!(!valid_transfer(false, 2, &[&t, &wrapped], &Record(1, vec![u.clone(), t.clone()]), &[1, 0], &shapes));
+        assert!(valid_transfer(false, 1, &[&t], &t, &[0], &[]));
+        assert!(!valid_transfer(false, 1, &[&t], &t, &[1], &[]));
+    }
+
+    #[test]
+    fn projected_transfers_require_the_entire_instantiated_record() {
+        use super::valid_transfer;
+        use super::FieldType::*;
+        let a = Parameter(0);
+        let b = Parameter(1);
+        let pair = Record(0, vec![b.clone(), a.clone()]);
+        let result = Tuple(vec![a.clone(), b.clone()]);
+        let fields = [(2, Some(vec![&a, &b]))];
+        let check = |slots: &[u32]| valid_transfer(true, 2, &[&pair], &result, slots, &fields);
+        assert!(check(&[1, 0]));
+        for slots in [&[0, 1][..], &[1, 1], &[0], &[1, 2], &[]] { assert!(!check(slots)); }
+        assert!(!valid_transfer(true, 2, &[&pair], &a, &[1], &fields));
+        assert!(!valid_transfer(true, 2, &[&pair], &result, &[1, 0], &[(2, None)]));
+        assert!(!valid_transfer(true, 2, &[&pair, &pair], &result, &[1, 0], &fields));
+        let wrapper = Record(0, vec![result.clone()]);
+        assert!(valid_transfer(true, 2, &[&wrapper], &result, &[0], &[(1, Some(vec![&a]))]));
     }
 
     #[test]
@@ -1199,15 +1230,15 @@ mod field_graph_tests {
         let t = Parameter(0);
         let u = Parameter(1);
         let tuple = Tuple(vec![u.clone(), t.clone()]);
-        assert!(valid_transfer(2, &[&t, &u], &tuple, &[1, 0], &[]));
-        assert!(!valid_transfer(2, &[&t, &u], &tuple, &[0, 1], &[]));
-        assert!(!valid_transfer(2, &[&t, &u], &tuple, &[0, 0], &[]));
+        assert!(valid_transfer(false, 2, &[&t, &u], &tuple, &[1, 0], &[]));
+        assert!(!valid_transfer(false, 2, &[&t, &u], &tuple, &[0, 1], &[]));
+        assert!(!valid_transfer(false, 2, &[&t, &u], &tuple, &[0, 0], &[]));
         let array = |n| Array(alloc::boxed::Box::new(t.clone()), n);
-        assert!(valid_transfer(1, &[&t, &t], &array(2), &[1, 0], &[]));
-        assert!(!valid_transfer(2, &[&t, &u], &array(2), &[1, 0], &[]));
-        assert!(!valid_transfer(1, &[&t, &t], &array(2), &[1, 1], &[]));
+        assert!(valid_transfer(false, 1, &[&t, &t], &array(2), &[1, 0], &[]));
+        assert!(!valid_transfer(false, 2, &[&t, &u], &array(2), &[1, 0], &[]));
+        assert!(!valid_transfer(false, 1, &[&t, &t], &array(2), &[1, 1], &[]));
         for n in [0, 1, 3, u64::MAX] {
-            assert!(!valid_transfer(1, &[&t, &t], &array(n), &[0, 1], &[]));
+            assert!(!valid_transfer(false, 1, &[&t, &t], &array(n), &[0, 1], &[]));
         }
     }
 
