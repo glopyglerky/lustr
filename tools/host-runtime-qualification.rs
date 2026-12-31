@@ -5,6 +5,12 @@ mod owned_child;
 #[path = "../compiler/native/src/protocol.rs"]
 mod protocol;
 
+mod intern {
+    pub type FxMap<K, V> = std::collections::HashMap<K, V>;
+}
+#[path = "../compiler/native/src/resolve/prefetch.rs"]
+mod prefetch;
+
 #[cfg(test)]
 mod tests {
     use crate::protocol;
@@ -97,6 +103,62 @@ mod tests {
     }
 
     #[test]
+    fn source_prefetch_reads_only_after_the_ready_marker() {
+        if std::env::var_os("LUSTR_PREFETCH_CHILD").is_some() {
+            let state = PathBuf::from(std::env::var_os("LUSTR_PREFETCH_CHILD").unwrap());
+            crate::prefetch::start(&state);
+            let sources = crate::prefetch::take().expect("prefetch thread");
+            let path = state.join("source.rs");
+            assert_eq!(sources.len(), 1);
+            assert_eq!(sources[&path], "published source\n");
+            return;
+        }
+        let root = Temporary::new("source-prefetch");
+        let source = root.0.join("source.rs");
+        std::fs::write(&source, "before publication\n").unwrap();
+        std::fs::write(root.0.join("sources"), format!("{}\n", source.display())).unwrap();
+        let ready = root.0.join("ready");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["tests::source_prefetch_reads_only_after_the_ready_marker", "--exact", "--nocapture"])
+            .env("LUSTR_PREFETCH_CHILD", &root.0)
+            .env(protocol::SOURCES_READY_ENV, &ready)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(child.try_wait().unwrap().is_none(), "prefetch bypassed source readiness");
+        std::fs::write(&source, "published source\n").unwrap();
+        std::fs::write(&ready, b"").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                let output = child.wait_with_output().unwrap();
+                panic!("prefetch did not complete: {}", String::from_utf8_lossy(&output.stderr));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn source_read_advice_preserves_file_bytes_and_cursor() {
+        use std::io::{Read, Seek, SeekFrom};
+        let root = Temporary::new("read-advice");
+        let source = root.0.join("source.rs");
+        std::fs::write(&source, b"prefix published source\n").unwrap();
+        let mut file = std::fs::File::open(&source).unwrap();
+        file.seek(SeekFrom::Start(7)).unwrap();
+        protocol::host_runtime::advise_source_read(&file).unwrap();
+        assert_eq!(file.stream_position().unwrap(), 7);
+        let mut observed = String::new();
+        file.read_to_string(&mut observed).unwrap();
+        assert_eq!(observed, "published source\n");
+        assert_eq!(std::fs::read(&source).unwrap(), b"prefix published source\n");
+    }
+
+    #[test]
     fn host_abi_matches_native_headers() {
         use protocol::host_runtime as host;
         let root = Temporary::new("abi");
@@ -112,11 +174,17 @@ mod tests {
 #include <sys/socket.h>
 #include <poll.h>
 #include <dlfcn.h>
+#include <stddef.h>
+#include <fcntl.h>
 int main(void) {
     printf("%zu %zu %zu %d %d %d %d %zu %zu %d %d %d %d\n",
         sizeof(sigset_t), sizeof(siginfo_t), _Alignof(siginfo_t),
         SIG_BLOCK, SIG_SETMASK, WNOWAIT, RTLD_NOW | RTLD_LOCAL,
         sizeof(((struct sockaddr_un *)0)->sun_path), sizeof(nfds_t), P_PID, WEXITED, MSG_PEEK, MSG_DONTWAIT);
+#ifdef __APPLE__
+    printf("%d %zu %zu %zu\n", F_RDADVISE, sizeof(struct radvisory),
+        _Alignof(struct radvisory), offsetof(struct radvisory, ra_count));
+#endif
     return 0;
 }
 "#,
@@ -127,12 +195,12 @@ int main(void) {
         let output = std::process::Command::new(binary).output().unwrap();
         assert!(output.status.success());
         let values: Vec<usize> = std::str::from_utf8(&output.stdout).unwrap().split_whitespace().map(|v| v.parse().unwrap()).collect();
-        assert_eq!(values.len(), 13);
+        assert_eq!(values.len(), if cfg!(target_os = "macos") { 17 } else { 13 });
         assert_eq!(values[0], std::mem::size_of::<host::SigSet>());
         assert!(values[1] <= std::mem::size_of::<[u64; 16]>());
         assert!(values[2] <= std::mem::align_of::<[u64; 16]>());
         assert_eq!(
-            &values[3..],
+            &values[3..13],
             &[
                 host::SIG_BLOCK as usize,
                 host::SIG_SETMASK as usize,
@@ -146,5 +214,12 @@ int main(void) {
                 host::MSG_DONTWAIT as usize,
             ]
         );
+        #[cfg(target_os = "macos")]
+        assert_eq!(&values[13..], &[
+            host::READ_ADVICE_COMMAND as usize,
+            std::mem::size_of::<host::ReadAdvice>(),
+            std::mem::align_of::<host::ReadAdvice>(),
+            std::mem::offset_of!(host::ReadAdvice, count),
+        ]);
     }
 }

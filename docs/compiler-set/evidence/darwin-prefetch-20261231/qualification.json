@@ -1,0 +1,36 @@
+{
+  "schema": "lustr-darwin-prefetch-qualification-v1",
+  "base_commit": "9ec000d22eb2b5198639d626d51b25754bbb2563",
+  "pristine_lust_revision": "240e08d91d4aed0299639f6f11fd522912b248f9",
+  "pristine_lust_tree": "0ab1b09815802894e6078de0af59273cbdf46cb0",
+  "integrated_native_tree": "84dac11f8a10ea5f62faf9e04fbf32347ba59621",
+  "platform": "aarch64-apple-darwin",
+  "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+  "necessity": {
+    "stage": "native compiler link",
+    "missing_symbol": "_posix_fadvise",
+    "standalone_regression_reproduced": true
+  },
+  "source_sha256": {
+    "compiler/native/src/resolve/prefetch.rs": "6bddee50c1a4c56150e720f9ce029f766a78f72472dcb700c097ec810ab79dfe",
+    "src/host_runtime.rs": "d4f180678bdb9dd8d6c68b0a3e92458a7d423c7693f562a35adb85949cf51127",
+    "tools/host-runtime-qualification.rs": "2bba581cad6d4787a530343253da2300cc5782d0e734d0207527da45e46ebf1f"
+  },
+  "controls": {
+    "standalone_host_protocol_passed": 35,
+    "ignored_subprocess_fixture": 1,
+    "darwin_fcntl_header_abi": true,
+    "file_bytes_and_cursor_preserved": true,
+    "published_sources_wait_for_ready_marker": true
+  },
+  "performance": {
+    "qualified": false,
+    "linux_hint": "same descriptor, offset=0, length=0 and WILLNEED libc request",
+    "darwin_hint": "one file metadata read and one asynchronous F_RDADVISE; no second source read or frontend",
+    "baseline_comparison": "unmodified native compiler does not link on Darwin; no successful equivalent baseline timing or speed claim"
+  },
+  "source_guard": "candidate integration; pristine upstream pin unchanged",
+  "full_native_package_qualified": false,
+  "application_qualified": false,
+  "release_admitted": false
+}

@@ -63,16 +63,10 @@ pub fn start(dir: &Path) {
     }
 }
 
-/// Asks the kernel to read `path` ahead into the page cache (`posix_fadvise` WILLNEED).
+/// Asks the host to read `path` ahead into the page cache.
 fn read_ahead(path: &Path) {
-    use std::os::fd::AsRawFd;
-    unsafe extern "C" {
-        fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
-    }
-    const WILLNEED: i32 = 3;
     if let Ok(f) = std::fs::File::open(path) {
-        // SAFETY: a libc call on a descriptor this function owns; it reads nothing back.
-        unsafe { posix_fadvise(f.as_raw_fd(), 0, 0, WILLNEED) };
+        let _ = crate::protocol::host_runtime::advise_source_read(&f);
     }
 }
 

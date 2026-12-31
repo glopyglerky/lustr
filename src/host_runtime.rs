@@ -47,6 +47,42 @@ unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
+#[cfg(target_os = "macos")]
+pub const READ_ADVICE_COMMAND: i32 = 44;
+#[cfg(target_os = "macos")]
+#[repr(C)]
+pub struct ReadAdvice {
+    pub offset: i64,
+    pub count: i32,
+}
+
+pub fn advise_source_read(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+        }
+        let status = unsafe { posix_fadvise(file.as_raw_fd(), 0, 0, 3) };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn fcntl(fd: i32, command: i32, ...) -> i32;
+        }
+        let advice = ReadAdvice {
+            offset: 0,
+            count: file.metadata()?.len().min(i32::MAX as u64) as i32,
+        };
+        if unsafe { fcntl(file.as_raw_fd(), READ_ADVICE_COMMAND, &advice as *const ReadAdvice) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Only ESRCH proves a positive process ID gone. EPERM and unknown errors keep
 /// an owner's files; a cache sweep must never delete a live daemon's library.
 pub fn process_exists(pid: u32) -> bool {
