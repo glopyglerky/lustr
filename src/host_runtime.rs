@@ -157,7 +157,11 @@ fn private_directory(root: &Path) -> io::Result<()> {
 fn private_socket_path(requested: &Path, root: &Path) -> io::Result<PathBuf> {
     let parent = requested.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let name = requested.file_name().ok_or_else(|| io::Error::other("socket needs a file name"))?;
-    let canonical = parent.canonicalize()?.join(name);
+    let parent = parent.canonicalize()?;
+    if !parent.metadata()?.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotADirectory, "socket parent is not a directory"));
+    }
+    let canonical = parent.join(name);
     // Two independently seeded stable lanes; this is a namespace key, not an
     // authentication boundary. The private directory enforces that boundary.
     let mut a = 0xcbf2_9ce4_8422_2325u64;
@@ -228,6 +232,16 @@ mod tests {
         let link = temp.0.join("link");
         symlink(&root, &link).unwrap();
         assert_eq!(private_socket_path(&temp.0.join("daemon.sock"), &link).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn private_socket_rejects_a_non_directory_parent() {
+        let temp = Temporary::new("file-parent");
+        let parent = temp.0.join("not-a-directory");
+        std::fs::write(&parent, b"unchanged sentinel").unwrap();
+        let error = private_socket_path(&parent.join("daemon.sock"), &temp.0.join("run")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+        assert_eq!(std::fs::read(parent).unwrap(), b"unchanged sentinel");
     }
 
     #[test]

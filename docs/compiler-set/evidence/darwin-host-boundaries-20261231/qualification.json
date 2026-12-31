@@ -1,0 +1,36 @@
+{
+  "schema": "lustr-darwin-host-boundary-qualification-v1",
+  "base_commit": "8aa6560c86032ecd5e83b4fb785b031f31fac22d",
+  "platform": "aarch64-apple-darwin",
+  "changes": [
+    "reject non-directory parents before deriving a private daemon alias",
+    "compile shared Cargo-result helpers on every test target without removing callers",
+    "bind actual transport fixture through the declared host socket adapter",
+    "compare complete child environments against an independent direct-child baseline while checking every caller input"
+  ],
+  "regressions": {
+    "non_directory_parent_before_failed": 2,
+    "host_protocol_after_passed": 37,
+    "ignored_child_fixture": 1,
+    "real_ambiguous_transport_contract_passed": 1
+  },
+  "shared_helpers": {
+    "all_target_build_before": "16 missing-helper compile errors",
+    "all_target_build_after": "passed",
+    "installed_contracts_executed": 21,
+    "installed_contracts_passed": 6,
+    "installed_contracts_failed": 15,
+    "no_test_removed": true
+  },
+  "release_admitted": false,
+  "limits": [
+    "complete native Cargo metadata/emission remains unavailable on Darwin",
+    "full unchanged application execution remains blocked despite clean matching sanitizer output",
+    "current product rebuild and complete entry requalification are separately required"
+  ],
+  "source_sha256": {
+    "src/host_runtime.rs": "449e3a127168d80179ad3a9553c34d65bc760e5eac3a38a6b1b047c8c37b6bd4",
+    "tests/compiler_contract.rs": "255ca6a266eba31c97259c52fc349d73163d3f24cb007b822acde52a6863df1d",
+    "tools/test-exclusive-entry.py": "1ded7ebf17547d41ac5f3e3bc0cd728d9de566a364c6cc8ffde7fa2e2979f20e"
+  }
+}
