@@ -226,7 +226,7 @@ pub fn needs(src: &str) -> u32 {
         // Rows with the same triggers (the two time modules) share one scan.
         let hit = match STD_MODULES[..k].iter().position(|e| e.triggers == m.triggers) {
             Some(j) => mask & (1 << j) != 0,
-            None => m.triggers.iter().any(|w| src.contains(w) && has_word(src, w)),
+            None => m.triggers.iter().any(|w| src.contains(w) && has_word(src, w, m.full && m.paths.iter().any(|p| p.1 == *w))),
         };
         if hit {
             mask |= 1 << k;
@@ -237,15 +237,26 @@ pub fn needs(src: &str) -> u32 {
 
 /// True if `w` occurs in `src` with no identifier-like byte (ASCII
 /// alphanumeric, `_`, or any byte of a non-ASCII char) on either side.
-fn has_word(src: &str, w: &str) -> bool {
+fn has_word(src: &str, w: &str, module_segment: bool) -> bool {
     let b = src.as_bytes();
     let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
     let mut from = 0;
+    let mut macros = None;
     while let Some(at) = src[from..].find(w) {
         let lo = from + at;
         let hi = lo + w.len();
         if (lo == 0 || !ident(b[lo - 1])) && (hi == b.len() || !ident(b[hi])) {
-            return true;
+            // A field or parameter followed by a single colon cannot
+            // denote a module. Keep scanning for real paths, grouped uses
+            // and aliases. Token trees can reassemble a path, so leave
+            // macro-bearing input on the conservative route.
+            let rest = src[hi..].trim_start();
+            if !module_segment || !rest.starts_with(':') || rest.starts_with("::")
+                || *macros.get_or_insert_with(|| src.contains('$')
+                    || src.match_indices('!').any(|(at, _)| at == 0 || b[at - 1] != b'#'))
+            {
+                return true;
+            }
         }
         from = hi;
     }
@@ -291,6 +302,17 @@ mod tests {
         assert_eq!(needs("fn main() {}"), 0);
         let collections = 1 << STD_MODULES.iter().position(|m| m.name == "__lust_alloc_collections").unwrap();
         assert_eq!(needs("let m: BTreeMap<u8, u8> = BTreeMap::new();"), collections, "only the module named");
+    }
+
+    #[test]
+    fn module_segments_in_fields_do_not_request_unrelated_std_items() {
+        let flags = needs("use core::error::Error;");
+        assert_ne!(flags, 0);
+        assert_eq!(needs("#![no_std] pub enum Reply<B> { Failed { error: B } }"), 0);
+        assert_eq!(needs("fn f(time : u32, error: u32) {}"), 0);
+        assert_eq!(needs("fn f(error: u32) {} use std::{error};"), flags);
+        assert_eq!(needs("m!(error: B);"), flags);
+        assert_eq!(needs("use std::error :: Error;"), flags);
     }
 
     #[test]

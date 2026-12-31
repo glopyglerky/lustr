@@ -862,7 +862,7 @@ fn complete_enum(
         else { return Err(unsupported); };
     let nominal = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase()) && s.bytes().all(|c| c.is_ascii_alphanumeric());
     if token.ctxt != diag::CtxtId::ROOT || file != item.span.file || !nominal(name) || item.vis != ast::Vis::Public
-        || !source.generics.params.is_empty() || !source.where_clause.preds.is_empty() || !source.derives.is_empty() {
+        || source.generics.params.len() > 16 || !source.where_clause.preds.is_empty() || !source.derives.is_empty() {
         return Err(unsupported);
     }
     let &id = p.type_names.get(&source.name).ok_or_else(mismatch)?;
@@ -874,7 +874,6 @@ fn complete_enum(
         || !matches!(info.vis, VisKind::Pub) || info.flat != source.name
         || (info.module == ty::defs::ROOT_MODULE) != (file.0 == 0)
         || file.0 == 0 && name != p.interner.get(tables.display_names.get(&info.flat).copied().unwrap_or(info.flat))
-        || !p.gx.adt_generics[id.0 as usize].params.is_empty()
         || adt.variants.len() != source.variants.len()
         || tables.variants.get(&def).is_none_or(|vs| vs.iter().copied().ne(source.variants.iter().map(|v| v.name))) {
         return Err(mismatch());
@@ -883,6 +882,8 @@ fn complete_enum(
         return Err(unsupported);
     }
     let docs = item.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
+    let parameters = type_parameters(p, &source.generics, &p.gx.adt_generics[id.0 as usize])?;
+    let mut used = BTreeSet::new();
     let mut variants = Vec::with_capacity(source.variants.len());
     for (slot, (v, checked)) in source.variants.iter().zip(&adt.variants).enumerate() {
         let name = p.interner.get(v.name);
@@ -915,7 +916,7 @@ fn complete_enum(
                 return Err(mismatch());
             }
             let docs = field.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
-            let ty = record_field(p, actual.ty, slots, 0, &mut BTreeSet::new(), 0)?;
+            let ty = record_field(p, actual.ty, slots, parameters.len(), &mut used, 0)?;
             span.hi = actual.span.hi;
             fields.push(RecordField {
                 definition: NamedDefinition { name: key.into(), name_span: field.span,
@@ -927,9 +928,10 @@ fn complete_enum(
             definition: NamedDefinition { name: name.into(), span, name_span: v.span }, docs, constructor, fields,
         });
     }
+    if used.len() != parameters.len() { return Err(unsupported); }
     Ok(Record {
         id: def, definition: NamedDefinition { name: name.into(), name_span: token, span: item.span }, docs,
-        constructor: None, variants: Some(variants), fields: Vec::new(), parameters: Vec::new(),
+        constructor: None, variants: Some(variants), fields: Vec::new(), parameters,
     })
 }
 

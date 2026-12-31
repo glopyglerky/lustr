@@ -9908,3 +9908,41 @@ fn main() {
     f.source(path, initial);
     f.compare_library_readers("repaired", "policy", "model", &main, &binary, b"42 41 0\n");
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_enums_preserve_variant_substitutions_and_moves() {
+    let f = Fixture::new("generic-enum");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "policy/src/lib.rs";
+    let lib = "#![no_std]\npub enum Reply<A, B> { Empty, Ready(A), Failed { error: B, code: u32 } }\npub struct Message<T> { pub reply: Reply<T, bool> }\npub fn forward<A, B>(r: Reply<A, B>) -> Reply<A, B> { r }\n";
+    f.source(path, lib);
+    let client = r#"use model::Reply;
+fn number(x: Reply<u64, bool>) -> u64 {
+    match x {
+        Reply::Empty => 0,
+        Reply::Ready(n) => n,
+        Reply::Failed { error, code } => if error { code as u64 } else { 0 },
+    }
+}
+fn main() {
+    let m: model::Message<u64> = model::Message { reply: Reply::Ready(42u64) };
+    let failure: Reply<u64, bool> = Reply::Failed { error: true, code: 7 };
+    let empty: Reply<u64, bool> = Reply::Empty;
+    println!("{} {} {}", number(model::forward(m.reply)), number(failure), number(empty));
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 7 0\n");
+    f.source(path, &lib.replace("Ready(A)", "Ready(B)").replace("error: B", "error: A"));
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("swapped-{op}"), f.native_cargo().args([op, "--offline"]));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+    }
+    f.source(path, lib);
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 7 0\n");
+}

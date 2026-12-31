@@ -138,7 +138,7 @@ fn record_header(cx: &mut Context, id: u32, record: &Record, seed: u64, parent: 
     cx.def(id);
     if let Some(variants) = &record.variants {
         cx.opaque.emit_usize(variants.len());
-        let mut child = id + 1;
+        let mut child = id + 1 + record.parameters.len() as u32;
         for (i, variant) in variants.iter().enumerate() {
             cx.def(child);
             cx.opaque.emit_bool(variant.constructor.is_some());
@@ -161,7 +161,7 @@ fn record_header(cx: &mut Context, id: u32, record: &Record, seed: u64, parent: 
         }
         cx.opaque.emit_raw_bytes(&[1, 0]); // AdtFlags::IS_ENUM
         default_repr(cx, seed);
-        cx.opaque.emit_usize(0);
+        cx.opaque.emit_usize(record.parameters.len());
         return;
     }
     cx.opaque.emit_usize(1);
@@ -413,7 +413,7 @@ pub(super) fn encode_records(
             let ty = cx.node(|cx| record_type(cx, id, record, seed, parent));
             cx.table("type_of").set_position(index, ty);
             let mut children = Vec::with_capacity(2 * variants.len());
-            let mut child = id + 1;
+            let mut child = id + 1 + record.parameters.len() as u32;
             for (n, variant) in variants.iter().enumerate() {
                 let slot = n as u32;
                 let path = type_path_hash(hash, &variant.definition.name);
@@ -439,9 +439,13 @@ pub(super) fn encode_records(
                     if member == child || variant.constructor == Some(StructCtor::Unit) {
                         cx.table("type_of").set_position(m, ty);
                     }
-                    cx.fact("generics_of", m, empty_generics);
-                    cx.fact("explicit_clauses_of", m, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
-                    cx.array_fact::<()>("variances_of", m, &[], |_, _| unreachable!());
+                    if record.parameters.is_empty() {
+                        cx.fact("generics_of", m, empty_generics);
+                        cx.fact("explicit_clauses_of", m, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
+                        cx.array_fact::<()>("variances_of", m, &[], |_, _| unreachable!());
+                    } else {
+                        constructor_parameters(cx, id, m, &record.parameters);
+                    }
                 }
                 cx.fact("variant_data", child as usize, |cx| {
                     cx.opaque.emit_u32(slot);
@@ -454,7 +458,7 @@ pub(super) fn encode_records(
                     }
                     cx.opaque.emit_bool(false);
                 });
-                write_fields(cx, path_map, child, path, first, parent, id, &[], &variant.fields, &inventory)?;
+                write_fields(cx, path_map, child, path, first, parent, id, &record.parameters, &variant.fields, &inventory)?;
                 if variant.constructor == Some(StructCtor::Tuple) {
                     tuple_constructor(cx, child, child + 1, ordinal, slot, &variant.definition,
                         &variant.fields, &inventory);
@@ -493,18 +497,7 @@ pub(super) fn encode_records(
                 cx.opaque.emit_bool(restricted);
                 if restricted { cx.local_def(parent); }
             });
-            cx.fact("generics_of", i, |cx| {
-                cx.opaque.emit_u8(1);
-                cx.def(id);
-                cx.opaque.emit_usize(record.parameters.len());
-                cx.opaque.emit_raw_bytes(&[0; 5]);
-            });
-            cx.fact("explicit_clauses_of", i, |cx| {
-                cx.opaque.emit_u8(1);
-                cx.def(id);
-                cx.opaque.emit_usize(0);
-            });
-            cx.array_fact("variances_of", i, &record.parameters, |cx, _| cx.opaque.emit_u8(2));
+            constructor_parameters(cx, id, i, &record.parameters);
             if kind == StructCtor::Unit {
                 cx.table("type_of").set_position(i, ty);
             } else {
@@ -693,6 +686,21 @@ fn fn_type(cx: &mut Context, def: u32, parameters: &[NamedDefinition]) {
         cx.opaque.emit_u8(1);
         parameter_type(cx, slot as u32, &param.name);
     }
+}
+
+fn constructor_parameters(cx: &mut Context, id: u32, i: usize, parameters: &[NamedDefinition]) {
+    cx.fact("generics_of", i, |cx| {
+        cx.opaque.emit_u8(1);
+        cx.def(id);
+        cx.opaque.emit_usize(parameters.len());
+        cx.opaque.emit_raw_bytes(&[0; 5]);
+    });
+    cx.fact("explicit_clauses_of", i, |cx| {
+        cx.opaque.emit_u8(1);
+        cx.def(id);
+        cx.opaque.emit_usize(0);
+    });
+    cx.array_fact("variances_of", i, parameters, |cx, _| cx.opaque.emit_u8(2));
 }
 
 fn write_fields(

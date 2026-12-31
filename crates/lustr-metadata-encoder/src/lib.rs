@@ -782,8 +782,18 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             || record.fields.len() > u16::MAX as usize) {
             return Err(failure("invalid struct constructor shape"));
         }
+        if !record.parameters.is_empty() && (sdk.core_ordinal().is_none() || sdk.core_size_traits.is_none() || record.parameters.len() > 16) {
+            return Err(failure("unrepresented generic record context"));
+        }
+        for param in &record.parameters {
+            if !named_in(param, file) || !param_names.insert(&param.name) || param.span.lo < previous || param.span.hi > item.span.hi
+            {
+                return Err(failure("unused or invalid record type parameter"));
+            }
+            previous = param.span.hi;
+        }
         if let Some(variants) = &record.variants {
-            if !record.parameters.is_empty() || !record.fields.is_empty() {
+            if !record.fields.is_empty() {
                 return Err(failure("invalid enum declaration"));
             }
             for v in variants {
@@ -813,16 +823,6 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                 }
                 previous = variant.span.hi;
             }
-        }
-        if !record.parameters.is_empty() && (sdk.core_ordinal().is_none() || sdk.core_size_traits.is_none() || record.parameters.len() > 16) {
-            return Err(failure("unrepresented generic record context"));
-        }
-        for param in &record.parameters {
-            if !named_in(param, file) || !param_names.insert(&param.name) || param.span.lo < previous || param.span.hi > item.span.hi
-            {
-                return Err(failure("unused or invalid record type parameter"));
-            }
-            previous = param.span.hi;
         }
         for (index, field) in record.fields.iter().enumerate() {
             check_docs(&field.docs, previous, field.definition.name_span.lo, file)?;

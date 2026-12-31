@@ -1030,7 +1030,7 @@ impl driver::imports::Definitions for Import {
                 return Err("checked extern type identity or representation changed".into());
             }
             if let Some(variants) = &record.variants {
-                if !record.fields.is_empty() || !record.parameters.is_empty() || !record.methods.is_empty()
+                if !record.fields.is_empty() || !record.methods.is_empty()
                     || adt.variants.len() != variants.len()
                     || tables.variants.get(&def).is_none_or(|vs| vs.iter().copied().ne(adt.variants.iter().map(|v| v.name)))
                     || adt.variants.iter().zip(variants).enumerate().any(|(slot, (variant, v))|
