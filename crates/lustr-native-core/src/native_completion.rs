@@ -455,6 +455,7 @@ pub(crate) struct EnumVariant {
 /// A declaration slot is shared by records, enums and all fields naming
 /// them. For an enum the variants are stored in discriminant order.
 pub(crate) struct Record {
+    pub must_use: Option<diag::Span>,
     pub constructor: Option<StructCtor>,
     pub variants: Option<Vec<EnumVariant>>,
     pub id: def::DefId,
@@ -957,7 +958,7 @@ fn complete_enum(
     if adt.non_exhaustive || adt.repr != ty::layout::Repr::default() || p.drop_adts.contains(&id) {
         return Err(unsupported);
     }
-    let docs = item.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
+    let (docs, must_use) = nominal_attributes(p, map, item, file)?;
     let parameters = type_parameters(p, &source.generics, &p.gx.adt_generics[id.0 as usize])?;
     let mut used = BTreeSet::new();
     let mut variants = Vec::with_capacity(source.variants.len());
@@ -1007,7 +1008,7 @@ fn complete_enum(
     if used.len() != parameters.len() { return Err(unsupported); }
     Ok(Record {
         id: def, definition: NamedDefinition { name: name.into(), name_span: token, span: item.span }, docs,
-        constructor: None, variants: Some(variants), fields: Vec::new(), parameters,
+        must_use, constructor: None, variants: Some(variants), fields: Vec::new(), parameters,
     })
 }
 
@@ -1039,6 +1040,30 @@ fn type_parameter_slice(p: &check::collect::Program, written: &ast::Generics, co
     Ok(parameters)
 }
 
+fn nominal_attributes(
+    p: &check::collect::Program, map: &diag::SourceMap, item: &ast::Item, file: diag::FileId,
+) -> Result<(Vec<DocComment>, Option<diag::Span>), Error> {
+    let mut docs = Vec::new();
+    let mut must_use = None;
+    for attr in &item.attrs {
+        if let [name] = attr.path.as_slice()
+            && p.interner.get(name.name) == "must_use"
+            && matches!(attr.input, ast::AttrInput::None)
+            && matches!(attr.style, ast::AttrStyle::Outer)
+            && attr.span.ctxt == diag::CtxtId::ROOT && attr.span.file == file
+        {
+            // The parser's attribute span ends at the name token. Preserve
+            // its origin even when whitespace precedes the closing bracket.
+            if must_use.replace(attr.span).is_some() {
+                return Err(Error::Unintegrated("duplicate must_use attribute"));
+            }
+        } else {
+            docs.push(doc_comment(p, map, file, attr)?);
+        }
+    }
+    Ok((docs, must_use))
+}
+
 fn complete_record(
     p: &check::collect::Program, map: &diag::SourceMap, item: &ast::Item, record: &ast::StructDef,
     slots: &BTreeMap<def::DefId, u32>,
@@ -1056,7 +1081,7 @@ fn complete_record(
     let Some(name) = map.text(token.file).and_then(|s| s.get(token.lo as usize..token.hi as usize))
         else { return Err(unsupported); };
     if token.file != item.span.file || token.ctxt != diag::CtxtId::ROOT { return Err(unsupported); }
-    let docs = item.attrs.iter().map(|attr| doc_comment(p, map, token.file, attr)).collect::<Result<_, _>>()?;
+    let (docs, must_use) = nominal_attributes(p, map, item, token.file)?;
     if item.vis != ast::Vis::Public || record.generics.params.len() > 16
         || !record.where_clause.preds.is_empty() || !record.derives.is_empty()
         || !name.starts_with(|c: char| c.is_ascii_uppercase()) || !name.bytes().all(|c| c.is_ascii_alphanumeric())
@@ -1129,7 +1154,7 @@ fn complete_record(
     }
     let definition = NamedDefinition { name: name.into(), name_span: record.name_span, span: item.span };
     if used.len() != parameters.len() { return Err(unsupported); }
-    Ok(Record { id: def, definition, docs, parameters, fields, variants: None, constructor })
+    Ok(Record { id: def, definition, docs, must_use, parameters, fields, variants: None, constructor })
 }
 
 fn record_field(

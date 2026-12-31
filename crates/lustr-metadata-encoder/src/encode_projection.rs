@@ -33,6 +33,10 @@ impl Definition<'_> {
     }
 
     fn write_key(&self, cx: &mut Context, ordinal: u32, docs: &[crate::DocComment]) {
+        self.write_attributes(cx, ordinal, docs, None);
+    }
+
+    fn write_attributes(&self, cx: &mut Context, ordinal: u32, docs: &[crate::DocComment], mark: Option<Span>) {
         let index = self.index as usize;
         cx.table("def_path_hashes").set(index, &self.hash.to_le_bytes());
         cx.table("def_kind").set(index, &[self.kind]);
@@ -49,7 +53,7 @@ impl Definition<'_> {
         if let Some(span) = self.ident_span {
             cx.fact("def_ident_span", index, |cx| cx.span(span));
         }
-        cx.doc_comments(index, docs);
+        cx.attributes(index, docs, mark);
     }
 }
 
@@ -412,7 +416,7 @@ pub(super) fn encode_records(
             0
         };
         let kind = if record.variants.is_some() { 4 } else { 2 };
-        named(id, parent, kind, hash, &record.definition).write_key(cx, 0, &record.docs);
+        named(id, parent, kind, hash, &record.definition).write_attributes(cx, 0, &record.docs, record.must_use);
         public(cx, id);
         cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
         type_parameters(cx, sdk, path_map, id, hash, &record.parameters, true, None)?;

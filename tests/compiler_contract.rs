@@ -10244,3 +10244,51 @@ fn main() {
         ]);
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_must_use_survives_metadata_and_removal() {
+    let f = Fixture::new("must-use");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = r#"#![no_std]
+/// Owns a reservation.
+#[must_use]
+pub struct Checked<T>(T);
+impl<T> Checked<T> {
+    pub fn new(value: T) -> Self { Checked(value) }
+    pub fn into_target(self) -> T { self.0 }
+}
+"#;
+    f.source("src/main.rs", "use model::Checked; fn main() { let x = Checked::new(45u64); println!(\"{}\", x.into_target()); }");
+    let ignored = f.source("ignored.rs", "fn main() { model::Checked::new(45u64); }");
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    for (phase, required) in [("marked", true), ("removed", false), ("restored", true)] {
+        let src = if required { provider.to_owned() } else { provider.replace("#[must_use]", "") };
+        f.source("model/src/lib.rs", &src);
+        for (op, ext) in [("check", ".rmeta"), ("build", ".rlib")] {
+            let label = format!("{phase}-{op}");
+            let output = f.succeeds(&label, f.native_cargo().args([op, "--offline", "--message-format=json"]));
+            let artifact = cargo_library_artifact(&output, "model", ext);
+            let mut reader = Command::new(&sdk);
+            reader.current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+                .args(["--edition=2024", "--emit=metadata", "-Dunused-must-use", "--extern"])
+                .arg(format!("model={}", artifact.display()));
+            if op == "build" && artifact.with_extension("rmeta").exists() {
+                let sidecar = cargo_library_artifact(&output, "model", ".rmeta");
+                assert_eq!(sidecar, artifact.with_extension("rmeta"));
+                reader.arg("--extern").arg(format!("model={}", sidecar.display()));
+            }
+            let result = f.invoke(&format!("{label}-oracle"),
+                reader.arg(&ignored).arg("-o").arg(f.root.join("lint.rmeta")));
+            let err = String::from_utf8_lossy(&result.stderr);
+            if required {
+                assert!(result.status.code() == Some(1) && err.contains("must be used") && err.contains("Checked"), "{err}");
+            } else {
+                assert!(result.status.success(), "{err}");
+            }
+        }
+        assert_eq!(f.succeeds(&format!("{phase}-run"), &mut Command::new(f.root.join("target/debug/calls"))).stdout, b"45\n");
+    }
+}

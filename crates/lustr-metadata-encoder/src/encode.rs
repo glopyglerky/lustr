@@ -137,11 +137,28 @@ impl Context {
         }
     }
     fn doc_comments(&mut self, index: usize, docs: &[crate::DocComment]) {
-        self.array_fact("attributes", index, docs, |cx, doc| {
-            cx.opaque.emit_raw_bytes(&[0, DOC_COMMENT, 0, 0, u8::from(doc.block)]);
-            cx.span(doc.span);
-            cx.symbol(&doc.text);
+        self.attributes(index, docs, None);
+    }
+    fn attributes(&mut self, index: usize, docs: &[crate::DocComment], must_use: Option<Span>) {
+        let position = self.node(|cx| {
+            let write_mark = |cx: &mut Self, span| {
+                cx.opaque.emit_raw_bytes(&[0, crate::upstream::schema::MUST_USE]);
+                cx.span(span);
+                cx.opaque.emit_u8(0); // No custom reason.
+            };
+            let mut pending = must_use;
+            for doc in docs {
+                if let Some(mark) = pending && mark.lo < doc.span.lo {
+                    write_mark(cx, mark);
+                    pending = None;
+                }
+                cx.opaque.emit_raw_bytes(&[0, DOC_COMMENT, 0, 0, u8::from(doc.block)]);
+                cx.span(doc.span);
+                cx.symbol(&doc.text);
+            }
+            if let Some(mark) = pending { write_mark(cx, mark); }
         });
+        self.table("attributes").set_array(index, position, docs.len() + usize::from(must_use.is_some()));
     }
     fn local_def(&mut self, index: u32) { self.opaque.emit_u32(index); }
     fn def(&mut self, index: u32) { self.opaque.emit_u32(0); self.local_def(index); }
