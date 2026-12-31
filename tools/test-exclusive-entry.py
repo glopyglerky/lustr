@@ -53,7 +53,8 @@ def main():
             args.output.write_text(json.dumps(report, indent=2) + "\n")
 
     atexit.register(save)
-    with tempfile.TemporaryDirectory(prefix="lustr-exclusive-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="lustr-exclusive-") as temporary, \
+            tempfile.TemporaryDirectory(prefix="lustr-entry-socket-", dir="/tmp") as socket_temporary:
         root = Path(temporary)
         package = root / "package"
         binary = package / "bin"
@@ -399,7 +400,7 @@ def main():
             library.unlink()
             (package / "lib/lustr-native.id").unlink()
 
-            daemon_socket = root / "retained.sock"
+            daemon_socket = Path(socket_temporary) / "retained.sock"
             try:
                 probe = socket.socket(socket.AF_UNIX)
                 probe.bind(str(daemon_socket))

@@ -25,6 +25,18 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 31 local qualification of PR #37 at `9ec000d2`, with host
+corrections `8aa6560c` and `e01c2e56`. The source-identified Darwin debug
+compiler now constructs successfully. The [checkpoint](evidence/darwin-qualification-20261231/results.json)
+records 37 host/protocol checks, seven source-guard mutation checks, 104 public
+all-target checks and 76 entry controls with the real daemon required. All four
+sanitizer capability faults are observed. The unchanged logscan's 26 emitted C
+units pass strict sanitizers and match the declared SDK output, but its normal
+native executable aborts. Seven of 21 installed contracts pass; fourteen fail.
+Two of four retained main-return histories pass. Full native-core completion,
+Darwin metadata/emission, application and release qualification remain open.
+These are local source-bound results, not a published integration or release.
+
 December 30, `2ea632fb`. P2/P3 now include requested BLAKE3 source
 checksums in Cargo dep-info. The retained checker includes inherited
 unsafe-code restrictions in the function identity. Previously an edit
@@ -502,6 +514,16 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 31 local source `e01c2e56`: preserve the failed normal-native
+logscan and retained main-return results. The generated-C sanitizer result is
+not a substitute for the required normal compiler path. Correct that backend
+boundary and qualify the unchanged application before claiming application
+support. Keep all fourteen failed installed controls and the incomplete native
+core gate visible. BlueFe's separately advanced `3ecd4c35` still pins Lustr
+`99110977`; direct qualification here does not qualify that older pairing.
+The [checkpoint](evidence/darwin-qualification-20261231/results.json) retains the
+bounded passing scope and remaining gates. No release or timing admission.
 
 December 30, `2ea632fb`. The regressions from `dd8646c6` included
 obsolete mixed-driver expectations, a missing native checksum option and
