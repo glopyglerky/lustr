@@ -61,7 +61,7 @@ def construction_controls(root, rustc, work):
     for relative in ("upstream/complement-imports.json", "upstream/bluefe-core.pin",
                      "compiler/native/unicode-semantics.json", "compiler/native/src/lexer.rs",
                      "compiler/native/tools/gen_unicode_semantics.rs", "tools/check-exclusive-coverage.py",
-                     "tools/build-native-toolchain.rs", "crates/lustr-native-core/src/upstream_definitions.rs",
+                     "tools/build-native-toolchain.rs", "tools/construction-wrapper.rs", "crates/lustr-native-core/src/upstream_definitions.rs",
                      "crates/lustr-semantic/src/main.rs", "crates/lustr-semantic/Cargo.toml",
                      "crates/lustr-semantic/build.rs", "crates/lustr/src/lib.rs"):
         copy(relative)
