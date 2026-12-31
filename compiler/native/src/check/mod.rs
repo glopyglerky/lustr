@@ -2753,6 +2753,12 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode, 
     if def.attrs.iter().any(|a| a.path.len() == 1 && p.interner.get(a.path[0].name) == "no_mangle") {
         if cx.unsafe_denied() {
             cx.errs.push(crate::parser::unsafe_lint(def.name_span, "declaration of a no_mangle function"));
+        } else if p.static_library {
+            if def.qual.abi.is_none() || !matches!(def.vis, crate::ast::Vis::Public)
+                || def.attrs.iter().filter(|a| a.path.len() == 1 && p.interner.get(a.path[0].name) == "no_mangle").count() != 1
+                || !matches!(p.fn_info(fid).loc, crate::check::collect::FnLoc::Item(_)) {
+                cx.errs.push(not_yet("L0522", def.name_span, "static exports require a public C function"));
+            }
         } else if !p.native_provider {
             cx.errs.push(not_yet("L0522", def.name_span, "unmangled exports outside a native library"));
         }

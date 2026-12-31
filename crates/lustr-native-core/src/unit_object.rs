@@ -77,6 +77,93 @@ pub(crate) fn rebind(
     Ok((old, result))
 }
 
+/// Close a linked x86-64 ET_REL before archiving. ELF requires all
+/// locals before globals. Sort only the symbol table and remap *every*
+/// use of its indices, including unwind/debug relocations and group
+/// signatures. Section contents, addresses and string offsets stay put.
+pub(crate) fn localize_archive(bytes: &mut [u8], exports: &[String]) -> Result<(), String> {
+    if exports.is_empty() { return Err("empty archive export list".into()); }
+    let mut local = BTreeSet::new();
+    let before = inspect_symbols(bytes, |_, pos, name| {
+        if number(bytes, pos + 6, 2)? != 0
+            && exports.binary_search_by(|export| export.as_bytes().cmp(name)).is_err() {
+            local.insert(pos);
+        }
+        Ok(())
+    })?;
+    let base = number(bytes, 40, 8)?;
+    let count = number(bytes, 60, 2)?;
+    let table = (0..count).find(|n| number(bytes, base + n * 64 + 4, 4) == Ok(2))
+        .ok_or("archive has no symbol table")?;
+    let sh = base + table * 64;
+    let start = number(bytes, sh + 24, 8)?;
+    let size = number(bytes, sh + 32, 8)?;
+    let first = number(bytes, sh + 44, 4)?;
+    if first == 0 || first > size / 24 { return Err("bad local symbol boundary".into()); }
+    let mut index = vec![0u32; size / 24];
+    let mut entries = Vec::with_capacity(size);
+    let mut next_global = (first + local.len()) as u32;
+    let mut globals = Vec::new();
+    for (i, entry) in part(bytes, start, size)?.chunks_exact(24).enumerate() {
+        let new_local = local.contains(&(start + 24 * i));
+        if (entry[4] >> 4 == 0) != (i < first) { return Err("inconsistent ELF symbol binding".into()); }
+        if i < first || new_local {
+            index[i] = (entries.len() / 24) as u32;
+            let at = entries.len();
+            entries.extend_from_slice(entry);
+            if new_local {
+                entries[at + 4] &= 15;
+                entries[at + 5] &= !3;
+            }
+        } else {
+            index[i] = next_global;
+            next_global += 1;
+            globals.extend_from_slice(entry);
+        }
+    }
+    let remap = |bytes: &mut [u8], offset: usize| -> Result<(), String> {
+        let old = number(bytes, offset, 4)?;
+        let mapped = index.get(old).ok_or("archive symbol reference out of range")?;
+        bytes[offset..offset + 4].copy_from_slice(&mapped.to_le_bytes());
+        Ok(())
+    };
+    for n in 0..count {
+        let header = base + 64 * n;
+        if number(bytes, header + 40, 4)? != table { continue; }
+        let kind = number(bytes, header + 4, 4)?;
+        let offset = number(bytes, header + 24, 8)?;
+        let len = number(bytes, header + 32, 8)?;
+        part(bytes, offset, len)?;
+        match kind {
+            4 | 9 => {
+                let stride = if kind == 4 { 24 } else { 16 };
+                if number(bytes, header + 56, 8)? != stride || len % stride != 0 {
+                    return Err("bad archive relocation table".into());
+                }
+                for pos in (offset..offset + len).step_by(stride) { remap(bytes, pos + 12)?; }
+            }
+            17 if len >= 4 && len % 4 == 0 => {
+                let sig = number(bytes, header + 44, 4)?;
+                remap(bytes, header + 44)?;
+                // A private DW.ref personality pointer belongs to this runtime.
+                // Folding it with a different archive would route exceptions
+                // to the wrong catch frame.
+                if local.contains(&(start + 24 * sig)) { bytes[offset] &= !1; }
+            }
+            _ => return Err("unrepresented archive symbol index consumer".into()),
+        }
+    }
+    bytes[sh + 44..sh + 48].copy_from_slice(&((entries.len() / 24) as u32).to_le_bytes());
+    entries.extend_from_slice(&globals);
+    bytes[start..start + size].copy_from_slice(&entries);
+    let after = symbols(bytes)?;
+    if before.undefined != after.undefined || after.functions != after.defined
+        || !after.defined.iter().map(Vec::as_slice).eq(exports.iter().map(String::as_bytes)) {
+        return Err("archive exports or dependencies changed during localization".into());
+    }
+    Ok(())
+}
+
 fn inspect_symbols(
     bytes: &[u8], mut visit: impl FnMut(usize, usize, &[u8]) -> Result<(), String>,
 ) -> Result<Symbols, String> {
@@ -187,7 +274,9 @@ mod linkage_tests {
     use object::{Architecture, BinaryFormat, Endianness, Object as _, ObjectSection as _,
         ObjectSymbol as _, RelocationFlags, SymbolFlags, SymbolScope};
 
-    fn fixture() -> Vec<u8> {
+    fn fixture() -> Vec<u8> { fixture_with_helper(false) }
+
+    fn fixture_with_helper(helper: bool) -> Vec<u8> {
         let mut elf = Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
         let text = elf.section_id(StandardSection::Text);
         elf.append_section_data(text, &[0xe8, 0, 0, 0, 0, 0xc3], 1);
@@ -198,11 +287,38 @@ mod linkage_tests {
         elf.add_symbol(symbol("local_call", SymbolSection::Section(text), SymbolScope::Compilation, 6));
         elf.add_symbol(symbol("call", SymbolSection::Section(text), SymbolScope::Linkage, 6));
         let callee = elf.add_symbol(symbol("target", SymbolSection::Undefined, SymbolScope::Unknown, 0));
+        if helper {
+            // This symbol has to move ahead of both the public function
+            // and the target of the relocation below.
+            elf.add_symbol(symbol("helper", SymbolSection::Section(text), SymbolScope::Linkage, 6));
+        }
         elf.add_relocation(text, Relocation {
             offset: 1, symbol: callee, addend: -4,
             flags: RelocationFlags::Elf { r_type: object::elf::R_X86_64_PLT32 },
         }).unwrap();
         elf.write().unwrap()
+    }
+
+    #[test]
+    fn archive_localization_preserves_call_targets_and_export_identity() {
+        let mut bytes = fixture_with_helper(true);
+        let original = bytes.clone();
+        let exports = ["call".to_string()];
+        localize_archive(&mut bytes, &exports).unwrap();
+        assert_eq!(symbols(&bytes).unwrap().defined, BTreeSet::from([b"call".to_vec()]));
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        assert!(file.symbols().any(|sym| sym.is_local() && sym.name() == Ok("helper")));
+        assert_eq!(dependency_uses(&bytes).unwrap().get(b"target".as_slice()), Some(&SymbolKind::Function));
+        let snapshot = bytes.clone();
+        localize_archive(&mut bytes, &exports).unwrap();
+        assert_eq!(bytes, snapshot);
+        assert!(localize_archive(&mut original.clone(), &[]).is_err());
+        assert!(localize_archive(&mut original.clone(), &["missing".into()]).is_err());
+        let mut damaged = original;
+        let object = object::File::parse(damaged.as_slice()).unwrap();
+        let offset = object.section_by_name(".rela.text").unwrap().file_range().unwrap().0 as usize;
+        damaged[offset + 12..offset + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(localize_archive(&mut damaged, &exports).is_err());
     }
 
     #[test]

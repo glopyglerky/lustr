@@ -464,6 +464,8 @@ pub struct Program {
     pub import_llvm: bool,
     /// Native providers publish their verified linear templates as MIR.
     pub native_provider: bool,
+    /// This final unit has an exported ABI, no Rust metadata interface.
+    pub static_library: bool,
     /// Region signatures for the borrow checker (W-BORROW, ARCH 5): the
     /// signatures with their lifetimes kept, beside the erased ones above.
     pub regions: crate::borrowck::RegionTables,
@@ -3632,6 +3634,7 @@ fn collect_with_definitions_inner(
         unwind_tables: false,
         import_llvm: false,
         native_provider: false,
+        static_library: false,
         regions: Default::default(),
         fp_memo: Default::default(),
         const_goals: Vec::new(),

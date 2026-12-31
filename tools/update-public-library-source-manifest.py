@@ -22,7 +22,7 @@ FILES=[
  "compiler/native/src/cc.rs","compiler/native/src/cc/pgo.rs","compiler/native/src/ir.rs",
  "compiler/native/src/lower.rs","compiler/native/src/driver/ir_cache.rs","compiler/native/src/tcc.rs",
  "compiler/native/src/cgen/rust_tests.rs","compiler/native/src/runtime/core.c","compiler/native/src/runtime/fmt.c",
- "compiler/native/src/runtime/panic.c",
+ "compiler/native/src/runtime/panic.c","compiler/native/src/runtime/static_unwind.c","compiler/native/src/runtime/static_catch.ll",
  "compiler/native/src/driver/mod.rs","compiler/native/src/driver/cache.rs","compiler/native/src/driver/compile.rs","compiler/native/src/driver/session.rs",
  "compiler/native/src/ast.rs","compiler/native/src/driver/imports.rs","compiler/native/src/driver/field_type.rs","compiler/native/src/resolve/worklist.rs","compiler/native/src/resolve/imports.rs",
  "compiler/native/src/driver/purity.rs","compiler/native/src/driver/ranking.rs","compiler/native/src/driver/nonzero.rs",

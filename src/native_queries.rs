@@ -219,7 +219,9 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
                         && rust_driver.is_some()
                     {
                         println!("lib{name}.so");
-                    } else if *kind == "staticlib" && rust_driver.is_some() {
+                    } else if *kind == "staticlib" && (rust_driver.is_some()
+                        || (host == "x86_64-unknown-linux-gnu" && lustr_compiler::public_library_host_supported()
+                            && bin.parent().is_some_and(|root| root.join("lib/lustr-metadata/sdk-receipt.json").is_file()))) {
                         println!("lib{name}.a");
                     } else {
                         // Cargo's pinned target_info parser skips a type with

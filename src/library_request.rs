@@ -142,7 +142,9 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     let custom_test = custom_test && !test;
     let test_target = test || custom_test;
     let library = matches!(kind.as_deref(), Some("lib" | "rlib"));
-    let binary = matches!(kind.as_deref(), None | Some("bin"));
+    let static_library = kind.as_deref() == Some("staticlib");
+    if static_library && test_target { return None; }
+    let binary = static_library || matches!(kind.as_deref(), None | Some("bin"));
     if !(library || binary) || (test_target && library) || (allow_dead_code_pub_in_binary && !test_target)
         || target.as_deref().is_some_and(|v| v != TARGET) { return None; }
     let edition = match edition.as_deref()? {
@@ -264,7 +266,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         (dependencies, None)
     };
     let target_features = crate::library_contract::host_target_features(target_options)?;
-    let context = LibraryKey { target_features, edition, emit_object, crate_name:name, metadata, extra_filename, source_path,
+    let context = LibraryKey { target_features, edition, emit_object, static_library, crate_name:name, metadata, extra_filename, source_path,
         working_directory: std::env::current_dir().ok()?, cfg: cfg.into_iter().collect(), check_cfg, search_paths, external, executable_dependencies,
         standalone, optimization, single_codegen_unit, thin_lto, custom_test, sdk_receipt:SDK_RECEIPT.into() };
     if test && panic != "panic=unwind" { return None; }
@@ -292,6 +294,8 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         native.push(if binary { "--lustr-standalone-executable" } else { "--lustr-standalone-library" }.into());
         if options.metadata_sidecar { native.push("--lustr-metadata-sidecar".into()); }
         if options.create_out_dir { native.push("--lustr-create-out-dir".into()); }
+    } else if static_library {
+        native.extend(["--lib".into(), "--lustr-static-library".into()]);
     } else if binary {
         let target = std::env::var("CARGO_BIN_NAME").unwrap_or_else(|_| context.crate_name.clone());
         if !context.matches_target_name(&target) { return None; }

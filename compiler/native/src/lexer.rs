@@ -789,9 +789,19 @@ pub fn lex(src: &str, file: FileId, base: u32, interner: &Interner) -> Result<Le
     while i < b.len() {
         let c = b[i];
         let start = i;
-        if c.is_ascii_whitespace() {
+        // Rust tokens are separated by Unicode Pattern_White_Space.
+        // ASCII's is_ascii_whitespace omits vertical tab. Unicode's
+        // is_whitespace would accept other characters, including NBSP.
+        if matches!(c, b' ' | b'\t'..=b'\r') {
             i += 1;
             continue;
+        }
+        if matches!(c, 0xc2 | 0xe2) {
+            let ch = src[i..].chars().next().unwrap();
+            if matches!(ch, '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}') {
+                i += ch.len_utf8();
+                continue;
+            }
         }
         if c == b'/' && b.get(i + 1) == Some(&b'/') {
             while i < b.len() && b[i] != b'\n' {
@@ -1468,6 +1478,19 @@ fn lex_escape(src: &str, i: &mut usize) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pattern_whitespace_preserves_byte_spans() {
+        let interner = Interner::default();
+        for space in " \t\n\x0b\x0c\r\u{85}\u{200e}\u{200f}\u{2028}\u{2029}".chars() {
+            let text = format!("let{space}x");
+            let tokens = lex(&text, FileId(1), 7, &interner).unwrap().tokens;
+            assert_eq!(tokens[1].span.lo, 10 + space.len_utf8() as u32);
+        }
+        for invalid in ['\u{a0}', '\u{2003}', '\u{200b}'] {
+            assert!(lex(&format!("let{invalid}x"), FileId(1), 7, &interner).is_err());
+        }
+    }
 
     /// A packed stream unpacks to the same tokens and strings, spans that jump back (a macro
     /// call's tokens) and another file and context included.

@@ -694,6 +694,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     let mut standalone_library = false;
     let mut edition = Edition::default();
     let mut emit_object = false;
+    let mut static_library = false;
     let mut single_codegen_unit = false;
     let mut thin_lto = false;
     let mut executable_test = false;
@@ -741,6 +742,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
             "--lustr-executable-artifacts" if !executable_artifacts => executable_artifacts = true,
             "--lustr-edition-2021" if edition == Edition::Rust2024 => edition = Edition::Rust2021,
             "--lustr-emit-object" if !emit_object => emit_object = true,
+            "--lustr-static-library" if !static_library => static_library = true,
             "--lustr-standalone-executable" if !standalone => standalone = true,
             "--lustr-standalone-library" if !standalone => {
                 standalone = true;
@@ -807,7 +809,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     }
     let library_supplied = library_name.is_some() || library_metadata.is_some() || library_extra.is_some() || library_cwd.is_some()
         || !target_features.is_empty() || !library_cfg.is_empty() || !library_check_cfg.is_empty() || !library_search.is_empty() || !library_external.is_empty()
-        || edition != Edition::Rust2024 || emit_object
+        || edition != Edition::Rust2024 || emit_object || static_library
         || executable_artifacts || standalone || single_codegen_unit || thin_lto || executable_test || custom_test || !executable_dependencies.is_empty()
         || library_debug_supplied || library_opt.is_some() || library_options != LibraryOptions::default();
     if library_supplied && (rustc || release || profile.is_some()) { return None; }
@@ -916,7 +918,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     }
     if library_supplied {
         if !executable_artifacts && !executable_dependencies.is_empty() { return None; }
-        let key = LibraryKey {edition, emit_object, crate_name:library_name?, metadata:library_metadata?, extra_filename:library_extra?,
+        let key = LibraryKey {edition, emit_object, static_library, crate_name:library_name?, metadata:library_metadata?, extra_filename:library_extra?,
             source_path:file.clone(), working_directory:library_cwd?, target_features, cfg:library_cfg, check_cfg:library_check_cfg, search_paths:library_search, external:library_external,
             executable_dependencies:executable_artifacts.then_some(executable_dependencies),
             standalone, optimization:library_opt.unwrap_or_default(), single_codegen_unit, thin_lto, custom_test,
@@ -1073,6 +1075,7 @@ pub fn encode(r: &Request) -> Vec<u8> {
         Some(library) if library.standalone && !library.is_executable() => b"7",
         Some(library) if library.standalone => b"5",
         Some(library) if library.custom_test => b"4",
+        Some(library) if library.static_library => b"9",
         Some(library) if library.is_executable() => b"3",
         Some(library) if !library.external.is_empty() => b"6",
         Some(_) => b"1",
@@ -1182,7 +1185,7 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
     }
     let library = match mode.as_slice() {
         b"0" if target_features.is_empty() => None,
-        mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6" | b"7") => {
+        mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6" | b"7" | b"9") => {
             let crate_name=text(get_field(r)?)?; let metadata=text(get_field(r)?)?;
             let extra_filename=text(get_field(r)?)?; let sdk_receipt=text(get_field(r)?)?;
             let source_path=path(get_field(r)?); let working_directory=path(get_field(r)?);
@@ -1200,7 +1203,7 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
                 (0..count).map(|_| Some(ExternMetadata { alias: text(get_field(r)?)?, artifact: path(get_field(r)?) }))
                     .collect::<Option<Vec<_>>>()?
             } else { Vec::new() };
-            let executable_dependencies = if matches!(mode, b"3" | b"4" | b"5") {
+            let executable_dependencies = if matches!(mode, b"3" | b"4" | b"5" | b"9") {
                 let count:usize = text(get_field(r)?)?.parse().ok()?;
                 if count > 4096 { return None; }
                 Some((0..count).map(|_| Some(ExecutableExtern {
@@ -1236,7 +1239,7 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
             let standalone = matches!(mode, b"5" | b"7");
             if custom_test && f[5] != "1" { return None; }
             if standalone && (f[5] == "1" || !manifest.is_empty()) { return None; }
-            let library=LibraryKey{edition,emit_object,crate_name,metadata,extra_filename,source_path,working_directory,target_features,cfg,check_cfg,search_paths,external,executable_dependencies,standalone,optimization,single_codegen_unit,thin_lto,custom_test,sdk_receipt};
+            let library=LibraryKey{edition,emit_object,static_library:mode == b"9",crate_name,metadata,extra_filename,source_path,working_directory,target_features,cfg,check_cfg,search_paths,external,executable_dependencies,standalone,optimization,single_codegen_unit,thin_lto,custom_test,sdk_receipt};
             if !library.valid() || !library.valid_output(&out, f[0] == "check", library_options) || library.source_path!=file
                 || target_triple!=library_contract::TARGET || target_kind!=library.target_kind()
                 || !library.matches_target_name(&target_name) || !matches!(f[0], "build" | "check") {return None;}
@@ -2212,7 +2215,7 @@ mod tests {
     fn wire_preserves_all_library_dependencies_and_rejects_alias_collisions() {
         let mut req = compile_req(&["check", "/tmp/x/lib.rs", "-o", "/tmp/x/libconsumer-h.rmeta", "--lib"]);
         let key = LibraryKey {
-            edition: Edition::Rust2024, emit_object: false,
+            edition: Edition::Rust2024, emit_object: false, static_library: false,
             crate_name: "consumer".into(), metadata: "h".into(), extra_filename: "-h".into(),
             source_path: req.file.clone(), working_directory: PathBuf::from("/tmp/x"),
             target_features: Vec::new(), cfg: Vec::new(), check_cfg: Vec::new(), search_paths: Vec::new(),
