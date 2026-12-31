@@ -270,7 +270,7 @@ fn main() {
                          "import ctypes,sys; print(ctypes.CDLL(sys.argv[1]).answer())", library])
             require(loaded.stdout == b"73\n" and loaded.stderr == b"", "signed shared library result differs")
             report["controls"].append({"case": "darwin-signed-shared-library", "passed": True})
-            # Exercise the shared image through the actual libtcc caller.
+            # Exercise both image kinds through the actual libtcc caller.
             # A tiny symbol table can hide a collision with zero-fill data.
             c_source.write_text(
                 "volatile int seed = 1;\nstatic volatile unsigned char cells[192 * 1024];\n"
@@ -284,6 +284,13 @@ fn main() {
                          "print(lib.dirty(), lib.exported_symbol_004095())", library])
             require(loaded.stdout == b"0 1\n" and loaded.stderr == b"", "invalid shared data or zero-fill bytes")
             report["controls"].append({"case": "darwin-shared-zero-fill", "passed": True,
+                                       "bytes": 192 * 1024, "exports": 4096})
+            with c_source.open("a") as stream:
+                stream.write("int main(void) { return dirty() != 0 || exported_symbol_004095() != 1; }\n")
+            run("zero-fill-executable-link", [publication, c_source, obj, executable, "executable"])
+            run("verify-zero-fill-executable", ["/usr/bin/codesign", "--verify", "--verbose=2", executable])
+            run("zero-fill-executable-result", [executable])
+            report["controls"].append({"case": "darwin-executable-zero-fill", "passed": True,
                                        "bytes": 192 * 1024, "exports": 4096})
         report["passed"] = True
     except Exception as error:

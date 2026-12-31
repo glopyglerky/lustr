@@ -5,13 +5,13 @@
   "file": "tccmacho.c",
   "blob": "cee09fd7ca20adab626462fcba675f935f594219",
   "original_sha256": "23e8fe9458444b7a3372a2089d97441d2222d5bb342e0036ef520f35cf5d82c7",
-  "patched_sha256": "d90545e1ff16d7294db27ffe7d8072ca85254add90d48bee0a4ed2fee00b4773",
+  "patched_sha256": "fa0aa076107f4b1354d644400e246dcfa7ef89f908a4afa80459f7821f0c2efe",
   "patch": "upstream/tinycc-macho-signing.patch",
-  "patch_sha256": "c669031fefda4422dd6ef51d44daaa74b068dfeebaa345d839696f20f8a960cd",
+  "patch_sha256": "c5b35c445c58b944ff70cf7edd41c87b6fdc6c3b0f902e7c688b593a9b4db1e3",
   "license": "LGPL-2.0-or-later; original file header and COPYING retained",
-  "necessity": "Pinned Mach-O signing formats an unquoted output path into a 1024-byte shell command and terminates the libtcc caller on signing failure. This breaks retained builds in ordinary paths with spaces and permits truncation or shell interpretation. On macOS ARM64 the pinned shared linker can expose __LINKEDIT symbol bytes as nonzero __bss, including the thread-local storage key and readiness flag.",
-  "owner": "Existing TinyCC Mach-O shared-image layout and output signing",
-  "change": "One argv-based posix_spawnp request; waitpid observes that same child through EINTR; all signing errors return ordinary libtcc failure. No command shell, fixed path buffer, output copy, compiler fallback or signing retry. Place shared __LINKEDIT at its virtual offset after __bss. Use a sparse gap on seekable output.",
-  "runtime_scope": "Darwin Mach-O shared output and CONFIG_CODESIGN. The controlled Linux signer test does not establish Darwin loader behavior.",
-  "performance_scope": "One signer process replaces one shell plus signer; no benchmark or overall speed claim. Shared files with large zero-fill sections have a larger logical size and signing cost."
+  "necessity": "Pinned Mach-O signing formats an unquoted output path into a 1024-byte shell command and terminates the libtcc caller on signing failure. This breaks retained builds in ordinary paths with spaces and permits truncation or shell interpretation. On macOS ARM64 the pinned linker can expose __LINKEDIT symbol bytes as nonzero __bss, including the thread-local storage key and readiness flag.",
+  "owner": "Existing TinyCC Mach-O image layout and output signing",
+  "change": "One argv-based posix_spawnp request; waitpid observes that same child through EINTR; all signing errors return ordinary libtcc failure. No command shell, fixed path buffer, output copy, compiler fallback or signing retry. Place __LINKEDIT after __bss at its image-relative offset for executables and shared libraries. Use a sparse gap on seekable output.",
+  "runtime_scope": "Darwin Mach-O output and CONFIG_CODESIGN. The controlled Linux signer test does not establish Darwin loader behavior.",
+  "performance_scope": "One signer process replaces one shell plus signer; no benchmark or overall speed claim. Files with large zero-fill sections have a larger logical size and signing cost."
 }

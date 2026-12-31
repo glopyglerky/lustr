@@ -49,21 +49,22 @@
 
  /* In order to make life easy for us we are generating Mach-O files which
     don't make use of some modern features, but which aren't entirely classic
-@@ -1842,6 +1884,13 @@ static void collect_sections(TCCState *s1, struct macho *mo, const char *filenam
+@@ -1842,6 +1884,14 @@ static void collect_sections(TCCState *s1, struct macho *mo, const char *filenam
              if (seg->vmaddr == -1) {
                  curaddr = (curaddr + SEG_PAGE_SIZE - 1) & -SEG_PAGE_SIZE;
                  seg->vmaddr = curaddr;
-+                /* Keep symbol bytes out of the zero-fill tail. On Darwin a
-+                   shared image can be mapped at its file offsets. If the
-+                   symbol table overlaps __bss, an uninitialized TLS key
-+                   can then start with the contents of a symbol record. */
-+                if (sk == sk_linkedit && s1->output_type == TCC_OUTPUT_DLL
-+                    && fileofs < curaddr)
-+                    fileofs = curaddr;
++                /* Keep symbol bytes out of the zero-fill tail. Darwin can
++                   map an image at file offsets, exposing __LINKEDIT in
++                   __bss. Exclude the executable's unmapped page zero. */
++                if (sk == sk_linkedit) {
++                    uint64_t base = get_segment(mo, s1->output_type == TCC_OUTPUT_EXE)->vmaddr;
++                    if (fileofs < curaddr - base)
++                        fileofs = curaddr - base;
++                }
                  fileofs = (fileofs + SEG_PAGE_SIZE - 1) & -SEG_PAGE_SIZE;
                  seg->fileoff = fileofs;
              }
-@@ -1999,6 +2048,12 @@ static void macho_write(TCCState *s1, struct macho *mo, FILE *fp)
+@@ -1999,6 +2049,12 @@ static void macho_write(TCCState *s1, struct macho *mo, FILE *fp)
          /*seg =*/ get_segment(mo, mo->segment[sk]);
          for (s = mo->sk_to_sect[sk].s; s; s = s->prev) {
              if (s->sh_type != SHT_NOBITS) {
@@ -76,7 +77,7 @@
                  while (fileofs < s->sh_offset)
                    fputc(0, fp), fileofs++;
                  if (s->sh_size) {
-@@ -2235,15 +2290,8 @@ ST_FUNC int macho_output_file(TCCState *s1, const char *filename)
+@@ -2235,15 +2291,8 @@ ST_FUNC int macho_output_file(TCCState *s1, const char *filename)
 
      fclose(fp);
  #ifdef CONFIG_CODESIGN
