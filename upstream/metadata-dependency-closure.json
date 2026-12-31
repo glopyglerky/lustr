@@ -1,8 +1,17 @@
 {
   "schema": "lustr-metadata-dependency-closure-v1",
   "source": "compiler/native/Cargo.lock",
-  "necessity": "Selective metadata, hosted SDK, ELF/archive and allocator dependencies plus pure Rust BLAKE3 for requested Cargo dep-info. Both native product roots must match this graph. The rustversion proc macro is a build dependency of constant_time_eq.",
+  "necessity": "Selective metadata, hosted SDK, ELF/archive and allocator dependencies plus pure Rust BLAKE3 for requested Cargo dep-info. Both native product roots must match this graph. The rustversion proc macro is a build dependency of constant_time_eq. The paired blueFe Cargo.lock pins rust-lang/ar_archive_writer 0.5.5 (Apache-2.0 WITH LLVM-exception) with object 0.39.1. library_artifact::assemble_archive consumes borrowed ELF members to write the GNU index in process. A single object version handles wrapper generation, symbol checks and the archive writer.",
   "packages": [
+    {
+      "name": "ar_archive_writer",
+      "version": "0.5.5",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "checksum": "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec",
+      "dependencies": [
+        "object"
+      ]
+    },
     {
       "name": "arrayvec",
       "version": "0.7.9",
@@ -211,9 +220,9 @@
     },
     {
       "name": "object",
-      "version": "0.41.1",
+      "version": "0.39.1",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "checksum": "61d294bc254b94d6535104c15fed6c315463ff2fd097f2c8ee4786c70431001b",
+      "checksum": "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b",
       "dependencies": [
         "crc32fast",
         "hashbrown",
@@ -365,6 +374,7 @@
     }
   ],
   "direct": [
+    "ar_archive_writer",
     "blake3",
     "libmimalloc-sys",
     "lustr-metadata-encoder",

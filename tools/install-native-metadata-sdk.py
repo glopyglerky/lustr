@@ -152,6 +152,7 @@ def install(repo,sdk,package):
     for name,source in [
         ("LICENSE-MIT",repo/"crates/lustr-metadata-encoder/LICENSE-MIT"),
         ("LICENSE-APACHE",repo/"crates/lustr-metadata-encoder/LICENSE-APACHE"),
+        ("LICENSE-ar_archive_writer",repo/"crates/lustr-native-core/LICENSE-ar_archive_writer"),
         ("LICENSE-LLVM",repo/"crates/lustr-native-core/LICENSE-LLVM")]:
         shutil.copyfile(source,notices/name)
     closure={"schema":"lustr-metadata-installed-closure-v1","files":copied,

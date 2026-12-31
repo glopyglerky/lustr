@@ -237,13 +237,13 @@ fn stamp(path:&Path)->Result<Stamp,String>{
     Ok(Stamp(m.dev(),m.ino(),m.len(),m.mtime(),m.mtime_nsec(),m.ctime(),m.ctime_nsec()))
 }
 struct Installed {
-    root:PathBuf, sdk:Arc<metadata::Sdk>, inputs:Vec<(PathBuf,Stamp)>, tools:Value,
+    root:PathBuf, sdk:Arc<metadata::Sdk>, inputs:Vec<(PathBuf,Stamp)>,
     standard: Option<Arc<metadata::Sdk>>,
-    archive_inputs: Vec<ArchiveToolInput>,
-    archive_verification: OnceLock<Result<(), String>>,
     metadata_reader: metadata_query::MetadataReader,
 }
 
+// Retain the previous reader controls for historical tool receipts.
+#[cfg(test)]
 // Bound resident memory even for the 200 MiB LLVM library. Each byte must
 // still match the receipt, including the end of the last partial buffer.
 fn archive_input_matches(
@@ -288,12 +288,6 @@ fn archive_receipt_rejects_changes_truncation_and_extra_bytes() {
     );
 }
 
-struct ArchiveToolInput {
-    path: PathBuf,
-    size: u64,
-    sha256: String,
-}
-
 impl Installed {
     fn load()->Result<Arc<Self>,String>{
         let root=std::env::current_exe().map_err(|e|e.to_string())?.parent().and_then(Path::parent)
@@ -322,39 +316,15 @@ impl Installed {
         } else {
             None
         };
-        let tool_path=root.join("lib/lustr-metadata/artifact-tools.json");
-        let bytes=fs::read(&tool_path).map_err(|e|e.to_string())?;
-        if bytes!=include_bytes!("../../../upstream/metadata-artifact-tools.json") {
-            return Err("installed artifact tool declaration differs from compiler construction".into());
-        }
-        paths.push(tool_path);
-        let manifest:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
-        for field in ["tools","allowed_sdk_libraries"] {
-            for record in manifest[field].as_array().ok_or("artifact tool closure absent")? {
-                paths.push(root.join(record["path"].as_str().ok_or("artifact tool path absent")?));
-            }
-        }
         let inputs=paths.into_iter().map(|p|Ok((p.clone(),stamp(&p)?))).collect::<Result<Vec<_>,String>>()?;
         let sdk=Arc::new(lustr_metadata_sdk::open_bound(&inputs[0].0,&root,protocol::library_contract::SDK_RECEIPT)?);
         let standard = standard.map(|context| context.with_shared_core(&sdk).map(Arc::new)).transpose()?;
-        let mut tools=Vec::new();
-        let mut archive_inputs = Vec::new();
-        for field in ["tools","allowed_sdk_libraries"] {
-            for record in manifest[field].as_array().ok_or("artifact tool closure absent")? {
-                let path=root.join(record["path"].as_str().ok_or("artifact tool path absent")?);
-                let size = record["size"].as_u64().ok_or("artifact tool length absent")?;
-                let sha256 = record["sha256"].as_str().ok_or("artifact tool digest absent")?;
-                if field=="tools" {tools.push(json!({"path":path,"sha256":record["sha256"],"size":record["size"]}));}
-                archive_inputs.push(ArchiveToolInput { path, size, sha256: sha256.into() });
-            }
-        }
         for (path,before) in &inputs {
             if stamp(path)?!=*before {return Err("metadata SDK changed during owner initialization".into());}
         }
         SDK_LOADS.fetch_add(1,Ordering::Relaxed);
         let metadata_reader = metadata_query::MetadataReader::new(&root);
-        Ok(Arc::new(Self { root, sdk, standard, inputs, tools: json!(tools), archive_inputs,
-            archive_verification: OnceLock::new(), metadata_reader }))
+        Ok(Arc::new(Self { root, sdk, standard, inputs, metadata_reader }))
     }
     fn unchanged(&self)->Result<(),String>{
         for (path,loaded) in &self.inputs {
@@ -363,20 +333,6 @@ impl Installed {
         Ok(())
     }
 
-    fn verify_archive_tools(&self) -> Result<(), String> {
-        self.archive_verification.get_or_init(|| {
-            let mut buffer = vec![0; 128 * 1024];
-            for tool in &self.archive_inputs {
-                let matches = fs::File::open(&tool.path)
-                    .and_then(|file| archive_input_matches(file, tool.size, &tool.sha256, &mut buffer))
-                    .map_err(|error| format!("artifact tool closure {}: {error}", tool.path.display()))?;
-                if !matches {
-                    return Err("artifact tool closure differs from original exact bytes".into());
-                }
-            }
-            self.unchanged()
-        }).clone()
-    }
 }
 pub(crate) struct Owner {
     installed:Arc<Installed>, artifacts:Service, identity:String,
@@ -411,7 +367,7 @@ impl Owner {
             source:key.source_path.clone(),cwd:key.working_directory.to_str().ok_or("library cwd is not Unicode")?.into(),
             profile:metadata::Profile{overflow_checks:req.session.profile.overflow_checks,
                 debug_assertions:req.session.profile.debug_assertions,panic_abort:req.session.profile.panic_abort}};
-        let artifacts=Service::new(installed.sdk.clone(),installed.root.clone(),context)?;
+        let artifacts=Service::new(installed.sdk.clone(),context)?;
         let executable = if let Some(dependencies) = &key.executable_dependencies {
             if req.session.krate.manifest_path.is_none() && !key.standalone {
                 return Err("Cargo executable artifacts require the selected unit".into());
@@ -487,8 +443,7 @@ impl Owner {
         let report_root=req.client.env.as_ref().and_then(|env|env.iter().find(|(name,_)|name=="LUSTR_LIBRARY_REPORT_DIR").map(|(_,value)|PathBuf::from(value)));
         let key=req.session.library.as_ref().expect("library entry is typed");
         let observed=report_root.is_some();
-        let step=report_root.as_ref().map_or_else(||session.obj_dir().join(format!("artifact-request-{serial}")),
-            |root|root.join(format!("request-{}-{serial}",std::process::id())));
+        let step=report_root.as_ref().map(|root|root.join(format!("request-{}-{serial}",std::process::id())));
         let owner_start=observed.then(||OWNER_START.get_or_init(||fs::read_to_string("/proc/self/stat").ok().and_then(|s|s.rsplit_once(") ")
             .and_then(|(_,tail)|tail.split_whitespace().nth(19).map(str::to_owned)))).clone()).flatten();
         let profile=req.session.profile;
@@ -510,7 +465,7 @@ impl Owner {
                 "profile":{"panic_abort":profile.panic_abort,"overflow_checks":profile.overflow_checks,"debug_assertions":profile.debug_assertions},
             "cfg":key.cfg,"check_cfg":key.check_cfg,"search_dirs":key.search_paths},
             "source_path":req.file,"sdk_receipt_sha256":key.sdk_receipt,"status":3,"phase":"native-prepare",
-            "artifact_tools":self.installed.tools,"commands":[],"objects":[],"outputs":[],"checked_definitions":[],"generated_definitions":[],
+            "artifact_tools":[],"archive_writer":"ar_archive_writer-0.5.5-gnu","commands":[],"objects":[],"outputs":[],"checked_definitions":[],"generated_definitions":[],
             "artifact_reused":false,"counts":{"checked_bodies":0,"generated_bodies":0,"compiled_objects":0,"reused_objects":0,
                 "metadata_encodes":0,"archive_builds":0,"sdk_loads":SDK_LOADS.load(Ordering::Relaxed)},"timings_ns":{}})}
             else {json!({"phase":"native-prepare","commands":[],"objects":[],"counts":{"metadata_encodes":0,"archive_builds":0}})};
@@ -521,8 +476,8 @@ impl Owner {
         let outcome=(||->Result<(),String>{
             if let Some(root)=&report_root {
                 if !root.is_absolute() || !root.is_dir(){return Err("library report directory must be an existing absolute directory".into());}
-            } else {fs::create_dir_all(session.obj_dir()).map_err(|e|e.to_string())?;}
-            fs::create_dir(&step).map_err(|e|format!("create library request scope: {e}"))?;
+                fs::create_dir(step.as_ref().unwrap()).map_err(|e|format!("create library request scope: {e}"))?;
+            }
             // Rust's stable crate identity consumes this version. The actual
             // client environment is revalidated even for a retained no-op.
             if !version_supported(req) {
@@ -538,7 +493,6 @@ impl Owner {
                     report["phase"] = json!("native-completion");
                     return Ok(());
                 }
-                self.installed.verify_archive_tools()?;
             }
             // Exactly one continuation; metadata consumes its completed snapshot.
             let native_start=observed.then(std::time::Instant::now);
@@ -610,7 +564,7 @@ impl Owner {
             } else {
                 let snapshot = state.snapshot.clone().ok_or("native library returned no actual emission snapshot")?;
                 (Some(self.artifacts.artifact_with_options(
-                    &snapshot, &step, &mut report, observed, req.library_options.embed_metadata, metadata_context,
+                    &snapshot, step.as_deref(), &mut report, req.library_options.embed_metadata, metadata_context,
                 )?), None)
             };
             let check_paths;
@@ -772,15 +726,13 @@ impl Owner {
         report["status"]=json!(response.code);
         report["outcome"]=json!(if response.code==0{"emitted"}else if response.code==1{"rejected"}else if response.code==protocol::RUST_COMPLEMENT_REQUIRED{"requires-rust"}else if response.code==4{"integration-incomplete"}else{"failed"});
         report["native_diagnostics"]=json!(response.stderr);
-        if observed && step.is_dir() {
+        if let Some(step) = step && step.is_dir() {
             let evidence=(||->Result<(),String>{
                 write_new(&step.join("native.stdout"),response.stdout.as_bytes())?;
                 write_new(&step.join("native.stderr"),response.stderr.as_bytes())?;
                 write_new(&step.join("report.json"),&serde_json::to_vec_pretty(&report).map_err(|e|e.to_string())?)
             })();
             if let Err(error)=evidence {response.code=3;response.stderr.push_str(&format!("error: public library observation failed: {error}\n"));normalize_failure(req,&mut response);}
-        } else if step.is_dir() {
-            if let Err(error)=fs::remove_dir_all(&step) {response.code=3;response.stderr.push_str(&format!("error: public library cleanup failed: {error}\n"));normalize_failure(req,&mut response);}
         }
         response
     }

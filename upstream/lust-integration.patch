@@ -1,11 +1,20 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 9e3bf4d8cb0c3e50b3b19cedff6e67ac874e290f..c4d4acdc4c105c2956f5ed5e4e1f232a7f4d6708 100644
+index 9e3bf4d8cb0c3e50b3b19cedff6e67ac874e290f..4c28eceed6f14541d24f5556e402b016a504a2aa 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -3,6 +3,34 @@
+@@ -3,6 +3,43 @@
  version = 4
  
  [[package]]
++name = "ar_archive_writer"
++version = "0.5.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
++dependencies = [
++ "object",
++]
++
++[[package]]
 +name = "arrayvec"
 +version = "0.7.9"
 +source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -37,7 +46,7 @@ index 9e3bf4d8cb0c3e50b3b19cedff6e67ac874e290f..c4d4acdc4c105c2956f5ed5e4e1f232a
  name = "cc"
  version = "1.8.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -13,12 +41,123 @@ dependencies = [
+@@ -13,12 +50,123 @@ dependencies = [
  ]
  
  [[package]]
@@ -161,10 +170,11 @@ index 9e3bf4d8cb0c3e50b3b19cedff6e67ac874e290f..c4d4acdc4c105c2956f5ed5e4e1f232a
  name = "libmimalloc-sys"
  version = "0.1.49"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -31,11 +170,51 @@ dependencies = [
+@@ -31,11 +179,52 @@ dependencies = [
  name = "lust"
  version = "0.2.0"
  dependencies = [
++ "ar_archive_writer",
 + "blake3",
   "libmimalloc-sys",
 + "lustr-metadata-encoder",
@@ -182,18 +192,18 @@ index 9e3bf4d8cb0c3e50b3b19cedff6e67ac874e290f..c4d4acdc4c105c2956f5ed5e4e1f232a
 +dependencies = [
 + "md-5",
 + "twox-hash",
-+]
-+
-+[[package]]
+ ]
+ 
+ [[package]]
 +name = "lustr-metadata-sdk"
 +version = "0.1.0"
 +dependencies = [
 + "lustr-metadata-encoder",
 + "serde_json",
 + "sha2",
- ]
- 
- [[package]]
++]
++
++[[package]]
 +name = "md-5"
 +version = "0.11.0"
 +source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -213,14 +223,14 @@ index 9e3bf4d8cb0c3e50b3b19cedff6e67ac874e290f..c4d4acdc4c105c2956f5ed5e4e1f232a
  name = "mimalloc"
  version = "0.1.52"
  source = "registry+https://github.com/rust-lang/crates.io-index"
-@@ -45,7 +224,155 @@ dependencies = [
+@@ -45,7 +234,155 @@ dependencies = [
  ]
  
  [[package]]
 +name = "object"
-+version = "0.41.1"
++version = "0.39.1"
 +source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "61d294bc254b94d6535104c15fed6c315463ff2fd097f2c8ee4786c70431001b"
++checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
 +dependencies = [
 + "crc32fast",
 + "hashbrown",
@@ -370,7 +380,7 @@ index 9e3bf4d8cb0c3e50b3b19cedff6e67ac874e290f..c4d4acdc4c105c2956f5ed5e4e1f232a
 +source = "registry+https://github.com/rust-lang/crates.io-index"
 +checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 diff --git a/Cargo.toml b/Cargo.toml
-index 23f51988c14da29b6c32cfa193862cb3693001a1..f0cd124f1fbb9e1528dcacf09e0d29289c424d15 100644
+index 23f51988c14da29b6c32cfa193862cb3693001a1..7d4e0422a061759b09899cf0eda4a0a74a5d1a75 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -4,6 +4,11 @@ version = "0.2.0"
@@ -380,12 +390,12 @@ index 23f51988c14da29b6c32cfa193862cb3693001a1..f0cd124f1fbb9e1528dcacf09e0d2928
 +[features]
 +# Product helpers cannot delegate compilation to the separately built oracle.
 +# This selection is part of LUST_BUILD_HASH and therefore the daemon/cache identity.
-+exclusive-native = ["dep:lustr-metadata-encoder", "dep:lustr-metadata-sdk", "dep:object", "dep:serde_json", "dep:sha2", "dep:blake3"]
++exclusive-native = ["dep:lustr-metadata-encoder", "dep:lustr-metadata-sdk", "dep:object", "dep:ar_archive_writer", "dep:serde_json", "dep:sha2", "dep:blake3"]
 +
  [[bin]]
  name = "lust"
  path = "src/client.rs"
-@@ -16,6 +21,15 @@ path = "src/main.rs"
+@@ -16,6 +21,16 @@ path = "src/main.rs"
  mimalloc = { version = "0.1.52", default-features = false }
  # Direct, for its C source: build.rs amalgamates it for musl release builds (src/cc.rs).
  libmimalloc-sys = { version = "0.1.49", default-features = false }
@@ -394,7 +404,8 @@ index 23f51988c14da29b6c32cfa193862cb3693001a1..f0cd124f1fbb9e1528dcacf09e0d2928
 +
 +lustr-metadata-encoder = { path = "../../crates/lustr-metadata-encoder", optional = true }
 +lustr-metadata-sdk = { path = "../../crates/lustr-metadata-sdk", optional = true }
-+object = { version = "=0.41.1", default-features = false, features = ["write_std", "read_core", "elf", "archive"], optional = true }
++object = { version = "=0.39.1", default-features = false, features = ["write_std", "read_core", "elf", "archive"], optional = true }
++ar_archive_writer = { version = "=0.5.5", optional = true }
 +serde_json = { version = "=1.0.157", optional = true }
 +blake3 = { version = "=1.8.9", features = ["pure"], optional = true }
 +sha2 = { version = "=0.11.3", optional = true }

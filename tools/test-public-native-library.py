@@ -811,6 +811,15 @@ def delivered_artifacts(artifact, outputs):
 def command_inventory(record, outputs, llvm):
     objects = source_rows(record.get("objects", []), "artifact object")
     members = sorted(row["member"] for row in objects.values())
+    if record.get("archive_writer") == "ar_archive_writer-0.5.5-gnu":
+        require(record.get("artifact_tools") == [] and record.get("commands") == []
+                and record["counts"]["archive_builds"] in (0, 1),
+                "native archive invoked an external tool or repeated work")
+        if record["counts"]["archive_builds"]:
+            names = ["lib.rmeta", "lib.rmeta-link", *members]
+            require(record.get("archive_members") == names, "in-process archive inventory changed")
+            retained.compare_gnu_archive(outputs["link"].read_bytes(), names, llvm)
+        return []
     wanted, labels = [], set()
     for command in record.get("commands", []):
         label, argv, cwd = command.get("name"), command.get("argv"), command.get("cwd")
@@ -2379,7 +2388,7 @@ def main():
             wanted_tools = command_inventory(record, outputs, llvm)
             reconcile_artifact_calls(actual_tools, wanted_tools)
             require([command["name"] for command in record.get("commands", [])]
-                    == (["archive"] if artifact_work[1] else []), "metadata option repeated native object renaming or extra artifact work")
+                    == (["archive"] if artifact_work[1] and not record.get("archive_writer") else []), "metadata option repeated native object renaming or extra artifact work")
             prefixes.append({"name": label, "bytes": prefix, "artifact_count": len(owner_commands["artifacts"])})
             cache_observation(record, [row["native_object_serial"] for row in observed["objects"].values()])
             frozen = case / "artifacts"

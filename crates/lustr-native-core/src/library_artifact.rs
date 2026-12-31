@@ -22,7 +22,7 @@ impl Context {
     pub fn archive_name(&self)->String {format!("lib{}{}.rlib",self.crate_name,self.extra_filename)}
 }
 pub(crate) struct Service {
-    sdk:Arc<metadata::Sdk>, sysroot:PathBuf, context:Context,
+    sdk:Arc<metadata::Sdk>, context:Context,
     originals:BTreeMap<u64,Original>, renamed:BTreeMap<(u64,String),Renamed>,
     pub artifact:Option<Arc<Artifact>>,
     check_metadata: Option<(u64, Arc<Vec<u8>>)>,
@@ -36,8 +36,8 @@ pub(crate) struct Service {
 
 }
 impl Service {
-    pub fn new(sdk:Arc<metadata::Sdk>,sysroot:PathBuf,context:Context)->Result<Self,String> {
-        Ok(Self{sdk,sysroot,context,originals:BTreeMap::new(),renamed:BTreeMap::new(),artifact:None,check_metadata:None,artifact_context:None,variants:BTreeMap::new(),published:None,
+    pub fn new(sdk:Arc<metadata::Sdk>,context:Context)->Result<Self,String> {
+        Ok(Self{sdk,context,originals:BTreeMap::new(),renamed:BTreeMap::new(),artifact:None,check_metadata:None,artifact_context:None,variants:BTreeMap::new(),published:None,
             policy:history::policy()?,original_used:BTreeMap::new(),renamed_used:BTreeMap::new(),
             evicted_originals:Vec::new(),evicted_renamed:Vec::new(),active_entries:0,inactive_entries:0,inactive_bytes:0})
     }
@@ -115,9 +115,6 @@ fn digest_hex(digest: &[u8; 32]) -> String {
 fn hash(bytes: &[u8]) -> String {
     digest_hex(&Sha256::digest(bytes).into())
 }
-fn read(path: &Path) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))
-}
 fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = std::fs::OpenOptions::new()
         .create_new(true)
@@ -132,24 +129,25 @@ fn native_id(id: def::DiskDefId) -> metadata::NativeId {
 fn span(value: diag::Span) -> metadata::Span {
     metadata::Span { file: value.file.0, lo: value.lo, hi: value.hi }
 }
-fn command(root: &Path, label: &str, command: &mut std::process::Command, report: &mut Value) -> Result<Vec<u8>, String> {
-    let record = format!("{command:?}");
-    let argv:Vec<_>=std::iter::once(command.get_program()).chain(command.get_args()).map(|a|a.to_string_lossy().into_owned()).collect();
-    let cwd=command.get_current_dir().map(Path::to_path_buf);
-    let started=std::time::Instant::now();
-    let result = command.output().map_err(|error| format!("{label}: {error}"))?;
-    let duration_ns=started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-    put(&root.join(format!("{label}.stdout")), &result.stdout)?;
-    put(&root.join(format!("{label}.stderr")), &result.stderr)?;
-    report["commands"].as_array_mut().unwrap().push(json!({"name":label,"command":record,"argv":argv,"cwd":cwd,"status":result.status.code(),"duration_ns":duration_ns,
-        "stdout_sha256":hash(&result.stdout),"stderr_sha256":hash(&result.stderr)}));
-    if !result.status.success() {
-        return Err(format!("{label}: {}", String::from_utf8_lossy(&result.stderr)));
+/// The same GNU archive writer as the paired Rust source. Member data is
+/// borrowed from the completed generation. The default object reader emits
+/// the ELF symbol index in member order. No external tools or temporary
+/// member files participate in production assembly.
+fn assemble_archive(files: &BTreeMap<String, Arc<Vec<u8>>>, members: &[String]) -> Result<Vec<u8>, String> {
+    use ar_archive_writer::{ArchiveKind, DEFAULT_OBJECT_READER, NewArchiveMember, write_archive_to_stream};
+    let mut inputs = Vec::with_capacity(members.len());
+    let mut bytes = 0usize;
+    for name in members {
+        let data = files.get(name).ok_or("missing checked archive member")?;
+        bytes = bytes.checked_add(data.len()).ok_or("archive size overflow")?;
+        inputs.push(NewArchiveMember::new(data.as_slice(), &DEFAULT_OBJECT_READER, name.clone()));
     }
-    if !result.stderr.is_empty() {
-        return Err(format!("{label}: unexpected successful stderr was preserved"));
-    }
-    Ok(result.stdout)
+    let mut out = std::io::Cursor::new(Vec::with_capacity(bytes.saturating_add(4096)));
+    write_archive_to_stream(&mut out, &inputs, ArchiveKind::Gnu, false, None)
+        .map_err(|error| format!("build GNU archive: {error}"))?;
+    let bytes = out.into_inner();
+    verify_members(&bytes, files, members)?;
+    Ok(bytes)
 }
 
 /// Compare allocated bytes and actual relocation targets across symbol
@@ -161,7 +159,7 @@ pub(crate) fn object_contents(bytes: &[u8], mapping: &BTreeMap<String, String>) 
         let object::SectionFlags::Elf { sh_flags, .. } = section.flags() else {
             return Err("non-ELF emitted section".into());
         };
-        if sh_flags.0 & object::elf::SHF_ALLOC.0 == 0 {
+        if sh_flags & u64::from(object::elf::SHF_ALLOC) == 0 {
             continue;
         }
         let mut relocations = Vec::new();
@@ -197,7 +195,7 @@ pub(crate) fn object_contents(bytes: &[u8], mapping: &BTreeMap<String, String>) 
             ]));
         }
         sections.push(
-            json!({"name":section.name().map_err(|error| error.to_string())?,"size":section.size(),"align":section.align(),"flags":sh_flags.0,
+            json!({"name":section.name().map_err(|error| error.to_string())?,"size":section.size(),"align":section.align(),"flags":sh_flags,
             "data_sha256":hash(section.data().map_err(|error| error.to_string())?),"relocations":relocations}),
         );
     }
@@ -576,17 +574,17 @@ impl Service {
     }
 
     pub(crate) fn artifact(&mut self,snapshot:&Snapshot,step:&Path,report:&mut Value,materialize:bool)->Result<Arc<Artifact>,String> {
-        self.artifact_with_options(snapshot,step,report,materialize,None,None)
+        self.artifact_with_options(snapshot,materialize.then_some(step),report,None,None)
     }
-    pub(crate) fn artifact_with_options(&mut self,snapshot:&Snapshot,step:&Path,report:&mut Value,materialize:bool,
+    pub(crate) fn artifact_with_options(&mut self,snapshot:&Snapshot,step:Option<&Path>,report:&mut Value,
         embed_metadata:Option<bool>, dependency_context:Option<&metadata::Sdk>)->Result<Arc<Artifact>,String> {
         self.select_artifact_context(dependency_context);
-        let stage=step.join("staging");
+        let stage=step.map(|step| step.join("staging"));
         report["phase"]=json!("staging");
         let same_emission = |artifact: &Artifact| artifact.generation == snapshot.generation && artifact.rust_debug == snapshot.rust_debug;
         let cached=self.variants.get(&embed_metadata).filter(|a|same_emission(a)).cloned();
         let reused=cached.is_some();
-        if !reused || materialize { std::fs::create_dir(&stage).map_err(|e|format!("create owned staging: {e}"))?; }
+        if let Some(stage) = &stage { std::fs::create_dir(stage).map_err(|e|format!("create owned staging: {e}"))?; }
         if !reused {
             let functions=mapped_functions(&snapshot.functions);
             let instances:Vec<_>=snapshot.objects.iter().map(|(o,_)|metadata::EmittedFunction{definition:native_id(o.definition),symbol:o.symbol.clone()}).collect();
@@ -652,14 +650,11 @@ impl Service {
             files.insert("lib.rmeta-link".into(),Arc::new(archive::wrapper(b".rmeta-link",&link)?));
             let mut object_records=Vec::new();
             let mut rename_keys=BTreeSet::new();
-            let llvm=self.sysroot.join("lib/rustlib/x86_64-unknown-linux-gnu/bin");
             for ((object, object_reused), function) in snapshot.objects.iter().zip(snapshot.functions.iter()) {
                 let member=format!("{}_{:016x}.o",self.context.crate_name,object.definition.hash.0);
                 let original_name=format!("native_{:016x}.o",object.definition.hash.0);
                 let extension = if object.uses_llvm { "ll" } else { "c" };
                 let source_name=format!("native_{:016x}.{extension}",object.definition.hash.0);
-                files.insert(original_name.clone(),object.bytes.clone());
-                files.insert(source_name.clone(),Arc::new(object.source_text.as_bytes().to_vec()));
                 // Both collections are ordered. Visiting only the object's
                 // symbols preserves the exact key without scanning the crate.
                 let relevant_mapping: String = self.originals[&object.serial].symbols.iter()
@@ -668,7 +663,6 @@ impl Service {
                 rename_keys.insert(key.clone());
                 report["phase"]=json!("native-symbol-map");
                 let renamed=if let Some(renamed)=self.renamed.get(&key) {
-                    put(&stage.join(&member), &renamed.bytes)?;
                     renamed.clone()
                 } else {
                     let (old,bytes)=unit_object::rebind(&object.bytes,&mapping)?;
@@ -679,7 +673,6 @@ impl Service {
                         || object_contents(&object.bytes,&mapping)?!=object_contents(&bytes,&BTreeMap::new())? {
                         return Err("renamed per-function object changed native bytes, relocations or ownership".into());
                     }
-                    put(&stage.join(&member), &bytes)?;
                     let renamed=Renamed{hash:hash(&bytes),bytes:Arc::new(bytes)};
                     self.renamed.insert(key,renamed.clone());renamed
                 };
@@ -691,22 +684,11 @@ impl Service {
                 record[if object.uses_llvm { "llvm_ir_path" } else { "c_path" }] = json!(format!("staging/{source_name}"));
                 object_records.push(record);
             }
-            // Leave observation-only inputs in memory for later replay. The
-            // archiver reads just the wrappers and the final renamed objects.
-            if materialize {
-                for (name, bytes) in &files {
-                    if !stage.join(name).try_exists().map_err(|e| e.to_string())? { put(&stage.join(name), bytes)?; }
-                }
-            } else {
-                for name in ["lib.rmeta", "lib.rmeta-link"] { put(&stage.join(name), &files[name])?; }
-            }
             let mut members=vec!["lib.rmeta".to_owned(),"lib.rmeta-link".to_owned()];
             members.extend(objects.iter().map(|o|o.member.clone()));
-            report["phase"]=json!("original-archive");report["counts"]["archive_builds"]=json!(1);
-            let mut cmd=std::process::Command::new(llvm.join("llvm-ar"));
-            cmd.current_dir(&stage).args(["crsD","--format=gnu"]).arg(self.context.archive_name()).args(&members);
-            command(step,"archive",&mut cmd,report)?;
-            let bytes=read(&stage.join(self.context.archive_name()))?;verify_members(&bytes,&files,&members)?;
+            report["phase"]=json!("native-archive");
+            report["counts"]["archive_builds"]=json!(1);
+            let bytes=assemble_archive(&files, &members)?;
             let fields=json!({"objects":object_records,"archive_members":members,"rlib_sha256":hash(&bytes),
                 "source_sha256":hash(snapshot.source.as_bytes()),"metadata_sha256":metadata_hash,"backend_helpers":helpers,
                 "embed_metadata":embed_metadata,"metadata_is_stub":encoded.metadata_stub.is_some(),
@@ -729,11 +711,9 @@ impl Service {
             self.artifact=cached;
         }
         let artifact=self.artifact.as_ref().unwrap();
-        if reused && materialize {
+        if let Some(stage) = stage {
             for (name,bytes) in &artifact.files {put(&stage.join(name),bytes)?;}
             put(&stage.join(self.context.archive_name()),&artifact.archive)?;
-        }
-        if materialize {
             for (key,value) in artifact.fields.as_object().unwrap(){report[key]=value.clone();}
             // Observation follows actual per-request native object reuse.
             let records = report["objects"].as_array_mut().unwrap();
@@ -742,6 +722,13 @@ impl Service {
                 if record["native_object_serial"].as_u64() != Some(object.serial) {
                     return Err("artifact/native object generations differ".into());
                 }
+                // The current snapshot already owns the original bytes.
+                // Even a later observation of a cached generation can use
+                // them directly after matching the native serial above.
+                let stem = format!("native_{:016x}", object.definition.hash.0);
+                let extension = if object.uses_llvm { "ll" } else { "c" };
+                put(&stage.join(format!("{stem}.o")), &object.bytes)?;
+                put(&stage.join(format!("{stem}.{extension}")), object.source_text.as_bytes())?;
                 record["reused"] = json!(reused);
             }
         }
