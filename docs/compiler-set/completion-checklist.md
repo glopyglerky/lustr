@@ -23,6 +23,19 @@ at `2fbafe391fdf3d0a59b8cc24e9b0f55be3570cbd`. The
 the active implementation correction. The [architecture plan](architecture-plan.md)
 orders the work below without introducing another register.
 
+## December 31 qualification
+
+The [installed 5cadcf02 run](evidence/native-verification-20261231/installed-5cadcf02.json)
+exercised 148 passing cases, 10 failures and one early return. The early
+return has since been removed from the macro consumer test. Lustr
+`1fdcd2ba` checks and publishes positional generic impl parents with
+separate method parameters for supported moves. The installed test
+`cargo_native_generic_impl_keeps_parent_and_method_substitutions_distinct`
+checks native and pinned Rust readers, edits and repair. Full policy
+publication, macro execution and whole-program verification remain open.
+The [SDK loader measurements](evidence/native-verification-20261231/sdk-loader.md)
+have a separate scope from compiler performance qualification.
+
 ## Execution queue
 
 The [next installed run](evidence/native-verification-20261231/installed-3fe85215.json)

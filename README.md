@@ -216,6 +216,11 @@ under verification. The corresponding rustc medians were 860.51 ms,
 to a fresh or edited Cargo build of this verified workspace. This run
 also includes other compiler changes and cannot isolate archive cost.
 
+A [separate SDK loader experiment](docs/compiler-set/evidence/native-verification-20261231/sdk-loader.md)
+compared 90 pairs across three runs. Streaming the bound metadata
+reduced median peak memory for the loader process from about 63 MiB to
+2.8 MiB. The runs measured SDK opening alone with a warm filesystem.
+
 ### Optimized execution
 
 On Linux x86-64, each program made 16,777,216 calls to the same
