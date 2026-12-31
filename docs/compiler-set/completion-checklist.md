@@ -25,6 +25,23 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+December 31 integrated Darwin follow-up uses PR #37 `3c6795e6`, including
+`5cadcf02` and the original-application regression. Explicitly declared
+construction wrappers preserve host admission (`14c06c4f`); the constructor's
+four build-policy and fifteen existing constructor controls, plus five wrapper
+controls, pass. The [integrated checkpoint](evidence/integrated-darwin-boundary-20261231/qualification.json)
+records the actual package attempt: the existing worker guard refuses pinned
+Cargo's `-Z embed-metadata=no` before the first dependency compile. No guard or
+Cargo flag was disabled. Package qualification remains blocked there.
+The independent startup-cleanup fixture now uses a representable unowned entry
+only when Darwin rejects opaque filename bytes with EILSEQ. Two focused checks
+exercise the unchanged native ownership parser and sweep, including opaque-byte
+refusal and real stale/live/symlink preservation. The installed retained-graph
+contract still requires the admitted package. Darwin Cargo metadata/emission
+still needs its authenticated SDK closure and target/object adapters; GNU
+archive assembly alone does not supply them. Preserve the Linux target and
+SDK checks until that implementation is qualified.
+
 December 31 native abort diagnosis at local `b30b0b6b`, compared with
 reviewed PR #37 `894caf11`. The [focused checkpoint](evidence/darwin-native-root-20261231/qualification.json)
 identifies Mach-O link-edit bytes exposed as zero-initialized runtime storage.

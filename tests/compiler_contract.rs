@@ -7,6 +7,10 @@ use std::process::{Command, Output};
 #[allow(dead_code)]
 mod transport_protocol;
 
+#[cfg(unix)]
+#[path = "support/opaque_temp_entry.rs"]
+mod opaque_temp_entry;
+
 struct Fixture {
     root: PathBuf,
     package: PathBuf,
@@ -6756,8 +6760,7 @@ fn main() {
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT on a Unix socket host"]
 fn native_startup_preserves_cleanup_and_retained_graph_checks() {
-    use std::ffi::OsStr;
-    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    use std::os::unix::fs::symlink;
 
     for cargo in [false, true] {
         let f = Fixture::new(if cargo { "startup-cargo" } else { "startup-direct" });
@@ -6765,8 +6768,9 @@ fn native_startup_preserves_cleanup_and_retained_graph_checks() {
         let tmp = f.root.join("tmp");
         let dead = f.source("tmp/lust-daemon-4000000001/unit.o", "stale");
         let live = f.source(&format!("tmp/lust-daemon-{}/unit.o", std::process::id()), "live");
-        let other = tmp.join(OsStr::from_bytes(b"lust-4000000002\xff"));
-        std::fs::write(&other, b"unrelated").unwrap();
+        let opaque = opaque_temp_entry::create(&tmp).unwrap();
+        let other = opaque.path;
+        eprintln!("opaque cleanup fixture name stored on disk: {}", opaque.opaque_name_on_disk);
         let link = tmp.join("lust-4000000003");
         symlink(&live, &link).unwrap();
 
