@@ -323,6 +323,10 @@ fn complete_template(
     let output = record_field(p, info.ret, slots, parameters.len(), &mut used, 0)?;
     let moves = match (checked.transfer.as_deref(), &output) {
         (Some(Transfer::Argument(0)), _) if inputs.len() == 1 && inputs[0].2 == output => vec![0],
+        (Some(Transfer::Tuple(args)), FieldType::Tuple(fields))
+            if fields.len() == args.len() && args.len() == inputs.len() => args.clone(),
+        (Some(Transfer::Array(args)), FieldType::Array(_, count))
+            if *count == args.len() as u64 && args.len() == inputs.len() => args.clone(),
         (Some(Transfer::Record(owner, args)), FieldType::Record(slot, _))
             if slots.get(owner) == Some(slot) && args.len() == inputs.len() => args.clone(),
         _ => return Err(mismatch()),

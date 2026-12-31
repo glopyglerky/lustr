@@ -270,11 +270,16 @@ impl Import {
             let transfer = if t.inputs.len() == 1 && t.inputs[0] == t.output {
                 Transfer::Argument(0)
             } else {
-                let lustr_metadata_encoder::FieldType::Record(slot, _) = &t.output else {
-                    return Err("invalid transfer result type");
-                };
-                let owner = leaf.records.get(*slot as usize).ok_or("missing transfer record")?;
-                Transfer::Record(def::DefId { krate: index, hash: def::DefPathHash(owner.path_hash) }, t.moves.clone())
+                use lustr_metadata_encoder::FieldType;
+                match &t.output {
+                    FieldType::Tuple(_) => Transfer::Tuple(t.moves.clone()),
+                    FieldType::Array(..) => Transfer::Array(t.moves.clone()),
+                    FieldType::Record(slot, _) => {
+                        let owner = leaf.records.get(*slot as usize).ok_or("missing transfer record")?;
+                        Transfer::Record(def::DefId { krate: index, hash: def::DefPathHash(owner.path_hash) }, t.moves.clone())
+                    }
+                    _ => return Err("invalid transfer result type"),
+                }
             };
             Ok(driver::imports::TransferDefinition {
                 module: t.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),

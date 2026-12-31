@@ -172,10 +172,19 @@ fn valid_transfer(
         return false;
     }
     if moves == [0] && inputs[0] == output { return true; }
-    let Record(owner, args) = output else { return false; };
-    let Some(fields) = &records[*owner as usize].1 else { return false; };
-    fields.len() == moves.len() && fields.iter().zip(moves).all(|(field, &slot)|
-        same(field, inputs[slot as usize], args))
+    match output {
+        // Structural fields already refer to the function's own binders.
+        Tuple(fields) => fields.len() == moves.len() && fields.iter().zip(moves)
+            .all(|(field, &slot)| field == inputs[slot as usize]),
+        Array(element, count) => *count == moves.len() as u64
+            && inputs.iter().all(|&input| input == element.as_ref()),
+        Record(owner, args) => {
+            let Some(fields) = &records[*owner as usize].1 else { return false; };
+            fields.len() == moves.len() && fields.iter().zip(moves).all(|(field, &slot)|
+                same(field, inputs[slot as usize], args))
+        }
+        _ => false,
+    }
 }
 
 /// A public nominal definition. Some(variants) is a fieldless enum,
@@ -1118,6 +1127,24 @@ mod field_graph_tests {
         assert!(!valid_transfer(2, &[&t, &wrapped], &Record(1, vec![u.clone(), t.clone()]), &[1, 0], &shapes));
         assert!(valid_transfer(1, &[&t], &t, &[0], &[]));
         assert!(!valid_transfer(1, &[&t], &t, &[1], &[]));
+    }
+
+    #[test]
+    fn structural_transfers_bind_every_destination_to_its_checked_input() {
+        use super::valid_transfer;
+        let t = Parameter(0);
+        let u = Parameter(1);
+        let tuple = Tuple(vec![u.clone(), t.clone()]);
+        assert!(valid_transfer(2, &[&t, &u], &tuple, &[1, 0], &[]));
+        assert!(!valid_transfer(2, &[&t, &u], &tuple, &[0, 1], &[]));
+        assert!(!valid_transfer(2, &[&t, &u], &tuple, &[0, 0], &[]));
+        let array = |n| Array(alloc::boxed::Box::new(t.clone()), n);
+        assert!(valid_transfer(1, &[&t, &t], &array(2), &[1, 0], &[]));
+        assert!(!valid_transfer(2, &[&t, &u], &array(2), &[1, 0], &[]));
+        assert!(!valid_transfer(1, &[&t, &t], &array(2), &[1, 1], &[]));
+        for n in [0, 1, 3, u64::MAX] {
+            assert!(!valid_transfer(1, &[&t, &t], &array(n), &[0, 1], &[]));
+        }
     }
 
     #[test]

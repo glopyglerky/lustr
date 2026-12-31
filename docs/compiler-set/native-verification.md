@@ -1295,8 +1295,8 @@ authorize imports in a new compiler process.
 ## Generic transfers
 
 Lustr can retain a checked free function that returns its input or moves
-all inputs into a named record. The template checker runs with rigid type
-parameters. After borrow checking, it follows the lowered moves through
+all inputs into a named record, tuple or fixed array. The template checker
+runs with rigid type parameters. After borrow checking, it follows the lowered moves through
 temporaries to their final fields. A live drop, branch, call, copy, missing
 input or unmodeled operation prevents this representation. A cleanup edge
 on an empty destination or a moved-out local has no destructor to run.
@@ -1312,6 +1312,15 @@ assigned to fields. The installed test
 `cargo_native_generic_transfers_specialize_checked_moves_in_both_readers`
 exercises separate and embedded metadata, the independent SDK, a
 body-only edit, rejected programs and repair.
+
+`cargo_native_structural_transfers_preserve_typed_move_order` exercises
+heterogeneous tuples, singleton tuples, a by-value non-Copy input and
+a reordered array in both readers. The decoder checks the aggregate
+kind in MIR, each destination's type, the array element type and the
+exact number of operands. It rejects a move permutation that would
+populate a field with the wrong type. A change to the move order alone
+invalidates callers. The purity tests also reject an unused generic
+argument whose destructor may run.
 
 For a library containing such definitions, `--lustr-verify=pure`
 requires the linear transfer checker and emits `lustr-purity-v2` with

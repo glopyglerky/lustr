@@ -739,16 +739,26 @@ fn transfer_body(cx: &mut Context, def: u32, body: &TransferBody<'_>, records: &
         place(cx, 1);
         cx.opaque.emit_u8(0);
     } else {
-        let crate::FieldType::Record(owner, args) = output else { unreachable!() };
-        cx.opaque.emit_raw_bytes(&[9, 2]); // Rvalue::Aggregate(Adt)
-        cx.def(records[*owner as usize].0);
-        cx.opaque.emit_u32(0); // variant
-        cx.opaque.emit_usize(args.len());
-        for ty in args {
-            cx.opaque.emit_u8(1);
-            field_type(cx, ty, params, records);
+        cx.opaque.emit_u8(9); // Rvalue::Aggregate
+        match output {
+            crate::FieldType::Array(element, _) => {
+                cx.opaque.emit_u8(0);
+                field_type(cx, element, params, records);
+            }
+            crate::FieldType::Tuple(_) => cx.opaque.emit_u8(1),
+            crate::FieldType::Record(owner, args) => {
+                cx.opaque.emit_u8(2);
+                cx.def(records[*owner as usize].0);
+                cx.opaque.emit_u32(0); // variant
+                cx.opaque.emit_usize(args.len());
+                for ty in args {
+                    cx.opaque.emit_u8(1);
+                    field_type(cx, ty, params, records);
+                }
+                cx.opaque.emit_raw_bytes(&[0, 0]); // no annotation or active union field
+            }
+            _ => unreachable!("validated transfer output"),
         }
-        cx.opaque.emit_raw_bytes(&[0, 0]); // no annotation or active union field
         cx.opaque.emit_usize(count);
         for index in 0..count {
             let slot = match body {

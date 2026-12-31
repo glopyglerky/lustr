@@ -7530,7 +7530,10 @@ pub fn available(n: u64) -> u64 { capacity(n) }
         ("original", source.to_owned(), true),
         ("unproved", source.replace("{ n }", "{ 8 / n }"), false),
         ("transfer", format!("{source}pub fn escape<T>(x:T) -> T {{ x }}\n"), true),
-        ("generic", format!("{source}pub fn escape<T>(x:T) -> (T,) {{ (x,) }}\n"), false),
+        ("tuple", format!("{source}pub fn escape<T>(x:T) -> (T,) {{ (x,) }}\n"), true),
+        ("array", format!("{source}pub fn escape<T>(x:T,y:T) -> [T;2] {{ [y,x] }}\n"), true),
+        // The same output with an unaccounted argument may run a destructor.
+        ("generic", format!("{source}pub fn escape<T>(x:T,_other:T) -> (T,) {{ (x,) }}\n"), false),
         ("repair", source.replace("{ n }", "{ n ^ 1 }"), true),
     ] {
         f.source("src/lib.rs", &text);
@@ -7541,10 +7544,13 @@ pub fn available(n: u64) -> u64 { capacity(n) }
             if good {
                 assert!(out.status.success(), "{label} {op}: {err}");
                 let proof: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(proof["functions"], if label == "transfer" { 3 } else { 2 });
-                if label == "transfer" {
+                let transfer = matches!(label, "transfer" | "tuple" | "array");
+                assert_eq!(proof["functions"], if transfer { 3 } else { 2 });
+                if transfer {
+                    let moves = if label == "array" { vec![1, 0] } else { vec![0] };
+                    assert_eq!(proof["scope"], "scalar-ir-and-linear-transfers");
                     assert_eq!(proof["linear_transfers"], serde_json::json!([
-                        {"name":"escape", "inputs":1, "moves":[0]}
+                        {"name":"escape", "inputs":moves.len(), "moves":moves}
                     ]));
                 }
                 assert_eq!(proof["backend_verified"], false);
@@ -9776,5 +9782,48 @@ pub fn evaluate(n: u64) -> u64 { base::adjust(n) }
             assert_eq!(out.status.code(), Some(101), "{err}");
             assert!(err.contains(code) && err.contains("main.rs"), "{err}");
         }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_structural_transfers_preserve_typed_move_order() {
+    let f = Fixture::new("structural-transfers");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = r#"#![no_std]
+pub fn swap<T, U>(first: T, second: U) -> (U, T) { (second, first) }
+pub fn reverse<V>(a: V, b: V, c: V) -> [V; 3] { [c, b, a] }
+pub fn wrap<T>(value: T) -> (T,) { (value,) }
+"#;
+    f.source("policy/src/lib.rs", provider);
+    let source = r#"struct Ticket(u64);
+fn main() {
+    let ticket = Ticket(42);
+    let result = model::swap(ticket, false);
+    let value = model::wrap(result.1);
+    let n = value.0.0;
+    let flag = result.0;
+    let numbers = model::reverse(17u64, 23, 31);
+    let first = numbers[0];
+    let last = numbers[2];
+    println!("{n} {flag} {first} {last}");
+}
+"#;
+    let main = f.source("src/main.rs", source);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 false 31 17\n");
+    f.source("policy/src/lib.rs", &provider.replace("[c, b, a]", "[a, b, c]"));
+    f.compare_library_readers("reordered", "policy", "model", &main, &exe, b"42 false 17 31\n");
+    for (label, text, code) in [
+        ("moved", source.replace("let n =", "let _again = ticket; let n ="), "E0382"),
+        ("wrong-array-element", source.replace("23, 31", "false, 31"), "E0308"),
+    ] {
+        f.source("src/main.rs", &text);
+        let out = f.invoke(label, f.native_cargo().args(["check", "--offline"]));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{stderr}");
+        assert!(stderr.contains(code), "{stderr}");
     }
 }

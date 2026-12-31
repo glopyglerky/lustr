@@ -2455,6 +2455,8 @@ impl<'p> Lower<'p> {
                             let mut take = |slot: u32| args[slot as usize].take().expect("checked linear transfer");
                             let value = match transfer {
                                 Transfer::Argument(slot) => Rvalue::Use(take(*slot)),
+                                Transfer::Tuple(slots) => Rvalue::TupleAgg(ty, slots.iter().copied().map(&mut take).collect()),
+                                Transfer::Array(slots) => Rvalue::ArrayAgg(ty, slots.iter().copied().map(&mut take).collect()),
                                 Transfer::Record(_, slots) => {
                                     let adt = self.body.tys.local_adt(ty)
                                         .expect("checked concrete record result");

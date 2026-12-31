@@ -5583,6 +5583,8 @@ pub struct FnTemplate {
 pub enum Transfer {
     Argument(u32),
     Record(DefId, Vec<u32>),
+    Tuple(Vec<u32>),
+    Array(Vec<u32>),
 }
 
 impl Transfer {
@@ -5615,13 +5617,19 @@ impl Transfer {
                     StmtKind::Assign(dest, rhs) if dest.proj.is_empty() => {
                         let value = match rhs {
                             Rvalue::Use(op) => take(&mut locals, op)?,
-                            Rvalue::Aggregate(owner, 0, ops) if ops.len() == body.arg_count => {
+                            Rvalue::Aggregate(_, 0, ops) | Rvalue::TupleAgg(_, ops) | Rvalue::ArrayAgg(_, ops)
+                                if ops.len() == body.arg_count => {
                                 let mut fields = Vec::with_capacity(ops.len());
                                 for op in ops {
                                     let Self::Argument(slot) = take(&mut locals, op)? else { return None; };
                                     fields.push(slot);
                                 }
-                                Self::Record(p.def_of_adt(*owner), fields)
+                                match rhs {
+                                    Rvalue::Aggregate(owner, 0, _) => Self::Record(p.def_of_adt(*owner), fields),
+                                    Rvalue::TupleAgg(..) => Self::Tuple(fields),
+                                    Rvalue::ArrayAgg(..) => Self::Array(fields),
+                                    _ => return None,
+                                }
                             }
                             _ => return None,
                         };

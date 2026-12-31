@@ -1682,13 +1682,24 @@ fn read_move_body<'a>(
             (r.take(5)? == [0, 1, 1, 0, 0]).then_some(())?;
             moves.push(0);
         } else {
-            let crate::FieldType::Record(slot, args) = &output else { return None; };
-            (r.take(2)? == [9, 2] && fields.slots.get(&r.local_def()?)?.0 == *slot
-                && r.leb()? == 0 && r.leb()? == args.len()).then_some(())?;
-            for arg in args {
-                (r.byte()? == 1 && &fields.read(&mut r, parameters, 0)? == arg).then_some(())?;
+            match &output {
+                crate::FieldType::Array(element, len) if !ctor && *len == n as u64 => {
+                    (r.take(2)? == [9, 0] && &fields.read(&mut r, parameters, 0)? == element.as_ref()).then_some(())?;
+                }
+                crate::FieldType::Tuple(items) if !ctor && items.len() == n => {
+                    (r.take(2)? == [9, 1]).then_some(())?;
+                }
+                crate::FieldType::Record(slot, args) => {
+                    (r.take(2)? == [9, 2] && fields.slots.get(&r.local_def()?)?.0 == *slot
+                        && r.leb()? == 0 && r.leb()? == args.len()).then_some(())?;
+                    for arg in args {
+                        (r.byte()? == 1 && &fields.read(&mut r, parameters, 0)? == arg).then_some(())?;
+                    }
+                    (r.take(2)? == [0, 0]).then_some(())?;
+                }
+                _ => return None,
             }
-            (r.take(2)? == [0, 0] && r.leb()? == n).then_some(())?;
+            (r.leb()? == n).then_some(())?;
             for _ in 0..n {
                 (r.byte()? == 1).then_some(())?;
                 let slot = r.leb()?.checked_sub(1)?;

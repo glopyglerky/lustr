@@ -785,7 +785,7 @@ impl Checked {
                 .ok_or("missing checked generic transfer")?;
             let slots = match t {
                 Transfer::Argument(i) => std::slice::from_ref(i),
-                Transfer::Record(_, slots) => slots.as_slice(),
+                Transfer::Record(_, slots) | Transfer::Tuple(slots) | Transfer::Array(slots) => slots.as_slice(),
             };
             let arity = p.fn_info(id).params.len();
             if !super::imports::linear_transfer(slots, arity) {
