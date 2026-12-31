@@ -56,6 +56,18 @@
     },
     {
       "destination": "src/upstream/schema.rs",
+      "source": "compiler/rustc_attr_ir/src/data_structures.rs",
+      "source_sha256": "6b61fd75a4a88bb80dfdcc71bdb5325c9083bfa99f5bf03baa9c19250a0852ba",
+      "sections": [
+        "AttributeKind::DocComment",
+        "AttributeKind::MustUse"
+      ],
+      "adaptation": "Only the two pinned enum indices and their serialized field order are used.",
+      "semantic_owner": "required metadata attribute layout",
+      "necessity": "encode::Context::attributes and extern_metadata::read_attributes exchange checked nominal attributes with independent v12 consumers."
+    },
+    {
+      "destination": "src/upstream/schema.rs",
       "source": "compiler/rustc_metadata/src/rmeta/mod.rs",
       "source_sha256": "d6d5d627a4876ddd5d371c2260f0d68303f1e483a5209fcace3893765bfd5948",
       "sections": [
@@ -1128,11 +1140,11 @@
     "production_source_authored": true
   },
   "adapted_sources_sha256": {
-    "src/encode.rs": "d596e36deabdce46b38db2a00b76d9b1c78b087fe74bd74bf7a0a965c84d4e72",
-    "src/encode_projection.rs": "77ce218b0ff89a14516c8c72ad9418a8c3d4485652190f65bf90fddd5b1946d0",
-    "src/extern_metadata.rs": "fa07c6faeb7b62a25c6b3fafa6ab88e089e7561b8805d0163bd1cd83de9a72c4",
+    "src/encode.rs": "dc1548d4c8a6cc1de5351f75755f8097f9fb31a19afaaaa24c650a9096643652",
+    "src/encode_projection.rs": "a1526c07b05459c9334d2d487fd88bf8a3baebfce4486bd8a5d7bd413905f108",
+    "src/extern_metadata.rs": "572f78d183af05ba49cd38c4b792deb4500cc40dad33183a7a7f9803d0e1f01b",
     "src/identity.rs": "386e9ad87275b5fbc2d13a08175f1cd0b062d5bde9e5b704ec01a6a096993de3",
-    "src/lib.rs": "66db0575a04c29d5d801df2eea277ee12726aa98fce9f52e4ce58b7d34897f28",
+    "src/lib.rs": "30e4e36b650447d8a9f3c72a5cf0414afd4386fb569898038b5c0bbdc23e3a0c",
     "src/sdk.rs": "d6ed27b2cfcb259f2309f70f06fc66b45364f1f3926b213fa068b1cbc4716582",
     "src/table.rs": "5ad2fa46decc550bfd5f7d23cc051c7087d4ef1f5b361b154630c122097c92bb",
     "src/upstream/codec.rs": "916922c930d3dc46c7003d65d920b6c84efa780ac5b0c06eec1586ead0216a7a",
@@ -1144,7 +1156,7 @@
     "src/upstream/odht_groups/sse2.rs": "fefdd6206bf34baa386e96f266d2563b2f510ec5b19f7094bd15170c7dca58b4",
     "src/upstream/odht_writer.rs": "5c1576ded925774ed16ad941220b20bffc728a3317560802541ca1f352a285b9",
     "src/upstream/predefined_symbols.rs": "ed7963c315a7e9ac5a51a206cc68a78e4a741291d344c74bab1dbf1fde7cf645",
-    "src/upstream/schema.rs": "e39619e06eec3bc83a7742ca7b98b4c47b33c715e0831e2875656ea14fc3acba",
+    "src/upstream/schema.rs": "8db4dae2e5ecf3cbbcdc0af84f5429da119965fbf0d19b66c5e308e578c6af8e",
     "src/upstream/stable_hash/int_overflow.rs": "51262ddb4bc75d68e9c5ed8410a6fd7e33aa01f1b38e7eeff2ae5ece429eac46",
     "src/upstream/stable_hash/mod.rs": "24ea97cebdc3ef18601f980bd636b37b26bc43fd23c0c1c0fb384a2fbddb927b",
     "src/upstream/stable_hash/sip128.rs": "b49461f4c6dc199916dc63b7ba5e79878cfef16010b6ba5db3c2fd33fdb9ffc6",

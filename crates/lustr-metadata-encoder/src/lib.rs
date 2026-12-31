@@ -212,6 +212,7 @@ fn valid_transfer(
 /// including an empty enum. Structs may also have a constructor value.
 #[derive(Clone, Debug)]
 pub struct Record {
+    pub must_use: Option<Span>,
     pub constructor: Option<StructCtor>,
     pub variants: Option<Vec<EnumVariant>>,
     pub docs: Vec<DocComment>,
@@ -789,6 +790,14 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             return Err(failure("struct identity, span or order differs from completed source"));
         }
         check_docs(&record.docs, *end, item.name_span.lo, file)?;
+        if let Some(mark) = record.must_use {
+            let spelling = source(file).and_then(|s| s.get(mark.lo as usize..mark.hi as usize));
+            if mark.file != file || mark.lo < *end || mark.hi > item.name_span.lo
+                || spelling.is_none_or(|s| !s.starts_with('#') || !s.ends_with("must_use"))
+                || record.docs.iter().any(|doc| doc.span.lo < mark.hi && doc.span.hi > mark.lo) {
+                return Err(failure("must_use differs from completed source"));
+            }
+        }
         let mut field_names = BTreeSet::new();
         let mut previous = item.name_span.hi;
         let mut param_names = BTreeSet::new();

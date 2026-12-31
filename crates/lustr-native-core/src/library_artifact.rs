@@ -384,7 +384,7 @@ fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
         constructor: record.constructor.map(constructor),
         definition: definition(&record.definition),
         parameters: record.parameters.iter().map(definition).collect(),
-        docs: mapped_docs(&record.docs),
+        docs: mapped_docs(&record.docs), must_use: record.must_use.map(span),
         variants: record.variants.as_ref().map(|vs| vs.iter().map(|v| metadata::EnumVariant {
             constructor: v.constructor.map(constructor), fields: v.fields.iter().map(field).collect(),
             definition: definition(&v.definition), docs: mapped_docs(&v.docs),

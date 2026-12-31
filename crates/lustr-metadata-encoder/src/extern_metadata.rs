@@ -236,6 +236,7 @@ pub struct ScalarFunction<'a> {
 
 #[derive(Debug)]
 pub struct RecordDefinition<'a> {
+    pub must_use: bool,
     pub constructor: Option<crate::StructCtor>,
     pub variants: Option<Vec<crate::VariantDefinition<&'a str>>>,
     pub module: Option<(&'a str, u64, bool)>,
@@ -1582,7 +1583,7 @@ fn read_record<'a>(
         && krate.position("adt_async_destructor", index)? == 0
         && repr[..5] == [0; 5]
         && repr[5..] == root.wrapping_mul(3).wrapping_add(path_hash).to_le_bytes()).then_some(())?;
-    read_doc_comments(krate, index)?;
+    let must_use = read_attributes(krate, index, true)?;
     let parameters = type_parameters(krate, index, path_hash, indices, sdk, true, None, &[])?;
     if krate.value::<1>("def_kind", index)? == [4] {
         (krate.array("inherent_impls", index)?.1 == 0
@@ -1590,7 +1591,7 @@ fn read_record<'a>(
             && krate.array("ambig_module_children", index)?.1 == 0).then_some(())?;
         let variants = enum_members(krate, index, indices, path_hash, reader, &parameters)?;
         return Some(RecordDefinition {
-            module: module.map(|(_, name, hash, public)| (name, hash, public)),
+            must_use, module: module.map(|(_, name, hash, public)| (name, hash, public)),
             name, path_hash, parameters, constructor: None, variants: Some(variants), fields: Vec::new(), methods: Vec::new(),
         });
     }
@@ -1671,7 +1672,7 @@ fn read_record<'a>(
         }
     }
     let mut record = RecordDefinition {
-        module: module.map(|(_, name, hash, public)| (name, hash, public)),
+        must_use, module: module.map(|(_, name, hash, public)| (name, hash, public)),
         name, path_hash, parameters, fields, constructor: ctor.map(|(kind, _)| kind), variants: None, methods: Vec::new(),
     };
     let (at, impl_count) = krate.array("inherent_impls", index)?;
@@ -2131,12 +2132,22 @@ fn read_initializer(
 }
 
 fn read_doc_comments(krate: &IndexedCrate<'_>, index: usize) -> Option<()> {
+    read_attributes(krate, index, false).map(|_| ())
+}
+
+fn read_attributes(krate: &IndexedCrate<'_>, index: usize, nominal: bool) -> Option<bool> {
     let (at, count) = krate.array("attributes", index)?;
-    (count <= krate.data.len().saturating_sub(at) / 7).then_some(())?;
+    (count <= krate.data.len().saturating_sub(at) / 5).then_some(())?;
     let mut attributes = Read::new(krate.data, at);
+    let mut marked = false;
     for _ in 0..count {
-        // Parsed(DocComment { style: Outer, kind: Sugared(Line or Block) }).
-        (attributes.take(4)? == [0, schema::DOC_COMMENT, 0, 0] && attributes.byte()? <= 1).then_some(())?;
+        (attributes.byte()? == 0).then_some(())?;
+        let kind = attributes.byte()?;
+        match kind {
+            schema::MUST_USE if nominal && !marked => marked = true,
+            schema::DOC_COMMENT if attributes.take(2)? == [0, 0] && attributes.byte()? <= 1 => {}
+            _ => return None,
+        }
         let start = attributes.at;
         let tag = attributes.byte()?;
         match tag & 3 {
@@ -2158,9 +2169,13 @@ fn read_doc_comments(krate: &IndexedCrate<'_>, index: usize) -> Option<()> {
             }
             _ => return None,
         }
-        attributes.symbol()?;
+        if kind == schema::MUST_USE {
+            (attributes.byte()? == 0).then_some(())?;
+        } else {
+            attributes.symbol()?;
+        }
     }
-    Some(())
+    Some(marked)
 }
 
 fn only_implicit_prelude_reexport(data: &[u8], value: [u8; 16], dependency: &str) -> Option<bool> {
