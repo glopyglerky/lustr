@@ -43,7 +43,7 @@ impl Host {
         let llvm=sysroot.join("lib/rustlib/x86_64-unknown-linux-gnu/bin");
         let objcopy=llvm.join("llvm-objcopy");let ar=llvm.join("llvm-ar");
         let tool_identities=json!([{"path":objcopy,"sha256":hash(&read(&objcopy)?)},{"path":ar,"sha256":hash(&read(&ar)?)}]);
-        let artifacts=Service::new(sdk,sysroot.clone(),Context{crate_name:"consumer".into(),metadata:"native_consumer_v1".into(),extra_filename:String::new(),
+        let artifacts=Service::new(sdk,Context{crate_name:"consumer".into(),metadata:"native_consumer_v1".into(),extra_filename:String::new(),
             source:source.clone(),cwd:cwd.clone(),profile:metadata::Profile{
                 overflow_checks:key.profile.overflow_checks,debug_assertions:key.profile.debug_assertions,panic_abort:key.profile.panic_abort}})?;
         Ok(Self{sysroot,source,root,cwd,session,key,artifacts,artifact:None,last_published:None,last_success:None,index:0,tool_identities})
@@ -69,7 +69,7 @@ impl Host {
         if !step.is_dir(){return Err("retained output must be an existing owned child directory".into());}
         let mut report=json!({"schema":"retained-native-metadata-report-v1","id":id,"session_id":std::process::id(),"request_index":self.index,
             "status":3,"phase":"native-prepare","source_path":self.source,"sdk_receipt_sha256":SDK_RECEIPT,
-            "native_context":self.key.describe(),"artifact_tools":self.tool_identities,"commands":[],"objects":[],"checked_definitions":[],"generated_definitions":[],
+            "native_context":self.key.describe(),"artifact_tools":self.tool_identities,"archive_writer":"ar_archive_writer-0.5.5-gnu","commands":[],"objects":[],"checked_definitions":[],"generated_definitions":[],
             "counts":{"checked_bodies":0,"generated_bodies":0,"compiled_objects":0,"reused_objects":0,"metadata_encodes":0,"archive_builds":0,"sdk_loads":1},
             "artifact_reused":false,"last_successful_request":self.last_success});
         let request=driver::Request{cmd:if action=="check"{driver::Cmd::Check}else{driver::Cmd::Build},session:self.key.clone(),file:self.source.clone(),

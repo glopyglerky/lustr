@@ -3648,7 +3648,7 @@ pub fn resolve_scoped(
             keep_object_lifetime(interner, tys, scope, ty, bounds, *lifetime, span)
         }
         TyExpr::FnPtr { qual, inputs, variadic, ret, binder } => {
-            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || qual.abi.is_some() {
+            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || (qual.abi.is_some() && !cfg!(feature = "exclusive-native")) {
                 return Err(not_yet("L0602", span, "qualified or variadic function pointer types"));
             }
             binder_shadow(interner, scope, binder)?;
@@ -3689,7 +3689,8 @@ pub fn resolve_scoped(
             };
             let (own_out, out_slots) = if free_slots == 0 { fn_ptr_own_output(ast, interner, known, cx, tys, outer, &in_tys, *ret, out) } else { (0, u8::MAX) };
             let inputs = tys.intern_tys(&ins);
-            let sig = tys.intern_sig(Binder::plain(FnSig { free_slots, free_region, own_out, out_slots, ..FnSig::plain(inputs, out) }));
+            if qual.abi.is_some() { super::collect::check_c_signature(tys, &ins, out, span)?; }
+            let sig = tys.intern_sig(Binder::plain(FnSig { extern_c: qual.abi.is_some(), free_slots, free_region, own_out, out_slots, ..FnSig::plain(inputs, out) }));
             Ok(tys.intern(TyKind::FnPtr(sig)))
         }
         TyExpr::QPath { self_ty, trait_path, segs } => {
@@ -5582,7 +5583,11 @@ pub struct FnTemplate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transfer {
     Argument(u32),
+    /// All fields of the sole by-value receiver, in result order.
+    Fields(Vec<u32>),
     Record(DefId, Vec<u32>),
+    Tuple(Vec<u32>),
+    Array(Vec<u32>),
 }
 
 impl Transfer {
@@ -5596,11 +5601,30 @@ impl Transfer {
         for (i, slot) in locals.get_mut(1..=body.arg_count)?.iter_mut().enumerate() {
             *slot = Some(Self::Argument(i as u32));
         }
-        fn take(locals: &mut [Option<Transfer>], op: &Operand) -> Option<Transfer> {
+        // Keep the original receiver live until its last field is moved.
+        // A partial move cannot license a drop, a whole-value read or a
+        // transfer certificate. The final permutation checks every field.
+        let mut projected = 0;
+        let mut take = |locals: &mut [Option<Transfer>], op: &Operand| -> Option<Transfer> {
             let Operand::Move(Place { local, proj }) = op else { return None; };
-            if !proj.is_empty() { return None; }
-            locals.get_mut(*local as usize)?.take()
-        }
+            if proj.is_empty() {
+                if *local == 1 && projected != 0 { return None; }
+                return locals.get_mut(*local as usize)?.take();
+            }
+            let [crate::ir::Proj::Field(field)] = proj.as_slice() else { return None; };
+            if body.arg_count != 1 || *local != 1 || locals[1] != Some(Self::Argument(0))
+                || p.fn_def(body.fn_id).self_param.as_ref()?.kind != ast::SelfKind::Value {
+                return None;
+            }
+            let owner = p.fn_info(body.fn_id).owner?;
+            let adt = p.adt(owner);
+            let [variant] = adt.variants.as_slice() else { return None; };
+            if adt.is_enum || p.drop_adts.contains(&owner) || variant.fields.len() > 64
+                || *field as usize >= variant.fields.len() { return None; }
+            projected += 1;
+            if projected == variant.fields.len() { locals[1] = None; }
+            Some(Self::Fields(vec![*field]))
+        };
         // Retained checks can run with panic=unwind already set. Lowering
         // attaches conservative cleanup edges to potentially dropping
         // assignments and drops. A move into an empty local and a drop
@@ -5615,13 +5639,28 @@ impl Transfer {
                     StmtKind::Assign(dest, rhs) if dest.proj.is_empty() => {
                         let value = match rhs {
                             Rvalue::Use(op) => take(&mut locals, op)?,
-                            Rvalue::Aggregate(owner, 0, ops) if ops.len() == body.arg_count => {
+                            Rvalue::TupleAgg(_, ops) if body.arg_count == 1 && (2..=64).contains(&ops.len()) => {
+                                let mut slots = Vec::with_capacity(ops.len());
+                                for op in ops {
+                                    let Self::Fields(field) = take(&mut locals, op)? else { return None; };
+                                    let [slot] = field.as_slice() else { return None; };
+                                    slots.push(*slot);
+                                }
+                                Self::Fields(slots)
+                            }
+                            Rvalue::Aggregate(_, 0, ops) | Rvalue::TupleAgg(_, ops) | Rvalue::ArrayAgg(_, ops)
+                                if ops.len() == body.arg_count => {
                                 let mut fields = Vec::with_capacity(ops.len());
                                 for op in ops {
                                     let Self::Argument(slot) = take(&mut locals, op)? else { return None; };
                                     fields.push(slot);
                                 }
-                                Self::Record(p.def_of_adt(*owner), fields)
+                                match rhs {
+                                    Rvalue::Aggregate(owner, 0, _) => Self::Record(p.def_of_adt(*owner), fields),
+                                    Rvalue::TupleAgg(..) => Self::Tuple(fields),
+                                    Rvalue::ArrayAgg(..) => Self::Array(fields),
+                                    _ => return None,
+                                }
                             }
                             _ => return None,
                         };
@@ -5633,8 +5672,15 @@ impl Transfer {
             }
             match block.term {
                 Terminator::Goto(next) => index = next.0 as usize,
-                Terminator::Return if locals[1..].iter().all(Option::is_none) =>
-                    return locals[0].take().map(std::sync::Arc::new),
+                Terminator::Return if locals[1..].iter().all(Option::is_none) => {
+                    if let Some(Self::Fields(slots)) = &locals[0] {
+                        let owner = p.fn_info(body.fn_id).owner?;
+                        if !crate::driver::imports::linear_transfer(slots, p.adt(owner).variants.first()?.fields.len()) {
+                            return None;
+                        }
+                    }
+                    return locals[0].take().map(std::sync::Arc::new);
+                }
                 _ => return None,
             }
         }
@@ -11414,7 +11460,8 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
         if e.is_empty() {
             let body = crate::lower::lower(p, t, c);
             e.extend(crate::borrowck::borrowck(p, &body));
-            if e.is_empty() && closure_fns.is_empty() && matches!(p.fn_info(t).loc, crate::check::collect::FnLoc::Item(_))
+            if e.is_empty() && closure_fns.is_empty()
+                && matches!(p.fn_info(t).loc, crate::check::collect::FnLoc::Item(_) | crate::check::collect::FnLoc::Impl(..))
                 && p.fn_def(t).vis == ast::Vis::Public && p.fn_shipped_crate(t).is_none() {
                 transfer = Transfer::checked(p, &body);
             }

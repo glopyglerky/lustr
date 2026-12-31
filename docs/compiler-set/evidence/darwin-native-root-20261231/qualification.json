@@ -1,0 +1,60 @@
+{
+  "schema": "lustr-darwin-native-root-cause-v1",
+  "compiler_source_commit": "b30b0b6b2b42c17cfbb86eab273f23007007d9d8",
+  "reviewed_dependency_source_commit": "894caf11d8d55397ebb1be3210fe45228a329e73",
+  "root_correction_commits": [
+    "c93b06f",
+    "97cb7c4"
+  ],
+  "tinycc_revision": "43c7708b85681a2fd4451c8a541af4494a8919b2",
+  "tinycc_patched_source_sha256": "fa0aa076107f4b1354d644400e246dcfa7ef89f908a4afa80459f7821f0c2efe",
+  "tinycc_patch_sha256": "c5b35c445c58b944ff70cf7edd41c87b6fdc6c3b0f902e7c688b593a9b4db1e3",
+  "scope": "Unchanged local native compiler rebuilt with the separately reviewed TinyCC dependency; not a merged or installed product package. Root correction is already in the reviewed integration lane and is not duplicated here.",
+  "diagnosis": "Mach-O image-relative link-edit bytes overlap the zero-initialized tail in the pinned native linker output, exposing symbol strings as static pointers, lengths and synchronization state. The reviewed linker moves link-edit after that tail while excluding executable page zero.",
+  "same_26_unmodified_emitted_c_units_and_objects": {
+    "old_linker_exit": -6,
+    "reviewed_linker_exit": 0,
+    "reviewed_matches_original_sdk_oracle": true,
+    "only_final_linker_changed": true
+  },
+  "actual_native_compiler": {
+    "application_sha256": "e50f7015e1f33f397885be81aa112b8c9e8a6391dd6420293ff314e896a8e1e4",
+    "application_unchanged": true,
+    "native_exit": 0,
+    "stdout_sha256": "4e5039c658665cfd8486444c102e8377eb3988cbc681bbfdb2796ac7a62997e9",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "matches_sdk_oracle": true,
+    "single_execution_contract_passed": true,
+    "failed_test_attempts": 1,
+    "retained_main_histories": 4,
+    "retained_main_histories_passed": 4,
+    "cold_and_retained_exit_stdout_stderr_match": true,
+    "current_emitted_c_sanitizer": {
+      "passed": true,
+      "units": 10,
+      "address_and_undefined": true,
+      "leak_detection": true,
+      "recovery": false,
+      "compiler_sha256": "a22ab66d53cf70dfee8544eabdeb36f075bf942861cb8d59f98a3fadc7a65c26"
+    }
+  },
+  "regression_runner_sha256": "5b7e33565a00c20a983b01844917ae8afa0920592c3a607b120b6ae256a58ce7",
+  "remaining": [
+    "qualify the final integrated package after combining the host corrections and reviewed TinyCC patch",
+    "twelve installed Darwin Cargo metadata/emission contracts remain outside the implemented host artifact adapter",
+    "invalid-UTF8 filename fixture fails creation on the qualification volume",
+    "full native core suite is not requalified by focused execution",
+    "complete required platform, differential, performance and release gates"
+  ],
+  "full_rust_coverage": false,
+  "release_admitted": false,
+  "focused_async_unit": {
+    "test": "driver::patch::tests::async_frame_item_edits_match_cold",
+    "passed": true,
+    "executed": 1,
+    "filtered": 470,
+    "seconds": 4.52,
+    "full_suite_repeated": false,
+    "scope": "Focused upstream verdict; original helper compares stdout without asserting child exit. Independent application, file-test and main-history checks above assert actual runtime results."
+  }
+}

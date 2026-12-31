@@ -7,6 +7,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, symlink},
     path::{Path, PathBuf},
     process::Command,
+    sync::OnceLock,
 };
 
 #[path = "../src/host_runtime.rs"]
@@ -15,6 +16,10 @@ mod host_runtime;
 mod host_sdk;
 #[path = "selection-toolchain-receipt.rs"]
 mod selection_toolchain;
+
+#[path = "construction-wrapper.rs"]
+mod construction_wrapper;
+static COMPILER_WRAPPER: OnceLock<Option<construction_wrapper::Wrapper>> = OnceLock::new();
 
 #[derive(Clone, Copy)]
 enum BuildProfile {
@@ -41,6 +46,16 @@ fn record(path: &Path, bytes: &[u8]) {
     file.sync_all().unwrap();
 }
 fn observe(label: &str, command: &mut Command, logs: &Path) -> std::io::Result<std::process::Output> {
+    let wrapper = COMPILER_WRAPPER.get().and_then(Option::as_ref);
+    if let Some(wrapper) = wrapper {
+        wrapper.verify().map_err(std::io::Error::other)?;
+    }
+    let mut guarded;
+    let command = if let Some(wrapper) = wrapper.filter(|_| Path::new(command.get_program()).file_name() == Some(std::ffi::OsStr::new("rustc")))
+    {
+        guarded = wrapper.command(command);
+        &mut guarded
+    } else { command };
     record(&logs.join(format!("{label}.command")), format!("{command:?}\n").as_bytes());
     if !command.get_envs().any(|(name, _)| name == "LD_LIBRARY_PATH") {
         command.env_remove("LD_LIBRARY_PATH");
@@ -59,6 +74,9 @@ fn observe(label: &str, command: &mut Command, logs: &Path) -> std::io::Result<s
         }
     };
     record(&logs.join(format!("{label}.status")), format!("{status}\n").as_bytes());
+    if let Some(wrapper) = wrapper {
+        wrapper.verify().map_err(std::io::Error::other)?;
+    }
     println!("{label}: {status}");
     output
 }
@@ -110,7 +128,9 @@ fn construction_inputs(repo: &Path) -> Result<(), String> {
             || name.starts_with("CARGO_REGISTRIES_") && name.ends_with("_INDEX")
             || name == "CARGO_REGISTRY_INDEX"
             || name.starts_with("CARGO_UNSTABLE_");
-        if changes_build && !value.is_empty() {
+        let declared_wrapper = name == "RUSTC_WRAPPER" && COMPILER_WRAPPER.get().and_then(Option::as_ref)
+            .is_some_and(|wrapper| value == wrapper.path.as_os_str());
+        if changes_build && !value.is_empty() && !declared_wrapper {
             return Err(format!("unreviewed compiler-construction override {name}; use the reviewed source manifests and selected SDK"));
         }
     }
@@ -159,9 +179,8 @@ fn cargo(sdk: &Path, repo: &Path, manifest: &str, package: &str, work: &Path, na
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
     let repo = PathBuf::from(args.next().expect(
-        "REPOSITORY RUST_SDK TINYCC NEW_OUTPUT [--release|--debug] [--parallel-components] [--native-only] [--rustdoc-source PINNED_RUST_REPOSITORY] [--proc-macro-source PINNED_RUST_REPOSITORY]",
+        "REPOSITORY RUST_SDK TINYCC NEW_OUTPUT [--release|--debug] [--parallel-components] [--native-only] [--compiler-wrapper-sha256 SHA256] [--rustdoc-source PINNED_RUST_REPOSITORY] [--proc-macro-source PINNED_RUST_REPOSITORY]",
     )).canonicalize().unwrap();
-    construction_inputs(&repo).unwrap_or_else(|error| panic!("{error}"));
     let sdk = args.next().unwrap();
     let sdk = if sdk == "--current-sdk" {
         let query = Command::new("rustc").args(["--print", "sysroot"]).env_remove("LD_LIBRARY_PATH").output().unwrap();
@@ -189,7 +208,13 @@ fn main() {
     let mut proc_macro_source = None;
     let mut parallel = false;
     let mut native_only = false;
+    let mut wrapper_digest = None;
     while let Some(flag) = args.next() {
+        if flag == "--compiler-wrapper-sha256" {
+            assert!(wrapper_digest.is_none(), "duplicate compiler wrapper declaration");
+            wrapper_digest = Some(args.next().expect("compiler wrapper SHA256"));
+            continue;
+        }
         if flag == "--native-only" {
             assert!(!native_only, "duplicate native-only selection");
             native_only = true;
@@ -211,6 +236,11 @@ fn main() {
         *source = Some(PathBuf::from(args.next().expect("pinned Rust source repository"))
             .canonicalize().unwrap());
     }
+    let wrapper = wrapper_digest.map(|digest| construction_wrapper::Wrapper::declared(
+        std::env::var_os("RUSTC_WRAPPER"), digest,
+    ).unwrap_or_else(|error| panic!("{error}")));
+    COMPILER_WRAPPER.set(wrapper).unwrap_or_else(|_| panic!("compiler wrapper initialized twice"));
+    construction_inputs(&repo).unwrap_or_else(|error| panic!("{error}"));
     assert!(!native_only || (proc_macro_source.is_none() && rustdoc_source.is_none()),
         "native-only excludes Rust driver components, including Rustdoc and host macro expansion");
     assert!(output.is_absolute());
@@ -222,6 +252,9 @@ fn main() {
     let logs = output.join("logs");
     fs::create_dir(&work).unwrap();
     fs::create_dir(&logs).unwrap();
+    if let Some(wrapper) = COMPILER_WRAPPER.get().and_then(Option::as_ref) {
+        record(&output.join("COMPILER-WRAPPER.txt"), format!("lustr-construction-wrapper-v1\npath={}\nsha256={}\n", wrapper.path.display(), wrapper.digest).as_bytes());
+    }
     record(
         &output.join("BUILD-PROFILE.txt"),
         format!(
@@ -249,6 +282,8 @@ fn main() {
             "tools/install-native-metadata-sdk.py",
             "upstream",
             "tools/build-native-toolchain.rs",
+            "tools/construction-wrapper.rs",
+            "tools/native-query.rs",
             "tools/selection-toolchain-receipt.rs",
             "tools/host-sdk.rs",
             "tools/host-proc-macro.rs",
@@ -605,7 +640,8 @@ fn main() {
         format!(r#""{path}":"{sha}""#)
     }).collect::<Vec<_>>().join(",");
     let receipt = format!(
-        r#"{{"schema":"lustr-build-v1","source_commit":"{commit}","source_tree":"{tree}","rust_source":"{source}","rust_driver":{install_driver},"sha256":{{{hashes}}}}}"#
+        r#"{{"schema":"lustr-build-v1","source_commit":"{commit}","source_tree":"{tree}","rust_source":"{source}","rust_driver":{install_driver},"compiler_wrapper_sha256":{},"sha256":{{{hashes}}}}}"#,
+        COMPILER_WRAPPER.get().and_then(Option::as_ref).map_or_else(|| "null".to_owned(), |wrapper| format!("\"{}\"", wrapper.digest))
     );
     record(&package.join("lib/lustr-build.json"), receipt.as_bytes());
     for p in [package.join("bin"), package.join("lib"), package, logs, output.clone()] {

@@ -17,6 +17,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import tempfile
 import sys
 import time
 import traceback
@@ -497,12 +498,39 @@ def inspect_artifact(output, report, expected, previous):
     return {"objects": objects, "rlib": data, "output": output, "source": expected["source"]}
 
 
+def compare_gnu_archive(archive, names, llvm):
+    """Run the pinned external oracle only after candidate publication."""
+    members, _, _ = archive_members(archive)
+    require(list(members) == names, "archive members differ from the completed generation")
+    with tempfile.TemporaryDirectory(prefix="lustr-ar-oracle-") as work:
+        root = Path(work)
+        for name, contents in members.items():
+            require(Path(name).name == name and name not in (".", "..", "oracle.rlib")
+                    and not name.startswith(("-", "@")), "invalid oracle input name")
+            (root / name).write_bytes(contents)
+        result = subprocess.run([llvm / "llvm-ar", "crsD", "--format=gnu", "oracle.rlib", *names],
+                                cwd=root, capture_output=True, timeout=60)
+        require(result.returncode == 0 and not result.stderr and not result.stdout,
+                f"archive oracle failed {result.stderr[:256]!r}")
+        require((root / "oracle.rlib").read_bytes() == archive,
+                "in-process archive differs from pinned LLVM including symbol index and padding")
+
+
 def command_expectations(output, report, expected, llvm):
     """Bind each reported tool call to this request's actual artifact inventory."""
     commands = report.get("commands")
     require(isinstance(commands, list), "artifact command inventory is missing")
     if expected["noop"] or expected["action"] != "build" or expected["status"] in (1, 4):
         require(not commands, "non-emitting or no-op request recorded artifact tool work")
+    if report.get("archive_writer") == "ar_archive_writer-0.5.5-gnu":
+        require(not commands and report["counts"]["archive_builds"] in (0, 1),
+                "in-process archive invoked an external tool or repeated work")
+        if report["counts"]["archive_builds"]:
+            objects = definition_rows(report.get("objects"), "artifact command object")
+            members = ["lib.rmeta", "lib.rmeta-link"] + sorted(item["member"] for item in objects.values())
+            require(report.get("archive_members") == members, "archive member inventory changed")
+            compare_gnu_archive(bounded_file(output, "staging/libconsumer.rlib").read_bytes(), members, llvm)
+        return []
     objects = definition_rows(report.get("objects"), "artifact command object")
     by_suffix = {f'{row["native_id"][1]:016x}': row for row in objects.values()}
     result, labels = [], set()

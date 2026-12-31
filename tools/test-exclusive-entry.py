@@ -53,7 +53,8 @@ def main():
             args.output.write_text(json.dumps(report, indent=2) + "\n")
 
     atexit.register(save)
-    with tempfile.TemporaryDirectory(prefix="lustr-exclusive-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="lustr-exclusive-") as temporary, \
+            tempfile.TemporaryDirectory(prefix="lustr-entry-socket-", dir="/tmp") as socket_temporary:
         root = Path(temporary)
         package = root / "package"
         binary = package / "bin"
@@ -126,9 +127,14 @@ def main():
                "TEST_ENVFILE": str(snapshot), "RUSTC": "caller-rustc-value", "RUSTC_WRAPPER": "", "CUSTOM_EMPTY": "",
                "CUSTOM_CONTEXT": "caller-context", "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT": "0"}
         executable(binary / "lust", f'#!{sys.executable}\nimport json,os\nwith open(os.environ["TEST_ENVFILE"],"w") as f: json.dump(dict(os.environ),f)\nwith open(os.environ["TEST_LOG"],"a") as f: f.write("native\\n")\n')
+        reference = subprocess.run([str(binary / "lust"), "check", str(source)],
+                                   env=env, cwd=root, capture_output=True)
+        assert reference.returncode == 0, reference.stderr
+        expected = json.loads(snapshot.read_text())
+        assert all(expected.get(key) == value for key, value in env.items()), "child startup changed caller inputs"
         run("complete-cold-child-environment-preserved", ["check", source], 0, ["native"])
         actual = json.loads(snapshot.read_text())
-        assert actual == env, "native process environment changed: " + ",".join(sorted(key for key in actual.keys() | env.keys() if actual.get(key) != env.get(key)))
+        assert actual == expected, "native process environment changed: " + ",".join(sorted(key for key in actual.keys() | expected.keys() if actual.get(key) != expected.get(key)))
         env = saved_env
         (binary / "lust").unlink()
         run("native-spawn-failure-is-terminal", ["check", source], 2, [], "cannot execute")
@@ -177,14 +183,23 @@ def main():
                 ("discovery", ["--print=target-cpus"]),
                 ("macro", ["--crate-type=proc-macro", source]),
                 ("macro-split", ["--crate-type", "proc-macro", source]),
-                ("unit", ["--edition=2021", "--emit=obj", source]),
             ]:
                 result = run("strict-" + label, request, 2, [], "disabled", tool="rustc")
                 assert not result.stdout
+            # The represented unit belongs to the retained library. With
+            # LUST_NO_DAEMON it must fail before dispatching any child.
+            obj = root / "strict-unit.o"
+            result = run("strict-unit", ["--edition=2021", "--emit=obj", source, "-o", obj],
+                         3, [], "the represented library requires its retained owner", tool="rustc")
+            assert not result.stdout and not obj.exists()
             denials = [json.loads(line) for line in (root / "denials").read_text().splitlines()]
-            assert len(denials) == 4 and all(d["event"] == "driver-denied" for d in denials)
+            assert len(denials) == 3 and all(d["event"] == "driver-denied" for d in denials)
             sysroot = run("strict-sysroot", ["--print=sysroot"], 0, [], tool="rustc")
             assert Path(sysroot.stdout.decode().strip()) == package.resolve()
+            for label, flag in [("joined", ["-Zchecksum-hash-algorithm=blake3"]),
+                                ("split", ["-Z", "checksum-hash-algorithm=blake3"])]:
+                query = run("strict-checksum-" + label, ["--print=sysroot", *flag], 0, [], tool="rustc")
+                assert query.stdout == sysroot.stdout
             names = run("strict-artifacts", ["--print=file-names", "--crate-name=probe",
                         "--crate-type=bin,cdylib,proc-macro,staticlib"], 0, [], tool="rustc")
             assert names.stdout.splitlines() == [b"probe"]
@@ -385,7 +400,7 @@ def main():
             library.unlink()
             (package / "lib/lustr-native.id").unlink()
 
-            daemon_socket = root / "retained.sock"
+            daemon_socket = Path(socket_temporary) / "retained.sock"
             try:
                 probe = socket.socket(socket.AF_UNIX)
                 probe.bind(str(daemon_socket))

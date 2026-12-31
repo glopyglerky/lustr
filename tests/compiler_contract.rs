@@ -7,6 +7,10 @@ use std::process::{Command, Output};
 #[allow(dead_code)]
 mod transport_protocol;
 
+#[cfg(unix)]
+#[path = "support/opaque_temp_entry.rs"]
+mod opaque_temp_entry;
+
 struct Fixture {
     root: PathBuf,
     package: PathBuf,
@@ -309,11 +313,23 @@ fn read_public_transport_request(
     if fixed[7].as_slice() != if target_explicit { b"1" } else { b"0" } {
         return Err("public request has a different explicit-target selection".into());
     }
-    let present = read_public_transport_field(reader)?;
+    let mut present = read_public_transport_field(reader)?;
+    if let Some((library, _)) = expected_library && !library.target_features.is_empty() {
+        if present != b"8" || read_public_transport_count(reader, "target features", 64)? != library.target_features.len() {
+            return Err("missing target feature frame".into());
+        }
+        for expected in &library.target_features {
+            if read_public_transport_field(reader)? != expected.as_bytes() {
+                return Err("changed target feature".into());
+            }
+        }
+        present = read_public_transport_field(reader)?;
+    }
     match (present.as_slice(), expected_library) {
         (b"0", None) => {}
-        (mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6"), Some((library, options))) => {
+        (mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6" | b"9"), Some((library, options))) => {
             if matches!(mode, b"2" | b"6") != !library.external.is_empty() || matches!(mode, b"3" | b"4" | b"5") != library.is_executable()
+                || (mode == b"9") != library.static_library
                 || (mode == b"4") != library.custom_test || (mode == b"5") != library.standalone {
                 return Err("public library dependency presence changed".into());
             }
@@ -441,6 +457,33 @@ fn public_debug_options_round_trip_without_enabling_linked_debug() {
 }
 
 #[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+fn library_wire_rejects_noncanonical_feature_closures() {
+    use transport_protocol::library_contract::host_target_features;
+    let args: Vec<_> = [
+        "check", "/native-transport/source.rs", "--lib", "--target", "x86_64-unknown-linux-gnu",
+        "-o", "/native-transport/libpeer-wire.rmeta", "--lustr-library-name", "peer",
+        "--lustr-library-cwd", "/native-transport", "--lustr-library-metadata", "wire",
+        "--lustr-library-extra-filename", "-wire",
+    ].into_iter().map(str::to_owned).collect();
+    let Some(transport_protocol::Invocation::Compile { mut req, .. }) = transport_protocol::parse_args(&args)
+        else { panic!("expected native library request") };
+    let mut send = |features: Vec<String>| {
+        req.session.library.as_mut().unwrap().target_features = features;
+        transport_protocol::read_request(&mut std::io::Cursor::new(transport_protocol::encode(&req)))
+    };
+    let features = host_target_features(["+avx2,+aes"]).unwrap();
+    let reply = send(features.clone()).unwrap();
+    assert_eq!(reply.session.library.unwrap().target_features, features);
+    for invalid in [&["aes", "aes"][..], &["sha", "aes"], &["avx2"], &["sse2"], &["unknown"], &["-aes"]] {
+        assert!(send(invalid.iter().map(|s| s.to_string()).collect()).is_err(), "{invalid:?}");
+    }
+    for invalid in ["-sse", "-sse2", "-fxsr", "aes", "+", "+unknown", "+aes,"] {
+        assert!(host_target_features([invalid]).is_none(), "{invalid}");
+    }
+}
+
+#[test]
 fn transport_peer_consumes_and_validates_the_actual_encoded_request() {
     use std::io::Cursor;
     let args: Vec<String> = ["build", "/native-transport/source.rs", "-o", "/native-transport/output"]
@@ -471,13 +514,14 @@ fn transport_peer_validates_library_values_and_counted_vectors() {
     let Some(transport_protocol::Invocation::Compile { mut req, .. }) = transport_protocol::parse_args(&args) else { panic!("build request"); };
     let library = transport_protocol::LibraryKey {
         edition: transport_protocol::Edition::Rust2024,
-        emit_object: false,
+        emit_object: false, static_library: false,
         crate_name: "transport_peer".into(),
         metadata: "wire_identity".into(),
         extra_filename: "-transport".into(),
         sdk_receipt: transport_protocol::library_contract::SDK_RECEIPT.into(),
         source_path: req.file.clone(),
         working_directory: PathBuf::from("/native-transport"),
+        target_features: Vec::new(),
         cfg: vec!["build_mode=\"safe\"".into()],
         check_cfg: vec!["cfg(docsrs,test)".into(), "cfg(feature, values())".into()],
         search_paths: vec![PathBuf::from("/native-transport/deps-one"), PathBuf::from("/native-transport/deps-two")],
@@ -508,6 +552,18 @@ fn transport_peer_validates_library_values_and_counted_vectors() {
     assert_eq!(reader.position() as usize, encoded.len(), "library peer must consume every vector and environment field");
     assert!(read_public_transport_request(&mut Cursor::new(&encoded), identity, &req.file, &req.out, true, None).is_err());
     assert!(read_public_transport_request(&mut Cursor::new(&encoded), identity, &req.file, &req.out, false, Some((&library, req.library_options))).is_err());
+
+    let mut extended = library.clone();
+    extended.target_features = vec!["aes".into(), "sse3".into(), "ssse3".into()];
+    req.session.library = Some(extended.clone());
+    let wire = transport_protocol::encode(&req);
+    let mut reader = Cursor::new(&wire);
+    read_public_transport_request(&mut reader, identity, &req.file, &req.out, true,
+        Some((&extended, req.library_options))).unwrap();
+    assert_eq!(reader.position() as usize, wire.len());
+    assert!(read_public_transport_request(&mut Cursor::new(&wire), identity, &req.file, &req.out,
+        true, Some((&library, req.library_options))).is_err());
+    req.session.library = Some(library.clone());
 
     // Keep mutations bound to actual length-prefixed fields from the real
     // encoder. This changes one field, without dropping the remaining frame.
@@ -575,6 +631,20 @@ fn transport_peer_validates_library_values_and_counted_vectors() {
     dependency_library.external[0].artifact.set_file_name("another.rmeta");
     assert!(read_public_transport_request(&mut Cursor::new(&frame), identity, &req.file, &req.out, true, Some((&dependency_library, req.library_options))).is_err());
 
+    let mut archive = library.clone();
+    archive.static_library = true;
+    archive.executable_dependencies = Some(Vec::new());
+    req.session.library = Some(archive.clone());
+    req.library_options.embed_metadata = None;
+    let linked = req.out.with_extension("a");
+    let saved = std::mem::replace(&mut req.out, linked);
+    let frame = transport_protocol::encode(&req);
+    let mut reader = Cursor::new(&frame);
+    read_public_transport_request(&mut reader, identity, &req.file, &req.out, true, Some((&archive, req.library_options))).unwrap();
+    assert_eq!(reader.position() as usize, frame.len());
+    assert!(read_public_transport_request(&mut Cursor::new(&frame), identity, &req.file, &req.out, true, Some((&library, req.library_options))).is_err());
+    req.out = saved;
+
     let mut executable = library;
     executable.executable_dependencies = Some(vec![transport_protocol::ExecutableExtern {
         metadata: transport_protocol::ExternMetadata {
@@ -605,6 +675,7 @@ fn public_entries_keep_ambiguous_daemon_failures_terminal() {
     let artifact = f.root.join("previous-program");
     let prior = b"previous successful artifact must remain unchanged";
     let socket = f.root.join("daemon.sock");
+    let address = transport_protocol::host_runtime::DaemonSocket::resolve(&socket).unwrap();
     let identity = native_package_wire_identity(&f.package);
     let replies = [
         ("lost-reply", Vec::new()),
@@ -619,7 +690,7 @@ fn public_entries_keep_ambiguous_daemon_failures_terminal() {
     for tool in ["lust", "lustr"] {
         for (label, reply) in &replies {
             std::fs::write(&artifact, prior).unwrap();
-            let listener = UnixListener::bind(&socket).expect("required real daemon socket");
+            let listener = UnixListener::bind(address.path()).expect("required real daemon socket");
             listener.set_nonblocking(true).unwrap();
             let reply = reply.clone();
             let identity = identity.clone();
@@ -653,8 +724,8 @@ fn public_entries_keep_ambiguous_daemon_failures_terminal() {
             }
             assert_eq!(std::fs::read(&artifact).unwrap(), prior, "{tool}-{label} replayed a failed compiler request");
             assert!(result.stdout.is_empty(), "{tool}-{label} produced success output");
-            assert!(socket.exists(), "{tool}-{label} removed an ambiguously responding daemon");
-            std::fs::remove_file(&socket).unwrap();
+            assert!(address.path().exists(), "{tool}-{label} removed an ambiguously responding daemon");
+            std::fs::remove_file(address.path()).unwrap();
         }
     }
 }
@@ -1835,6 +1906,95 @@ fn panic(_: &PanicInfo<'_>) -> ! {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, a C compiler and binutils"]
+fn cargo_native_static_exports_link_together_and_preserve_nested_cleanup() {
+    let f = Fixture::new("native-static-exports");
+    f.source("Cargo.toml", "[workspace]\nresolver='3'\nmembers=['left','right']\n");
+    for name in ["left", "right"] {
+        f.source(&format!("{name}/Cargo.toml"), &format!(
+            "[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n[lib]\ncrate-type=['staticlib']\n"));
+    }
+    f.source("left/src/lib.rs", r#"
+use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+struct Guard(Rc<Cell<u64>>);
+impl Drop for Guard { fn drop(&mut self) { self.0.set(self.0.get() + 1); } }
+#[unsafe(no_mangle)]
+pub extern "C" fn reset(x: u64) -> u64 {
+    let drops = Rc::new(Cell::new(0));
+    let outer = catch_unwind(AssertUnwindSafe(|| {
+        let _a = Guard(drops.clone());
+        let inner = catch_unwind(AssertUnwindSafe(|| {
+            let _b = Guard(drops.clone());
+            panic!("inner");
+        }));
+        assert!(inner.is_err());
+        assert_eq!(drops.get(), 1);
+        panic!("outer");
+    }));
+    assert!(outer.is_err());
+    x + drops.get()
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn base() -> i32 { -7 }
+"#);
+    let right = r#"#[unsafe(no_mangle)]
+pub extern "C" fn adjust(x: u64) -> u64 {
+    let failed = std::panic::catch_unwind(|| panic!("right"));
+    assert!(failed.is_err());
+    x + 1
+}"#;
+    let main = f.source("main.c", r#"
+#include <stdint.h>
+#include <signal.h>
+static void handle_pipe(int sig) { (void)sig; }
+__attribute__((constructor(101))) static void before_load(void) {
+    signal(SIGPIPE, handle_pipe);
+}
+extern uint64_t reset(uint64_t);
+extern int32_t base(void);
+extern uint64_t adjust(uint64_t);
+int main(void) {
+    if (signal(SIGPIPE, SIG_DFL) != handle_pipe) return 2;
+    for (int i = 0; i != 5; ++i) {
+        if (base() != -7 || adjust(reset(39)) != EXPECT) return 1;
+    }
+    return 0;
+}
+"#);
+    for (step, delta) in [("first", 1), ("edited", 2)] {
+        f.source("right/src/lib.rs", &right.replace("x + 1", &format!("x + {delta}")));
+        f.succeeds(&format!("{step}-build"), f.native_cargo().args(["build", "--offline", "--workspace"]));
+        let path = f.root.join("target/debug");
+        for (name, expected) in [("left", vec!["base", "reset"]), ("right", vec!["adjust"])] {
+            let syms = f.succeeds(&format!("{step}-{name}-symbols"), Command::new("nm")
+                .args(["--defined-only", "-g"]).arg(path.join(format!("lib{name}.a"))));
+            let syms = String::from_utf8(syms.stdout).unwrap();
+            let names = syms.lines().filter_map(|line| line.split_whitespace().nth(2)).collect::<Vec<_>>();
+            assert_eq!(names, expected);
+        }
+        let dwarf = f.succeeds(&format!("{step}-dwarf"), Command::new("readelf")
+            .arg("--debug-dump=info").arg(path.join("libleft.a")));
+        assert!(String::from_utf8_lossy(&dwarf.stdout).contains("RcInner<Cell<u64>>"));
+        let exe = f.root.join(format!("client-{step}"));
+        f.succeeds(&format!("{step}-link"), Command::new("cc").arg(&main)
+            .arg(format!("-DEXPECT={}", 41 + delta)).arg("-L").arg(&path)
+            .args(["-lleft", "-lright", "-lm", "-ldl", "-pthread", "-o"]).arg(&exe));
+        let ran = f.succeeds(&format!("{step}-run"), &mut Command::new(exe));
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(stderr.matches("inner").count(), 5, "{stderr}");
+        assert_eq!(stderr.matches("outer").count(), 5, "{stderr}");
+        assert_eq!(stderr.lines().filter(|line| *line == "right").count(), 5, "{stderr}");
+    }
+    f.source("right/src/lib.rs", &right.replace("x + 1", "false"));
+    let bad = f.invoke("bad-export", f.native_cargo().args(["check", "--offline", "--workspace"]));
+    assert_eq!(bad.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("E0308"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, LUSTR_TEST_ORACLE and binutils"]
 fn cargo_static_library_combines_native_objects_with_rust_async_code() {
     let f = Fixture::new("cargo-mixed-static-library");
@@ -2342,9 +2502,8 @@ pub fn add_one(mut input: TokenStream) -> TokenStream {
 #[ignore = "requires a package built with --proc-macro-source"]
 fn cargo_native_consumer_tracks_a_host_proc_macro() {
     let f = Fixture::new("cargo-native-proc-macro");
-    if !f.package.join("libexec/lustr-macro-expansion/bin/lustr-expand-proc-macro").is_file() {
-        return;
-    }
+    // Exercise Cargo even when the package lacks a macro worker.
+    // A missing expansion route is a qualification failure.
     f.source("Cargo.toml", r#"
 [package]
 name = "macro_consumer"
@@ -3127,6 +3286,63 @@ fn main() {
 "#;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+// A linked native runtime contributes hundreds of unrelated symbols. Tie
+// source names to the actual text addresses recorded by Lustr instead.
+fn native_debug_functions(f: &Fixture, label: &str, exe: &Path, names: &[&str]) {
+    let debug = f.succeeds(&format!("{label}-debug-records"),
+        Command::new("readelf").args(["--debug-dump=info", "--wide"]).arg(exe));
+    let listing = f.succeeds(&format!("{label}-text"), Command::new("nm").arg(exe));
+    let symbols = String::from_utf8(listing.stdout).unwrap();
+    let info = String::from_utf8(debug.stdout).unwrap();
+    for name in names {
+        let unit = info.split("Compilation Unit @").find(|unit| {
+            unit.lines().any(|line| line.contains("DW_AT_producer") && line.ends_with(" Lustr"))
+                && unit.contains("src/main.rs")
+                && unit.lines().any(|line| line.contains("DW_AT_language") && line.contains("(Rust)"))
+                && unit.split("(DW_TAG_subprogram)").skip(1).any(|entry| {
+                    let field = |key: &str| entry.lines().take_while(|line| !line.contains("Abbrev Number:"))
+                        .find(|line| line.contains(key)).and_then(|line| line.split_whitespace().last());
+                    if field("DW_AT_name") != Some(*name) { return false; }
+                    let linkage = field("DW_AT_linkage_name").unwrap();
+                    let id = linkage.strip_prefix("fl_").unwrap();
+                    assert_eq!(id.len(), 16);
+                    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+                    // Optimized code may put the name in a separate abstract
+                    // declaration. The compilation unit still owns the PC.
+                    let address = field("DW_AT_low_pc").or_else(|| unit.split("(DW_TAG_subprogram)").next()?
+                        .lines().find(|line| line.contains("DW_AT_low_pc"))?.split_whitespace().last());
+                    let pc = u64::from_str_radix(address.unwrap().trim_start_matches("0x"), 16).unwrap();
+                    symbols.lines().any(|line| {
+                        let mut fields = line.split_whitespace();
+                        fields.next().and_then(|a| u64::from_str_radix(a, 16).ok()) == Some(pc)
+                            && matches!(fields.next(), Some("T" | "t")) && fields.next() == Some(linkage)
+                    })
+                })
+        });
+        assert!(unit.is_some(), "{label}: missing native code for {name}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn retained_cargo(f: &Fixture) -> Command {
+    let mut command = f.native_cargo();
+    command.env("LUSTR_WORK_PATH", f.root.join("work.jsonl")).env("LUST_DAEMON_IDLE", "120");
+    command
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn native_work(f: &Fixture, name: &str) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(f.root.join("work.jsonl")).unwrap();
+    let events: Vec<_> = text.lines().map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap())
+        .inspect(|e| assert_eq!(e["event"], "native", "{e}"))
+        .filter(|e| e["crate"] == name).collect();
+    assert!(!events.is_empty(), "{text}");
+    let owner = events[0]["pid"].as_u64().unwrap();
+    assert!(events.iter().all(|e| e["pid"] == owner), "{events:?}");
+    events
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 fn async_method(source: &str) -> String {
     assert_eq!(source.matches("std::future::ready(").count(), 1);
     let mut mixed = source.replace("std::future::ready(", "Reply::ready(");
@@ -3177,6 +3393,47 @@ fn cargo_compiles_the_original_async_callers_without_the_rust_driver() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, LUSTR_TEST_ORACLE and binutils"]
+fn cargo_dep_info_checksums_match_the_sdk_for_changed_inputs() {
+    let f = Fixture::new("native-dependency-checksums");
+    f.source("Cargo.toml", "[package]\nname='checksums'\nversion='0.1.0'\nedition='2024'\n[workspace]\n");
+    let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
+    let flags = "-Zchecksum-hash-algorithm=blake3";
+    let checksums = |text: &str| {
+        text.lines().filter(|line| line.starts_with("# checksum:") && line.contains(" src/"))
+            .map(str::to_owned).collect::<std::collections::BTreeSet<_>>()
+    };
+    let compare = |label: &str, kind: &str, path: &str, count: usize| {
+        f.succeeds(label, retained_cargo(&f).env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env("RUSTFLAGS", flags).args(["build", "--offline"])
+            .arg(if kind == "lib" { "--lib" } else { "--bin=checksums" }));
+        let sdk = f.root.join("expected.d");
+        f.succeeds(&format!("{label}-oracle"), Command::new(&rust).current_dir(&f.root)
+            .env_remove("LD_LIBRARY_PATH").args(["--edition=2024", "--crate-type", kind, flags,
+                "--emit=dep-info=expected.d", path]));
+        let expected = checksums(&std::fs::read_to_string(sdk).unwrap());
+        assert_eq!(expected.len(), count);
+        let units = f.root.join("target/debug/build/checksums");
+        let actual = std::fs::read_dir(units).unwrap().filter_map(Result::ok).flat_map(|unit| {
+            std::fs::read_dir(unit.path().join("out")).into_iter().flatten().filter_map(Result::ok)
+        }).filter(|file| file.path().extension().is_some_and(|ext| ext == "d"))
+          .map(|file| checksums(&std::fs::read_to_string(file.path()).unwrap()))
+          .find(|lines| lines.iter().any(|line| line.ends_with(path))).expect("Cargo dependency checksums");
+        assert_eq!(actual, expected, "{label}");
+    };
+    f.source("src/main.rs", "fn main() { println!(\"{}\", include_str!(\"value.txt\")); }\n");
+    f.source("src/value.txt", "first\n");
+    compare("include", "bin", "src/main.rs", 2);
+    f.source("src/value.txt", "second\n");
+    compare("include-edit", "bin", "src/main.rs", 2);
+    f.source("src/lib.rs", "#![no_std]\npub fn get() -> u64 { 42 }\n");
+    compare("library", "lib", "src/lib.rs", 1);
+    f.source("src/lib.rs", "#![no_std]\npub fn get() -> u64 { 43 }\n");
+    compare("library-edit", "lib", "src/lib.rs", 1);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT, LUSTR_TEST_ORACLE and binutils"]
 fn ordinary_cargo_compiles_a_native_function_with_rust_async_code() {
     let f = Fixture::new("cargo-async-composition");
     f.source("Cargo.toml", "[package]\nname=\"async_program\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
@@ -3185,7 +3442,7 @@ fn ordinary_cargo_compiles_a_native_function_with_rust_async_code() {
     let path = f.source("src/main.rs", source);
     let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     let cargo = |name: &str, original: bool, mixed: bool| {
-        let mut command = f.command("cargo");
+        let mut command = retained_cargo(&f);
         command.env("CARGO_TARGET_DIR", f.root.join(name));
         if mixed {
             command.env("CARGO_PROFILE_DEV_DEBUG", "0");
@@ -3221,22 +3478,9 @@ fn ordinary_cargo_compiles_a_native_function_with_rust_async_code() {
             .and_then(|name| name.strip_prefix("f_")).is_some_and(|suffix| {
                 suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
             })).collect();
-        assert_eq!(native.len(), usize::from(!original), "{name}");
+        assert_eq!(native.is_empty(), original, "{name}");
         if matches!(name, "default" | "optimized-debug") {
-            let debug = f.succeeds(&format!("{name}-native-debug-records"),
-                Command::new("readelf").args(["--debug-dump=info", "--wide"]).arg(&exe));
-            let info = String::from_utf8_lossy(&debug.stdout);
-            let native_unit = info.split("Compilation Unit @").find(|unit|
-                unit.lines().any(|line| line.contains("DW_AT_producer") && line.contains("Lustr")))
-                .expect("Lust produced a Rust debug compilation unit");
-            let address = u64::from_str_radix(native[0].split_whitespace().next().unwrap(), 16).unwrap();
-            assert!(native_unit.lines().any(|line| line.contains("DW_AT_language") && line.contains("(Rust)"))
-                && native_unit.contains("apply_mask")
-                && native_unit.contains("src/main.rs"), "{native_unit}");
-            assert!(native_unit.lines().filter(|line| line.contains("DW_AT_low_pc")).any(|line| {
-                line.split_whitespace().last().and_then(|hex| hex.strip_prefix("0x"))
-                    .and_then(|hex| u64::from_str_radix(hex, 16).ok()) == Some(address)
-            }), "{native_unit}");
+            native_debug_functions(&f, name, &exe, &["apply_mask"]);
         }
     }
     let artifact = f.succeeds("test-build", cargo("tests", false, false)
@@ -3258,7 +3502,7 @@ fn ordinary_cargo_compiles_a_native_function_with_rust_async_code() {
     assert!(String::from_utf8_lossy(&result.stdout).contains("tests::native_value_in_the_rust_test_harness ... ok"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
     let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
-    assert!(trace.contains("\"entry\":\"rust-complement\""), "{trace}");
+    assert!(trace.lines().all(|row| row == r#"{"engine":"lust","entry":"daemon"}"#), "{trace}");
 
     for (name, edit, diagnostic) in [
         ("bad-native", source.replace("input ^ 19", "input ^ false"), "L0113"),
@@ -3318,9 +3562,6 @@ fn native_value_in_the_rust_test_harness() {
     assert!(String::from_utf8_lossy(&debug.stdout).lines().any(|line| line.contains("DW_AT_producer") && line.contains("Lustr")));
 
     let trace_path = f.root.join("trace.jsonl");
-    let before = std::fs::read_to_string(&trace_path).unwrap();
-    assert!(before.contains("\"entry\":\"retained-rust-link-captured\""),
-        "ordinary release did not capture Rust link inputs: {before}");
     let edited = source.replace("input ^ 19", "input ^ 18");
     for (name, optimized) in [("default", false), ("optimized-debug", true)] {
         let run = || {
@@ -3333,11 +3574,13 @@ fn native_value_in_the_rust_test_harness() {
         };
         f.source("src/main.rs", source);
         assert_eq!(f.succeeds(&format!("{name}-before-debug-edit"), &mut run()).stdout, b"42\n");
-        let start = std::fs::metadata(&trace_path).unwrap().len() as usize;
+        let start = native_work(&f, "async_program").len();
         f.source("src/main.rs", &edited);
         assert_eq!(f.succeeds(&format!("{name}-debug-edit"), &mut run()).stdout, b"43\n");
-        let after = std::fs::read_to_string(&trace_path).unwrap();
-        assert!(after[start..].contains("\"entry\":\"retained-rust-link\""), "{name}: {}", &after[start..]);
+        let after = native_work(&f, "async_program");
+        assert_eq!(after.len(), start + 1);
+        native_debug_functions(&f, &format!("{name}-edited"), &f.root.join(name)
+            .join(if optimized { "release" } else { "debug" }).join("async_program"), &["apply_mask"]);
     }
 
     let checksum_run = || {
@@ -3357,12 +3600,21 @@ fn native_value_in_the_rust_test_harness() {
         let start = std::fs::metadata(&trace_path).unwrap().len() as usize;
         f.source("src/main.rs", source);
         assert_eq!(f.succeeds("checksum-before-edit", &mut checksum_run()).stdout, b"42\n");
+        let oracle_checksum = |label: &str| {
+            f.succeeds(label, Command::new(&rust).current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+                .args(["--edition=2024", "-Zchecksum-hash-algorithm=blake3", "--emit=dep-info=oracle.d", "src/main.rs"]));
+            std::fs::read_to_string(f.root.join("oracle.d")).unwrap().lines()
+                .find(|line| line.starts_with("# checksum:") && line.ends_with("src/main.rs")).unwrap().to_owned()
+        };
         let original_checksum = deps();
+        assert_eq!(original_checksum, oracle_checksum("source-checksum"));
         f.source("src/main.rs", &edited);
         assert_eq!(f.succeeds("checksum-edit", &mut checksum_run()).stdout, b"43\n");
         assert_ne!(deps(), original_checksum);
+        assert_eq!(deps(), oracle_checksum("edited-checksum"));
         let after = std::fs::read_to_string(&trace_path).unwrap();
-        assert!(!after[start..].contains("\"entry\":\"retained-rust-link\""), "{}", &after[start..]);
+        assert_eq!(after[start..].lines().count(), 2);
+        assert!(after[start..].lines().all(|row| row == r#"{"engine":"lust","entry":"daemon"}"#), "{after}");
         let executable = f.root.join("checksum-dep-info/release/async_program");
         let symbols = f.succeeds("checksum-native-symbols", Command::new("nm").arg(executable));
         assert!(String::from_utf8_lossy(&symbols.stdout).lines().any(|line| {
@@ -3372,7 +3624,7 @@ fn native_value_in_the_rust_test_harness() {
     }
 
     f.source("src/main.rs", source);
-    let before = std::fs::read_to_string(&trace_path).unwrap();
+    let before = native_work(&f, "async_program").len();
     f.source("src/main.rs", &edited);
     let release = || {
         let mut command = cargo("release", false, false);
@@ -3380,25 +3632,25 @@ fn native_value_in_the_rust_test_harness() {
         command
     };
     assert_eq!(f.succeeds("release-body-edit", &mut release()).stdout, b"43\n");
-    let after = std::fs::read_to_string(&trace_path).unwrap();
-    assert!(after[before.len()..].contains("\"entry\":\"retained-rust-link\""), "{after}");
-
+    assert_eq!(native_work(&f, "async_program").len(), before + 1);
     f.source("src/main.rs", &edited.replace("compute(57)", "compute(58)"));
-    assert_eq!(f.succeeds("release-rust-edit", &mut release()).stdout, b"40\n");
-    let changed = std::fs::read_to_string(&trace_path).unwrap();
-    assert!(!changed[after.len()..].contains("\"entry\":\"retained-rust-link\""), "{changed}");
-    assert!(changed[after.len()..].contains("\"entry\":\"retained-native-object\""), "{changed}");
+    assert_eq!(f.succeeds("release-caller-edit", &mut release()).stdout, b"40\n");
+    assert_eq!(native_work(&f, "async_program").len(), before + 2);
 
-    let native_record = std::fs::read_dir(f.root.join("release/release/build/async_program")).unwrap()
-        .filter_map(Result::ok).map(|unit| unit.path().join(".lustr-native-object"))
-        .find(|record| record.is_file()).expect("Cargo unit retained the native LLVM object");
-    let mut corrupt = std::fs::read(&native_record).unwrap();
-    corrupt.push(0);
-    std::fs::write(&native_record, corrupt).unwrap();
+    // The retained owner caches individual objects, not a mixed link
+    // record. Evict cached objects and require a real rebuild on edit.
+    let mut evicted = 0;
+    for file in std::fs::read_dir(f.root.join("native-cache")).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "o") {
+            std::fs::remove_file(path).unwrap();
+            evicted += 1;
+        }
+    }
+    assert!(evicted > 0);
     f.source("src/main.rs", &edited.replace("compute(57)", "compute(59)"));
-    assert_eq!(f.succeeds("release-native-record-repair", &mut release()).stdout, b"41\n");
-    let repaired = std::fs::read_to_string(&trace_path).unwrap();
-    assert!(!repaired[changed.len()..].contains("\"entry\":\"retained-native-object\""), "{repaired}");
+    assert_eq!(f.succeeds("release-native-object-repair", &mut release()).stdout, b"41\n");
+    assert_eq!(native_work(&f, "async_program").len(), before + 3);
 
     let release_artifact = f.root.join("release/release/async_program");
     let existing = std::fs::read(&release_artifact).unwrap();
@@ -3421,8 +3673,8 @@ fn mixed_cargo_keeps_native_integer_signatures_across_rust_async_calls() {
     f.source("src/main.rs", source);
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
-    let assert_run = |label: &str, release: bool, oracle: bool, wanted: &[u8], expected_symbols: usize| {
-        let mut cargo = f.command("cargo");
+    let assert_run = |label: &str, release: bool, oracle: bool, wanted: &[u8]| {
+        let mut cargo = retained_cargo(&f);
         cargo.env("CARGO_TARGET_DIR", f.root.join(label)).env("CARGO_PROFILE_DEV_DEBUG", "0");
         if oracle { cargo.env("RUSTC", &rust); }
         cargo.args(["run", "--frozen"]);
@@ -3434,23 +3686,28 @@ fn mixed_cargo_keeps_native_integer_signatures_across_rust_async_calls() {
         };
         assert_eq!(f.succeeds(label, &mut cargo).stdout, wanted);
         let exe = f.root.join(label).join(profile).join("mixed_integer");
-        let symbols = f.succeeds(&format!("{label}-symbols"), Command::new("nm").arg(exe));
+        let symbols = f.succeeds(&format!("{label}-symbols"), Command::new("nm").arg(&exe));
         let native = String::from_utf8_lossy(&symbols.stdout).lines().filter(|line|
             line.split_whitespace().last().and_then(|name| name.strip_prefix("f_"))
                 .is_some_and(|suffix| suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
         ).count();
-        assert_eq!(native, expected_symbols, "{label}");
+        assert_eq!(native == 0, oracle, "{label}");
+        if release && !oracle {
+            native_debug_functions(&f, label, &exe, &[
+                "signed8", "narrow8", "signed16", "narrow16", "signed_word", "unsigned_word",
+            ]);
+        }
     };
     let expected = b"-113 190 -32753 32766 16 39\n";
-    for (label, release, oracle, symbols) in [
-        ("debug-off", false, false, 6), ("optimized-debug", true, false, 6), ("original", true, true, 0),
+    for (label, release, oracle) in [
+        ("debug-off", false, false), ("optimized-debug", true, false), ("original", true, true),
     ] {
-        assert_run(label, release, oracle, expected, symbols);
+        assert_run(label, release, oracle, expected);
     }
     let shadowed = format!("#[allow(non_camel_case_types)]\ntype u8 = u16;\n{}", source.replace("narrow8(129", "narrow8(512"));
     f.source("src/main.rs", &shadowed);
-    assert_run("shadowed", true, false, b"-113 575 -32753 32766 16 39\n", 5);
-    assert_run("original-shadowed", true, true, b"-113 575 -32753 32766 16 39\n", 0);
+    assert_run("shadowed", true, false, b"-113 575 -32753 32766 16 39\n");
+    assert_run("original-shadowed", true, true, b"-113 575 -32753 32766 16 39\n");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -3465,7 +3722,7 @@ fn mixed_native_function_retains_original_rust_type_alias() {
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     let rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     let run = || {
-        let mut command = f.command("cargo");
+        let mut command = retained_cargo(&f);
         command.args(["run", "--frozen"]);
         command
     };
@@ -3487,20 +3744,25 @@ fn mixed_native_function_retains_original_rust_type_alias() {
     let original = f.succeeds("original", &mut oracle());
     assert_eq!(original.stdout, b"274\n");
 
-    let trace = f.root.join("trace.jsonl");
-    let first = std::fs::read_to_string(&trace).unwrap();
+    assert_eq!(native_work(&f, "alias_program").len(), 1);
     let edited = source.replace("input ^ 19", "input ^ 18");
     f.source("src/main.rs", &edited);
     assert_eq!(f.succeeds("native-edit", &mut run()).stdout, b"275\n");
-    let later = std::fs::read_to_string(&trace).unwrap();
-    assert!(later[first.len()..].contains("\"entry\":\"retained-rust-link\""), "{later}");
+    let edited_work = native_work(&f, "alias_program");
+    assert_eq!(edited_work.len(), 2);
+    assert_eq!(edited_work[1]["mode"], "bodies");
+    assert_eq!(edited_work[1]["checked"], 1);
+    assert_eq!(f.succeeds("original-edit", &mut oracle()).stdout, b"275\n");
 
     let narrow = edited.replace("type Word = u64", "type Word = u16");
     f.source("src/main.rs", &narrow);
     assert_eq!(f.succeeds("alias-edit", &mut run()).stdout, b"275\n");
     has_native_body("changed-alias-symbols");
-    let changed = std::fs::read_to_string(&trace).unwrap();
-    assert!(!changed[later.len()..].contains("\"entry\":\"retained-rust-link\""), "{changed}");
+    let narrowed = native_work(&f, "alias_program");
+    assert_eq!(narrowed.len(), 3);
+    assert_eq!(narrowed[2]["mode"], "full");
+    assert!(narrowed[2]["invalidated"].as_u64().unwrap() > 0);
+    assert_eq!(f.succeeds("original-narrow", &mut oracle()).stdout, b"275\n");
 
     let previous = std::fs::read(&binary).unwrap();
     f.source("src/main.rs", &narrow.replace("type Word = u16", "type Word = u8"));
@@ -3530,7 +3792,7 @@ fn ordinary_cargo_retains_native_conditional_bodies_in_a_mixed_program() {
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     let original = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     let run = |oracle: bool| {
-        let mut command = f.command("cargo");
+        let mut command = retained_cargo(&f);
         if oracle {
             command.env("RUSTC", &original).env("CARGO_TARGET_DIR", f.root.join("oracle"));
         }
@@ -3546,14 +3808,15 @@ fn ordinary_cargo_retains_native_conditional_bodies_in_a_mixed_program() {
             .is_some_and(|suffix| suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
     }));
 
-    let trace = f.root.join("trace.jsonl");
-    let prior_trace = std::fs::metadata(&trace).unwrap().len() as usize;
+    assert_eq!(native_work(&f, "branch_program").len(), 1);
     let edited = source.replace("left ^ 3", "left ^ 2");
     f.source("src/main.rs", &edited);
     assert_eq!(f.succeeds("native-edit", &mut run(false)).stdout, b"-2 -3\n");
     assert_eq!(f.succeeds("original-edit", &mut run(true)).stdout, b"-2 -3\n");
-    let trace = std::fs::read_to_string(trace).unwrap();
-    assert!(trace[prior_trace..].contains("\"entry\":\"retained-rust-link\""), "{trace}");
+    let branches = native_work(&f, "branch_program");
+    assert_eq!(branches.len(), 2);
+    assert_eq!(branches[1]["mode"], "bodies");
+    assert_eq!(branches[1]["checked"], 1);
 
     let valid = std::fs::read(&executable).unwrap();
     f.source("src/main.rs", &edited.replace("left ^ 2", "false"));
@@ -3616,37 +3879,47 @@ fn main() {
     f.succeeds("lockfile", f.command("cargo").args(["generate-lockfile", "--offline"]));
     let matching_rust = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent LUSTR_TEST_ORACLE");
     let run = |oracle: bool| {
-        let mut command = f.command("cargo");
+        let mut command = retained_cargo(&f);
         if oracle {
             command.env("RUSTC", &matching_rust).env("CARGO_TARGET_DIR", f.root.join("oracle"));
         }
         command.args(["run", "--frozen"]);
         command
     };
-    let trace = || std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
+    let builds = |app, dep| {
+        let history = native_work(&f, "dep_program");
+        assert_eq!(history.len(), app);
+        assert_eq!(native_work(&f, "value").len(), dep);
+        assert_eq!(native_work(&f, "provider").len(), dep);
+        let latest = history.last().unwrap();
+        if app == 2 || app == 4 {
+            assert_eq!(latest["mode"], "bodies");
+            assert_eq!(latest["checked"], 1);
+            assert_eq!(latest["direct_metadata_reused"], 1);
+        } else {
+            assert_eq!(latest["mode"], "full");
+            assert_eq!(latest["direct_metadata_opened"], 1);
+            if app == 3 { assert!(latest["invalidated"].as_u64().unwrap() > 0); }
+        }
+    };
     assert_eq!(f.succeeds("cold", &mut run(false)).stdout, b"52\n");
     assert_eq!(f.succeeds("original-cold", &mut run(true)).stdout, b"52\n");
-    let cold = trace();
-    assert!(cold.contains("\"entry\":\"retained-rust-link-captured\""), "{cold}");
+    builds(1, 1);
 
     let changed = source.replace("input ^ 19", "input ^ 18");
     f.source("src/main.rs", &changed);
     assert_eq!(f.succeeds("body-edit", &mut run(false)).stdout, b"53\n");
     assert_eq!(f.succeeds("original-edit", &mut run(true)).stdout, b"53\n");
-    let edited = trace();
-    assert!(edited[cold.len()..].contains("\"entry\":\"retained-rust-link\""), "{edited}");
+    builds(2, 1);
 
     f.source("value/src/lib.rs", &original_value.replace("13", "14"));
     assert_eq!(f.succeeds("dependency-edit", &mut run(false)).stdout, b"54\n");
     assert_eq!(f.succeeds("original-dependency-edit", &mut run(true)).stdout, b"54\n");
-    let rebuilt = trace();
-    assert!(!rebuilt[edited.len()..].contains("\"entry\":\"retained-rust-link\""), "{rebuilt}");
-    assert!(rebuilt[edited.len()..].contains("\"entry\":\"retained-rust-link-captured\""), "{rebuilt}");
+    builds(3, 2);
 
     f.source("src/main.rs", source);
     assert_eq!(f.succeeds("second-body-edit", &mut run(false)).stdout, b"55\n");
-    let second = trace();
-    assert!(second[rebuilt.len()..].contains("\"entry\":\"retained-rust-link\""), "{second}");
+    builds(4, 2);
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -4006,7 +4279,7 @@ fn main() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
-fn installed_rust_driver_handles_ordinary_cargo_options_outside_the_native_adapter() {
+fn installed_cargo_routes_ordinary_options_to_the_retained_compiler() {
     let f = Fixture::new("cargo-ordinary-rust-options");
     f.source("Cargo.toml", "[package]\nname=\"edition_fixture\"\nversion=\"0.1.0\"\nedition=\"2021\"\n");
     let source = f.source("src/main.rs", r#"
@@ -4029,7 +4302,7 @@ fn main() {
         assert_eq!(response.stdout, b"42\n");
     }
     let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
-    assert!(trace.contains("\"entry\":\"rust-request\""), "{trace}");
+    assert!(!trace.is_empty() && trace.lines().all(|row| row == r#"{"engine":"lust","entry":"daemon"}"#), "{trace}");
 
     let object = f.root.join("result.o");
     f.succeeds("object", f.command("rustc").args(["--edition=2021", "--emit=obj"])
@@ -4237,16 +4510,20 @@ fn cargo_native_library_keeps_crlf_source_and_rust_metadata() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 fn cargo_library_archive(output: &Output, name: &str) -> PathBuf {
+    cargo_library_artifact(output, name, ".rlib")
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn cargo_library_artifact(output: &Output, name: &str, suffix: &str) -> PathBuf {
     output.stdout.split(|&byte| byte == b'\n').find_map(|line| {
         let record: serde_json::Value = serde_json::from_slice(line).ok()?;
         if record["reason"] != "compiler-artifact" || record["target"]["name"] != name {
             return None;
         }
         record["filenames"].as_array()?.iter().filter_map(|filename| filename.as_str())
-            .find(|path| path.ends_with(".rlib")).map(PathBuf::from)
-    }).expect("Cargo reported the native archive")
+            .find(|path| path.ends_with(suffix)).map(PathBuf::from)
+    }).unwrap_or_else(|| panic!("missing Cargo artifact for {name} with suffix {suffix}"))
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -4505,7 +4782,7 @@ fn cargo_library_accepts_an_explicit_rust_archive() {
         assert_eq!(std::fs::read(&archive).unwrap(), published);
     }
     let trace = std::fs::read_to_string(f.root.join("trace.jsonl")).unwrap();
-    assert!(trace.contains("\"entry\":\"rust-request\""), "{trace}");
+    assert!(!trace.is_empty() && trace.lines().all(|row| row == r#"{"engine":"lust","entry":"daemon"}"#), "{trace}");
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
@@ -4618,9 +4895,10 @@ pub fn mask(value: u64) -> u64 { value ^ 19 }
             assert_eq!(run.stdout, b"42\n");
             let symbols = f.succeeds(&format!("{lane}-symbols"),
                 Command::new("nm").arg(f.root.join(&lane).join("debug/app")));
-            assert!(!String::from_utf8_lossy(&symbols.stdout).lines().any(|line|
+            let count = String::from_utf8_lossy(&symbols.stdout).lines().filter(|line|
                 line.split_whitespace().last().and_then(|name| name.strip_prefix("f_"))
-                    .is_some_and(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))));
+                    .is_some_and(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))).count();
+            assert_eq!(count, usize::from(!original), "{lane}");
         }
     }
 }
@@ -4893,27 +5171,28 @@ fn cargo_retains_only_proven_local_impl_facts_across_client_edits() {
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>();
         (events, metadata)
     };
-    let reader = |events: &[serde_json::Value]| events.iter().filter(|e| e["role"] == "metadata-reader").count();
+    let reader = |events: &[serde_json::Value], reuse: bool| {
+        assert!(events.iter().all(|e| e["event"] == "native"), "{events:?}");
+        let mut readers = events.iter().filter(|e| e["crate"] == "reader");
+        let read = readers.next().unwrap();
+        assert!(readers.next().is_none());
+        assert_eq!(read["direct_metadata_opened"], u64::from(!reuse), "{read}");
+        assert_eq!(read["direct_metadata_reused"], u64::from(reuse), "{read}");
+        read["pid"].as_u64().unwrap()
+    };
     let (first, original) = check("prime", 1);
-    assert_eq!(reader(&first), 1, "{first:?}");
+    let owner = reader(&first, false);
     let (next, unchanged) = check("edit", 2);
     assert_eq!(unchanged, original);
-    assert_eq!(reader(&next), 0, "{next:?}");
-    assert!(next.iter().any(|e| e["event"] == "metadata-reuse"), "{next:?}");
-    assert!(next.iter().any(|e| e["event"] == "rust-driver" && e["role"] == "cargo-unit"));
+    assert_eq!(reader(&next, true), owner);
     f.source("schema/src/lib.rs", &provider.replace("42", "43"));
-    // A non-inline body change can leave the entire check artifact
-    // byte-identical. Compare Cargo's actual inputs independently of
-    // the reader's decision, then force a new local trait and impl.
+    // Cargo may keep byte-identical metadata for a non-inline body edit.
     let (body, edited) = check("provider-change", 3);
-    assert_eq!(reader(&body), usize::from(edited != original), "{body:?}");
-    assert_eq!(body.iter().any(|e| e["event"] == "metadata-reuse"), edited == original, "{body:?}");
+    assert_eq!(reader(&body, edited == original), owner);
     f.source("schema/src/lib.rs", &provider.replace("Read", "Load"));
     let (changed, impl_edit) = check("impl-change", 4);
     assert!(impl_edit != edited && impl_edit != original);
-    assert!(!changed.iter().any(|e| e["event"] == "metadata-reuse"), "{changed:?}");
-    assert_eq!(reader(&changed), 1, "{changed:?}");
-    f.source("schema/src/lib.rs", "#![no_std]\npub fn mask(x: u64) -> u64 { x ^ 43 }\n");
+    assert_eq!(reader(&changed, false), owner);
     let (native, _) = check("native", 5);
     assert!(native.iter().any(|e| e["crate"] == "reader"));
     assert!(native.iter().all(|e| e["event"] == "native"), "{native:?}");
@@ -6372,7 +6651,6 @@ fn main() {
     assert_eq!(run("subtract"), b"38\n");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 impl Fixture {
     fn compare_library_readers(&self, label: &str, provider: &str, alias: &str,
                                main: &Path, binary: &Path, expected: &[u8]) {
@@ -6636,8 +6914,7 @@ fn main() {
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT on a Unix socket host"]
 fn native_startup_preserves_cleanup_and_retained_graph_checks() {
-    use std::ffi::OsStr;
-    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    use std::os::unix::fs::symlink;
 
     for cargo in [false, true] {
         let f = Fixture::new(if cargo { "startup-cargo" } else { "startup-direct" });
@@ -6645,8 +6922,9 @@ fn native_startup_preserves_cleanup_and_retained_graph_checks() {
         let tmp = f.root.join("tmp");
         let dead = f.source("tmp/lust-daemon-4000000001/unit.o", "stale");
         let live = f.source(&format!("tmp/lust-daemon-{}/unit.o", std::process::id()), "live");
-        let other = tmp.join(OsStr::from_bytes(b"lust-4000000002\xff"));
-        std::fs::write(&other, b"unrelated").unwrap();
+        let opaque = opaque_temp_entry::create(&tmp).unwrap();
+        let other = opaque.path;
+        eprintln!("opaque cleanup fixture name stored on disk: {}", opaque.opaque_name_on_disk);
         let link = tmp.join("lust-4000000003");
         symlink(&live, &link).unwrap();
 
@@ -6971,13 +7249,17 @@ fn main() {
 fn cargo_native_library_inventory_separates_templates_from_generated_instances() {
     let f = Fixture::new("library-inventory");
     f.source("Cargo.toml", "[package]\nname=\"inventory\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
-    f.source("src/lib.rs", r#"#![no_std]
+    let provider = r#"#![no_std]
 pub struct Item { pub value: u64 }
 pub enum Choice { Left, Right }
 pub const fn limited(value: u64) -> u64 { value }
 impl Item { pub fn private_spelling<T>(value: T) -> T { value } }
 pub fn use_generic(value: u64) -> u64 { Item::private_spelling(value) }
-"#);
+"#;
+    // Keep the original counter and diagnostic checks with a body
+    // that really drops a second, potentially owning argument.
+    f.source("src/lib.rs", &provider.replace("(value: T)", "(value: T, _drop: T)")
+        .replace("private_spelling(value)", "private_spelling(value, 7)"));
     for op in ["check", "build"] {
         let out = f.invoke(op, f.native_cargo().args([op, "--lib", "--offline"]));
         let err = String::from_utf8_lossy(&out.stderr);
@@ -6994,6 +7276,16 @@ pub fn use_generic(value: u64) -> u64 { Item::private_spelling(value) }
         assert!(!message.contains("private_spelling"), "{message}");
         assert!(!f.root.join("target/debug/libinventory.rlib").exists());
     }
+    // The original unary example has a complete transfer. Demand that
+    // the provider's own call and the client's use agree after recovery.
+    f.source("src/lib.rs", provider);
+    f.source("src/main.rs", r#"use inventory::Item;
+fn main() {
+    println!("{} {}", inventory::use_generic(42), Item::private_spelling(7u32));
+}
+"#);
+    f.succeeds("repair-check", f.native_cargo().args(["check", "--offline"]));
+    assert_eq!(f.succeeds("repair-run", f.native_cargo().args(["run", "--offline", "--quiet"])).stdout, b"42 7\n");
 }
 
 #[test]
@@ -7193,12 +7485,28 @@ fn main() {
     assert_eq!(f.succeeds("unit-run", f.native_cargo().args(run)).stdout, b"42 true\n");
     f.source("src/main.rs", &reader.replace("x.fits()", "x.fits() && (model::Decision::No as u8 == 1)"));
     assert_eq!(f.succeeds("unit-consumer", f.native_cargo().args(run)).stdout, b"42 true\n");
+    // Preserve the original payload refusal witness verbatim and now
+    // require the client to construct and match the newly published type.
+    f.source("model/src/lib.rs", &format!("{provider}pub enum Decision {{ Yes(u64), No }}\n"));
+    f.source("src/main.rs", reader);
+    f.succeeds("payload-check", f.native_cargo().args(["check", "--offline"]));
+    assert_eq!(f.succeeds("payload-run", f.native_cargo().args(run)).stdout, b"42 true\n");
+    f.source("src/main.rs", &reader.replace("x.fits()", "x.fits() && match model::Decision::Yes(N) { model::Decision::Yes(v) => v == 42, model::Decision::No => false }"));
+    assert_eq!(f.succeeds("payload-consumer", f.native_cargo().args(run)).stdout, b"42 true\n");
+    // The former generic method refusal must work even alongside the
+    // shipped methods, const provider and another inherent impl.
+    f.source("model/src/lib.rs", &format!("{provider}impl Offer {{ pub fn id<T>(x: T) -> T {{ x }} }}\n"));
+    f.source("src/main.rs", reader);
+    f.succeeds("generic-check", f.native_cargo().args(["check", "--offline"]));
+    assert_eq!(f.succeeds("generic-run", f.native_cargo().args(run)).stdout, b"42 true\n");
+    f.source("src/main.rs", &reader.replace("x.fits()", "model::Offer::id(x).fits()"));
+    assert_eq!(f.succeeds("generic-consumer", f.native_cargo().args(run)).stdout, b"42 true\n");
     let previous = std::fs::read(&binary).unwrap();
     for (label, new_provider, new_reader, expected) in [
         ("consumer", provider.to_string(), reader.replace("ok: bool", "ok: u8"), "L0110"),
         ("provider", provider.replace("-> u64 { n }", "-> u64 { true }"), reader.to_string(), "L0110"),
-        ("generic", format!("{provider}impl Offer {{ pub fn id<T>(x: T) -> T {{ x }} }}\n"), reader.to_string(), "UnintegratedInventory"),
-        ("unrepresented", format!("{provider}pub enum Decision {{ Yes(u64), No }}\n"), reader.to_string(), "payloads"),
+        ("generic-drop", format!("{provider}impl Offer {{ pub fn id<T>(x: T, _y: T) -> T {{ x }} }}\n"), reader.to_string(), "UnintegratedInventory"),
+        ("unrepresented", format!("{provider}pub enum Decision {{ Yes = 7, No }}\n"), reader.to_string(), "discriminants"),
     ] {
         f.source("model/src/lib.rs", &new_provider);
         f.source("src/main.rs", &new_reader);
@@ -7408,7 +7716,11 @@ pub fn available(n: u64) -> u64 { capacity(n) }
     for (label, text, good) in [
         ("original", source.to_owned(), true),
         ("unproved", source.replace("{ n }", "{ 8 / n }"), false),
-        ("generic", format!("{source}pub fn escape<T>(x:T) -> T {{ x }}\n"), false),
+        ("transfer", format!("{source}pub fn escape<T>(x:T) -> T {{ x }}\n"), true),
+        ("tuple", format!("{source}pub fn escape<T>(x:T) -> (T,) {{ (x,) }}\n"), true),
+        ("array", format!("{source}pub fn escape<T>(x:T,y:T) -> [T;2] {{ [y,x] }}\n"), true),
+        // The same output with an unaccounted argument may run a destructor.
+        ("generic", format!("{source}pub fn escape<T>(x:T,_other:T) -> (T,) {{ (x,) }}\n"), false),
         ("repair", source.replace("{ n }", "{ n ^ 1 }"), true),
     ] {
         f.source("src/lib.rs", &text);
@@ -7419,7 +7731,15 @@ pub fn available(n: u64) -> u64 { capacity(n) }
             if good {
                 assert!(out.status.success(), "{label} {op}: {err}");
                 let proof: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(proof["functions"], 2);
+                let transfer = matches!(label, "transfer" | "tuple" | "array");
+                assert_eq!(proof["functions"], if transfer { 3 } else { 2 });
+                if transfer {
+                    let moves = if label == "array" { vec![1, 0] } else { vec![0] };
+                    assert_eq!(proof["scope"], "scalar-ir-and-linear-transfers");
+                    assert_eq!(proof["linear_transfers"], serde_json::json!([
+                        {"name":"escape", "inputs":moves.len(), "moves":moves}
+                    ]));
+                }
                 assert_eq!(proof["backend_verified"], false);
                 assert_eq!(proof["mode"], op);
             } else {
@@ -8319,8 +8639,20 @@ fn cargo_native_checks_unsafe_permissions_through_edits_and_proof_requests() {
         assert_eq!(out.stdout, b"42\n");
     };
     run("initial");
+    // Run the original scalar dereference in both compilers. The separate
+    // negative capability probe uses exactly this body under forbid.
+    let probe = include_str!("../compiler/native/tests/capabilities/rejected-unsafe.rs");
+    let (_, allowed) = probe.split_once("\n#![forbid(unsafe_code)]\n").unwrap();
+    f.source(main, allowed);
+    let accepted = f.succeeds("raw-read", cargo().args(["run", "--frozen"]));
+    let independent = f.succeeds("raw-read-sdk", f.command("cargo").env("RUSTC", &oracle)
+        .env("CARGO_TARGET_DIR", f.root.join("sdk")).args(["run", "--frozen"]));
+    assert_eq!(independent.stdout, b"1\n");
+    assert_eq!(accepted.stdout, independent.stdout);
+    let previous = std::fs::read(f.root.join("target/debug/permissions")).unwrap();
     let qualified = format!("unsafe {original}");
     for (name, source, expected) in [
+        ("forbid-read", probe, "unsafe"),
         ("qualifier-only", qualified.as_str(), "E0133"),
         ("deref", "fn load(p: *const u64) -> u64 { *p } fn main() {}", "E0133"),
         ("const-write", "fn bad(mut p: *const u64) { unsafe { *p = 1; } } fn main() {}", "E0594"),
@@ -8339,6 +8671,12 @@ fn cargo_native_checks_unsafe_permissions_through_edits_and_proof_requests() {
         let stderr = String::from_utf8_lossy(&invalid.stderr);
         assert_eq!(invalid.status.code(), Some(101), "{name}: {stderr}");
         assert!(stderr.contains(expected) && !stderr.contains("panicked"), "{name}: {stderr}");
+        if name == "forbid-read" {
+            assert_eq!(std::fs::read(f.root.join("target/debug/permissions")).unwrap(), previous);
+            f.source(main, allowed);
+            assert_eq!(f.succeeds("read-restored", cargo().args(["run", "--frozen"])).stdout, b"1\n");
+            f.source(main, source);
+        }
         let sdk = f.invoke(&format!("oracle-{name}"), Command::new(&oracle)
             .args(["--edition=2024", "--emit=metadata"]).arg(f.root.join(main)).arg("-o").arg(f.root.join("oracle.rmeta")));
         assert!(!sdk.status.success(), "{name}");
@@ -9566,4 +9904,809 @@ fn main() { println!("{A} {B} {C} {D}"); }
     f.source("Cargo.toml", &format!("{manifest}true\n"));
     f.source("src/main.rs", good);
     f.compare_library_readers("repaired", "model", "model", &main, &exe, b"42 42 true false\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_transfers_keep_transitive_definition_dependencies() {
+    let f = Fixture::new("dependent-transfer");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n[dependencies]\nbase={path='../base'}\n");
+    f.source("base/Cargo.toml", "[package]\nname='base'\nversion='0.1.0'\nedition='2024'\n");
+    let base = "#![no_std]\npub fn adjust(n: u64) -> u64 { n ^ 19 }\n";
+    let model = r#"#![no_std]
+pub struct Entry<T> { pub left: T, pub right: T }
+pub fn place<T>(a: T, b: T) -> Entry<T> { Entry { left: a, right: b } }
+pub fn forward<T>(v: T) -> T { v }
+pub fn evaluate(n: u64) -> u64 { base::adjust(n) }
+"#;
+    let client = r#"fn main() {
+    let entry = model::place(57u64, 2);
+    let flag = model::forward(true);
+    println!("{} {flag}", model::evaluate(entry.left));
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    for (label, dependency, provider, expected) in [
+        ("original", base.to_owned(), model.to_owned(), b"42 true\n".as_slice()),
+        ("dependency", base.replace("19", "18"), model.to_owned(), b"43 true\n"),
+        ("moves", base.replace("19", "18"), model.replace("left: a, right: b", "left: b, right: a"), b"16 true\n"),
+    ] {
+        f.source("base/src/lib.rs", &dependency);
+        f.source("model/src/lib.rs", &provider);
+        for op in ["check", "build"] {
+            let out = f.succeeds(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline", "--message-format=json"]));
+            let suffix = if op == "check" { ".rmeta" } else { ".rlib" };
+            let artifact = cargo_library_artifact(&out, "model", suffix);
+            let base = cargo_library_artifact(&out, "base", suffix);
+            let exe = f.root.join("sdk-client");
+            let mut cmd = Command::new(&sdk);
+            cmd.current_dir(&f.root).env_remove("LD_LIBRARY_PATH").arg("--edition=2024")
+                .arg("-L").arg(format!("dependency={}", base.parent().unwrap().display()))
+                .arg("--extern").arg(format!("model={}", artifact.display()))
+                .arg(&main).arg("-o").arg(&exe);
+            if op == "check" { cmd.arg("--emit=metadata"); }
+            else if artifact.with_extension("rmeta").exists() {
+                cmd.arg("--extern").arg(format!("model={}", artifact.with_extension("rmeta").display()));
+            }
+            f.succeeds(&format!("{label}-independent-{op}"), &mut cmd);
+            if op == "build" {
+                assert_eq!(f.succeeds(&format!("{label}-run"), &mut Command::new(f.root.join("target/debug/client"))).stdout, expected);
+                assert_eq!(f.succeeds(&format!("{label}-independent-run"), &mut Command::new(&exe)).stdout, expected);
+            }
+        }
+    }
+    for (label, src, code) in [
+        ("wrong-argument", client.replace("57u64, 2", "57u64, true"), "E0308"),
+        ("hidden-dependency", client.replace("model::evaluate", "base::adjust"), "E0433"),
+    ] {
+        f.source("src/main.rs", &src);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{err}");
+            assert!(err.contains(code) && err.contains("main.rs"), "{err}");
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE and LUSTR_TEST_OUTPUT"]
+fn cargo_native_structural_transfers_preserve_typed_move_order() {
+    let f = Fixture::new("structural-transfers");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = r#"#![no_std]
+pub fn swap<T, U>(first: T, second: U) -> (U, T) { (second, first) }
+pub fn reverse<V>(a: V, b: V, c: V) -> [V; 3] { [c, b, a] }
+pub fn wrap<T>(value: T) -> (T,) { (value,) }
+"#;
+    f.source("policy/src/lib.rs", provider);
+    let source = r#"struct Ticket(u64);
+fn main() {
+    let ticket = Ticket(42);
+    let result = model::swap(ticket, false);
+    let value = model::wrap(result.1);
+    let n = value.0.0;
+    let flag = result.0;
+    let numbers = model::reverse(17u64, 23, 31);
+    let first = numbers[0];
+    let last = numbers[2];
+    println!("{n} {flag} {first} {last}");
+}
+"#;
+    let main = f.source("src/main.rs", source);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 false 31 17\n");
+    f.source("policy/src/lib.rs", &provider.replace("[c, b, a]", "[a, b, c]"));
+    f.compare_library_readers("reordered", "policy", "model", &main, &exe, b"42 false 17 31\n");
+    for (label, text, code) in [
+        ("moved", source.replace("let n =", "let _again = ticket; let n ="), "E0382"),
+        ("wrong-array-element", source.replace("23, 31", "false, 31"), "E0308"),
+    ] {
+        f.source("src/main.rs", &text);
+        let out = f.invoke(label, f.native_cargo().args(["check", "--offline"]));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{stderr}");
+        assert!(stderr.contains(code), "{stderr}");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_enum_payloads_keep_variant_fields_and_constructor_mir() {
+    let f = Fixture::new("enum-payloads");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("policy/src/lib.rs", "#![no_std]\nmod decision;\npub use decision::Choice;\npub struct Request { pub site: decision::Choice }\n");
+    let path = "policy/src/decision.rs";
+    let initial = "pub enum Choice { None, Local(u64, u32), Peer { size: u64, ready: bool } }\n";
+    f.source(path, initial);
+    let src = r#"use model::Choice;
+fn cost(kind: Choice) -> u64 {
+    match kind {
+        Choice::None => 0,
+        Choice::Local(bytes, count) => bytes + count as u64,
+        Choice::Peer { size, ready } => if ready { size } else { 0 },
+    }
+}
+fn main() {
+    let request = model::Request { site: Choice::Peer { size: 42, ready: true } };
+    println!("{} {} {}", cost(request.site), cost(Choice::Local(30, 11)), cost(Choice::None));
+}
+"#;
+    let main = f.source("src/main.rs", src);
+    let binary = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &binary, b"42 41 0\n");
+    // A call expression can bypass the constructor body. Force the SDK
+    // to evaluate the constant and reify a real function pointer too.
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    let archive = std::fs::read_to_string(f.root.join("initial-build.stdout")).unwrap().lines().find_map(|line| {
+        let item: serde_json::Value = serde_json::from_str(line).ok()?;
+        if item["reason"] != "compiler-artifact" || item["target"]["name"] != "policy" { return None; }
+        item["filenames"].as_array()?.iter().filter_map(|v| v.as_str()).find(|p| p.ends_with(".rlib")).map(PathBuf::from)
+    }).expect("provider archive");
+    let ctor = f.source("ctor.rs", r#"use model::Choice;
+const SITE: Choice = Choice::Local(22, 3);
+fn main() {
+    let new: fn(u64, u32) -> Choice = std::hint::black_box(Choice::Local);
+    assert!(matches!(new(42, 5), Choice::Local(42, 5)));
+    assert!(matches!(SITE, Choice::Local(22, 3)));
+}
+"#);
+    let exe = f.root.join("sdk-constructor");
+    let mut reify = Command::new(&sdk);
+    reify.current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+        .args(["--edition=2024", "--extern"]).arg(format!("model={}", archive.display()));
+    let metadata = archive.with_extension("rmeta");
+    if metadata.is_file() { reify.arg("--extern").arg(format!("model={}", metadata.display())); }
+    f.succeeds("reify", reify.arg(ctor).arg("-o").arg(&exe));
+    f.succeeds("reify-run", &mut Command::new(exe));
+    f.source(path, "pub enum Choice { Peer { ready: bool, size: u64 }, None, Local(u64, u32) }\n");
+    f.compare_library_readers("reordered", "policy", "model", &main, &binary, b"42 41 0\n");
+    for (label, bad) in [
+        ("arity", src.replace("30, 11", "30")),
+        ("field", src.replace("size: 42", "bytes: 42")),
+        ("type", src.replace("ready: true", "ready: 1u64")),
+    ] {
+        f.source("src/main.rs", &bad);
+        for op in ["check", "build"] {
+            let rejected = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&rejected.stderr);
+            assert_eq!(rejected.status.code(), Some(101), "{err}");
+            assert!(err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+        }
+    }
+    f.source("src/main.rs", src);
+    f.source(path, &initial.replace("u32", "bool"));
+    let stale = f.invoke("field-change", f.native_cargo().args(["check","--offline"]));
+    assert!(!stale.status.success() && String::from_utf8_lossy(&stale.stderr).contains("src/main.rs"));
+    f.source(path, initial);
+    f.compare_library_readers("repaired", "policy", "model", &main, &binary, b"42 41 0\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_enums_preserve_variant_substitutions_and_moves() {
+    let f = Fixture::new("generic-enum");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "policy/src/lib.rs";
+    let lib = "#![no_std]\npub enum Reply<A, B> { Empty, Ready(A), Failed { error: B, code: u32 } }\npub struct Message<T> { pub reply: Reply<T, bool> }\npub fn forward<A, B>(r: Reply<A, B>) -> Reply<A, B> { r }\n";
+    f.source(path, lib);
+    let client = r#"use model::Reply;
+fn number(x: Reply<u64, bool>) -> u64 {
+    match x {
+        Reply::Empty => 0,
+        Reply::Ready(n) => n,
+        Reply::Failed { error, code } => if error { code as u64 } else { 0 },
+    }
+}
+fn main() {
+    let m: model::Message<u64> = model::Message { reply: Reply::Ready(42u64) };
+    let failure: Reply<u64, bool> = Reply::Failed { error: true, code: 7 };
+    let empty: Reply<u64, bool> = Reply::Empty;
+    println!("{} {} {}", number(model::forward(m.reply)), number(failure), number(empty));
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 7 0\n");
+    f.source(path, &lib.replace("Ready(A)", "Ready(B)").replace("error: B", "error: A"));
+    for op in ["check", "build"] {
+        let out = f.invoke(&format!("swapped-{op}"), f.native_cargo().args([op, "--offline"]));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+    }
+    f.source(path, lib);
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 7 0\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_associated_functions_preserve_the_inherent_owner() {
+    let f = Fixture::new("generic-inherent");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "policy/src/lib.rs";
+    let library = r#"#![no_std]
+pub struct Offer { pub size: u64 }
+pub struct Grant { pub size: u64 }
+pub fn pair<T>(a: T, b: T) -> (T, T) { (a, b) }
+impl Offer {
+    pub fn pair<T>(a: T, b: T) -> (T, T) { (b, a) }
+    pub fn size(self) -> u64 { self.size }
+}
+impl Grant { pub fn pair<T>(a: T, b: T) -> (T, T) { (a, b) } }
+impl Offer { pub fn id<T>(x: T) -> T { x } }
+"#;
+    f.source(path, library);
+    let client = r#"use model::{Offer, Grant};
+fn main() {
+    let m = Offer::id(Offer { size: 42 });
+    let (x, y) = Offer::pair::<u64>(9, 7);
+    let (z, _) = Grant::pair(1u32, 2u32);
+    let (a, _) = model::pair(3u64, 4u64);
+    println!("{} {} {} {} {}", m.size(), x, y, z, a);
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 7 9 1 3\n");
+    f.source(path, &library.replace("(b, a)", "(a, b)"));
+    f.compare_library_readers("edited", "policy", "model", &main, &exe, b"42 9 7 1 3\n");
+    for (label, invalid) in [
+        ("owner", client.replace("Offer::id(", "Grant::id(")),
+        ("root", client.replace("Offer::id(", "model::id(")),
+        ("mismatch", client.replace("9, 7", "9, false")),
+    ] {
+        f.source("src/main.rs", &invalid);
+        let out = f.invoke(label, f.native_cargo().args(["check","--offline"]));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+    }
+    f.source("src/main.rs", client);
+    f.source(path, library);
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 7 9 1 3\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_associated_transfer_proofs_keep_nominal_and_module_scope() {
+    let f = Fixture::new("associated-proof");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("model/src/lib.rs", r#"#![no_std]
+pub mod store;
+pub struct Offer { pub value: u64, pub ready: bool }
+impl Offer { pub fn pair<T>(a: T, b: T) -> (T, T) { (b, a) } }
+"#);
+    f.source("model/src/store.rs", r#"pub struct Grant { pub value: u64 }
+impl Grant { pub fn pair<T>(a: T, b: T) -> (T, T) { (a, b) } }
+"#);
+    let app = r#"use model::Offer as Request;
+use model::store::Grant;
+fn main() {
+    let (a, b) = Request::pair(1u64, 2u64);
+    let (x, y) = Grant::pair(3u32, 4u32);
+    println!("{} {} {} {}", a, b, x, y);
+}
+"#;
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/calls");
+    f.compare_library_readers("both", "model", "model", &main, &exe, b"2 1 3 4\n");
+    let log = f.root.join("proofs.jsonl");
+    for op in ["check", "build"] {
+        f.succeeds(&format!("proof-{op}"), f.native_cargo()
+            .args([op, "--manifest-path", "model/Cargo.toml", "--lib", "--offline"])
+            .env("CARGO_TARGET_DIR", f.root.join("verified"))
+            .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+            .env("LUSTR_PROOF_PATH", &log));
+        let rows = std::fs::read_to_string(&log).unwrap();
+        let last: serde_json::Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+        assert_eq!(last["mode"], op);
+        assert_eq!(last["module_sources"].as_array().unwrap().len(), 1);
+        assert_eq!(last["functions"], 2);
+        assert_eq!(last["backend_verified"], false);
+        let mut moves = last["linear_transfers"].as_array().unwrap().clone();
+        moves.sort_by_key(|t| t["name"].as_str().unwrap().to_string());
+        assert_eq!(moves, [
+            serde_json::json!({"name":"Offer::pair", "inputs":2, "moves":[1,0]}),
+            serde_json::json!({"name":"store::Grant::pair", "inputs":2, "moves":[0,1]}),
+        ]);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_receiver_consumes_the_entire_owner_once() {
+    let f = Fixture::new("generic-receiver");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let library = r#"#![no_std]
+pub struct Grant { pub id: u64, pub quota: u32 }
+impl Grant {
+    pub fn with<T>(self, data: T) -> (T, Grant) { (data, self) }
+    pub fn attach<T>(grant: Grant, data: T) -> (T, Grant) { (data, grant) }
+}
+"#;
+    let path = "model/src/lib.rs";
+    f.source(path, library);
+    let client = r#"use model::Grant;
+fn main() {
+    let g = Grant { id: 41, quota: 8 };
+    let (n, h) = g.with::<u64>(1);
+    let (b, k) = Grant::with(h, true);
+    let (m, r) = Grant::attach(k, 7u32);
+    println!("{} {} {} {}", r.id + n, b, r.quota, m);
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/calls");
+    f.compare_library_readers("initial", "model", "model", &main, &exe, b"42 true 8 7\n");
+    for (phase, invalid, code) in [
+        ("after-move", client.replace("r.id + n", "g.id + n"), "L0301"),
+        ("not-method", client.replace("Grant::attach(k, ", "k.attach("), "L0104"),
+        ("wrong-type", client.replace("::<u64>(1)", "::<u64>(false)"), "L0110"),
+    ] {
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{phase}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && err.contains(code) && !err.contains("panicked"), "{err}");
+        }
+    }
+    // Keep the exact same function name, input and output types.
+    // The method call must be invalidated on this receiver-only edit.
+    f.source("src/main.rs", client);
+    f.source(path, &library.replace("(self,", "(grant: Grant,").replace("(data, self)", "(data, grant)"));
+    let out = f.invoke("lost-receiver", f.native_cargo().args(["check", "--offline"]));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && err.contains("L0104") && !err.contains("panicked"), "{err}");
+    f.source(path, library);
+    f.compare_library_readers("repair", "model", "model", &main, &exe, b"42 true 8 7\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_impl_keeps_parent_and_method_substitutions_distinct() {
+    let f = Fixture::new("generic-impl");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "model/src/lib.rs";
+    let provider = r#"#![no_std]
+pub struct Grant<T> { pub token: T }
+impl<A> Grant<A> {
+    pub fn new(token: A) -> Grant<A> { Grant { token } }
+    pub fn with<B>(self, data: B) -> (B, Grant<A>) { (data, self) }
+    pub fn both<B>(a: A, b: B) -> (A, B) { (a, b) }
+}
+impl<T> Grant<T> { pub fn retain(self) -> Self { self } }
+"#;
+    f.source(path, provider);
+    let client = r#"use model::Grant;
+fn main() {
+    let g = Grant::<u64>::new(42);
+    let (n, h) = g.with::<bool>(true);
+    let (b, r) = Grant::with(h.retain(), 7u32);
+    let (x, y) = Grant::<u32>::both::<u64>(5, 9);
+    let other = Grant::new(false);
+    println!("{} {} {} {} {} {}", r.token, n, b, x, y, other.token);
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/calls");
+    f.compare_library_readers("initial", "model", "model", &main, &exe, b"42 true 7 5 9 false\n");
+    for (phase, invalid) in [
+        ("moved", client.replace("r.token,", "g.token,")),
+        ("owner", client.replace("::<u64>::new(42)", "::<bool>::new(42)")),
+        ("method", client.replace("::<bool>(true)", "::<u64>(true)")),
+        ("extra-owner", client.replace("::<u64>::new(42)", "::<u64, u64>::new(42)")),
+        ("extra-method", client.replace("::<bool>(true)", "::<bool, bool>(true)")),
+    ] {
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{phase}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+        }
+    }
+    f.source("src/main.rs", client);
+    f.source(path, &provider.replace("-> (A, B) { (a, b) }", "-> (B, A) { (b, a) }"));
+    f.compare_library_readers("edited", "model", "model", &main, &exe, b"42 true 7 9 5 false\n");
+    f.source(path, provider);
+    f.compare_library_readers("repair", "model", "model", &main, &exe, b"42 true 7 5 9 false\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_field_moves_preserve_private_ownership_and_order() {
+    let f = Fixture::new("generic-fields");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "model/src/lib.rs";
+    let provider = r#"#![no_std]
+pub struct Checked<T>(T);
+impl<T> Checked<T> {
+    pub fn new(value: T) -> Self { Checked(value) }
+    pub fn into_target(self) -> T { self.0 }
+}
+pub struct Joint<A, B>(A, B);
+impl<A, B> Joint<A, B> {
+    pub fn new(a: A, b: B) -> Self { Joint(a, b) }
+    pub fn into_targets(self) -> (A, B) { (self.0, self.1) }
+}
+"#;
+    f.source(path, provider);
+    let client = r#"use model::{Checked, Joint};
+fn main() {
+    let owner = Checked::new(45u64);
+    let targets = Joint::new(owner, Checked::new(7u32));
+    let (a, b) = targets.into_targets();
+    println!("{} {}", a.into_target(), Checked::into_target(b));
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/calls");
+    f.compare_library_readers("initial", "model", "model", &main, &exe, b"45 7\n");
+    for (phase, invalid) in [
+        ("moved", client.replace("a.into_target()", "owner.into_target()")),
+        ("twice", client.replace("a.into_target()", "targets.into_targets().0.into_target()")),
+        ("private", client.replace("a.into_target()", "a.0")),
+    ] {
+        f.source("src/main.rs", &invalid);
+        for op in ["check", "build"] {
+            let out = f.invoke(&format!("{phase}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+        }
+    }
+    f.source("src/main.rs", client);
+    f.source(path, &provider.replace("(A, B) { (self.0, self.1)", "(B, A) { (self.1, self.0)"));
+    f.compare_library_readers("edited", "model", "model", &main, &exe, b"7 45\n");
+    f.source(path, provider);
+    f.compare_library_readers("repair", "model", "model", &main, &exe, b"45 7\n");
+    let log = f.root.join("proofs.jsonl");
+    for op in ["check", "build"] {
+        f.succeeds(&format!("proof-{op}"), f.native_cargo()
+            .args([op, "--manifest-path", "model/Cargo.toml", "--lib", "--offline"])
+            .env("CARGO_TARGET_DIR", f.root.join("verified"))
+            .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+            .env("LUSTR_PROOF_PATH", &log));
+        let rows = std::fs::read_to_string(&log).unwrap();
+        let last: serde_json::Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+        assert_eq!(last["mode"], op);
+        assert_eq!(last["schema"], "lustr-purity-v3");
+        assert_eq!(last["functions"], 4);
+        assert_eq!(last["backend_verified"], false);
+        let mut moves = last["linear_transfers"].as_array().unwrap().clone();
+        moves.sort_by_key(|t| t["name"].as_str().unwrap().to_string());
+        assert_eq!(moves, [
+            serde_json::json!({"name":"Checked::into_target", "inputs":1, "receiver_fields":1, "moves":[0]}),
+            serde_json::json!({"name":"Checked::new", "inputs":1, "moves":[0]}),
+            serde_json::json!({"name":"Joint::into_targets", "inputs":1, "receiver_fields":2, "moves":[0,1]}),
+            serde_json::json!({"name":"Joint::new", "inputs":2, "moves":[0,1]}),
+        ]);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_must_use_survives_metadata_and_removal() {
+    let f = Fixture::new("must-use");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = r#"#![no_std]
+/// Owns a reservation.
+#[must_use]
+pub struct Checked<T>(T);
+impl<T> Checked<T> {
+    pub fn new(value: T) -> Self { Checked(value) }
+    pub fn into_target(self) -> T { self.0 }
+}
+"#;
+    f.source("src/main.rs", "use model::Checked; fn main() { let x = Checked::new(45u64); println!(\"{}\", x.into_target()); }");
+    let ignored = f.source("ignored.rs", "fn main() { model::Checked::new(45u64); }");
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    for (phase, required) in [("marked", true), ("removed", false), ("restored", true)] {
+        let src = if required { provider.to_owned() } else { provider.replace("#[must_use]", "") };
+        f.source("model/src/lib.rs", &src);
+        for (op, ext) in [("check", ".rmeta"), ("build", ".rlib")] {
+            let label = format!("{phase}-{op}");
+            let output = f.succeeds(&label, f.native_cargo().args([op, "--offline", "--message-format=json"]));
+            let artifact = cargo_library_artifact(&output, "model", ext);
+            let mut reader = Command::new(&sdk);
+            reader.current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+                .args(["--edition=2024", "--emit=metadata", "-Dunused-must-use", "--extern"])
+                .arg(format!("model={}", artifact.display()));
+            if op == "build" && artifact.with_extension("rmeta").exists() {
+                let sidecar = cargo_library_artifact(&output, "model", ".rmeta");
+                assert_eq!(sidecar, artifact.with_extension("rmeta"));
+                reader.arg("--extern").arg(format!("model={}", sidecar.display()));
+            }
+            let result = f.invoke(&format!("{label}-oracle"),
+                reader.arg(&ignored).arg("-o").arg(f.root.join("lint.rmeta")));
+            let err = String::from_utf8_lossy(&result.stderr);
+            if required {
+                assert!(result.status.code() == Some(1) && err.contains("must be used") && err.contains("Checked"), "{err}");
+            } else {
+                assert!(result.status.success(), "{err}");
+            }
+        }
+        assert_eq!(f.succeeds(&format!("{phase}-run"), &mut Command::new(f.root.join("target/debug/calls"))).stdout, b"45\n");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_all_stable_x86_feature_implications_match_sdk() {
+    let f = Fixture::new("target-feature-closure");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    for &(feature, _) in transport_protocol::library_contract::X86_FEATURES {
+        let mut cases = vec![vec![format!("-Ctarget-feature=+{feature}")]];
+        if !matches!(feature, "sse" | "sse2" | "fxsr") {
+            cases.push(vec![format!("-Ctarget-feature=+{feature},+avx512vl"), format!("-Ctarget-feature=-{feature}")]);
+        }
+        for (case, flags) in cases.iter().enumerate() {
+            let get = |lane: &str, command: &mut Command| f.succeeds(&format!("{lane}-{feature}-{case}"),
+                command.current_dir(&f.root).env_remove("LD_LIBRARY_PATH").arg("--print=cfg").args(flags)).stdout;
+            assert_eq!(get("native", f.command("rustc").env("LUSTR_DENY_RUST_DRIVER", "1")),
+                get("sdk", &mut Command::new(&oracle)), "{flags:?}");
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_target_features_match_discovery_and_invalidate_consumers() {
+    let f = Fixture::new("target-features");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    for (i, flags) in [
+        &["-C", "target-feature=+aes"][..],
+        &["-Ctarget-feature=+avx2,+bmi1"],
+        &["--codegen=target-feature=+avx2,-sse4.2"],
+        &["-Ctarget-feature=+aes", "-Ctarget-feature=-aes,+sha"],
+        &["-Ctarget-feature=+avx512f,+vaes", "--cfg", "helper"],
+        &["-Ctarget-feature=+sse2,+xsaveopt"],
+    ].iter().enumerate() {
+        let mut discovery = f.command("rustc");
+        discovery.env("LUSTR_DENY_RUST_DRIVER", "1");
+        let get = |label: &str, cmd: &mut Command| f.succeeds(&format!("{label}-{i}"),
+            cmd.current_dir(&f.root).env_remove("LD_LIBRARY_PATH").arg("--print=cfg").args(*flags)).stdout;
+        assert_eq!(get("native", &mut discovery), get("sdk", &mut Command::new(&oracle)));
+    }
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("model/src/lib.rs", r#"#![no_std]
+#[cfg(target_feature="aes")]
+pub fn value() -> u64 { 42 }
+#[cfg(not(target_feature="aes"))]
+pub fn value() -> u64 { 7 }
+"#);
+    f.source("src/main.rs", r#"fn main() {
+    println!("{} {} {}", model::value(), cfg!(target_feature="aes"), cfg!(target_feature="sse4.2"));
+}"#);
+    for (case, flags, expected) in [
+        ("aes", "+aes", "42 true false\n"),
+        ("changed", "-aes,+avx2", "7 false true\n"),
+        ("restored", "+aes,+avx2,-sse4.2", "42 true false\n"),
+    ] {
+        let out = f.succeeds(case, f.native_cargo().args(["run", "--offline"])
+            .env("CARGO_ENCODED_RUSTFLAGS", format!("-Ctarget-feature={flags}")));
+        assert_eq!(out.stdout, expected.as_bytes());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_c_union_layout_and_metadata_follow_field_edits() {
+    let f = Fixture::new("union-abi");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "model/src/lib.rs";
+    let provider = r#"#![no_std]
+#[repr(C)]
+pub union Word { pub bytes: [u8; 8], pub integer: u64 }
+#[repr(C)]
+pub struct Frame { pub header: u8, pub payload: Word }
+pub fn bytes() -> usize { core::mem::size_of::<Word>() }
+pub fn alignment() -> usize { core::mem::align_of::<Frame>() }
+"#;
+    let main = f.source("src/main.rs", r#"use model::{Frame, Word};
+fn main() {
+    let a = core::mem::size_of::<Word>();
+    let b = core::mem::align_of::<Word>();
+    let c = core::mem::size_of::<Frame>();
+    assert_eq!(model::bytes(), a);
+    assert_eq!(model::alignment(), b);
+    println!("{} {} {}", a, b, c);
+}
+"#);
+    let exe = f.root.join("target/debug/calls");
+    for (phase, count, expected) in [
+        ("initial", 8, "8 8 16\n"), ("edited", 12, "16 8 24\n"), ("repair", 8, "8 8 16\n")
+    ] {
+        f.source(path, &provider.replace("[u8; 8]", &format!("[u8; {count}]")));
+        f.compare_library_readers(phase, "model", "model", &main, &exe, expected.as_bytes());
+    }
+    f.source(path, "#![no_std]\npub struct Token(pub u64);\n#[repr(C)] pub union Bad { pub token: Token }\n");
+    let rejected = f.invoke("non-copy", f.native_cargo().args(["check", "--offline", "-p", "model"]));
+    assert_eq!(rejected.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("a union field must implement Copy"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_c_functions_preserve_the_calling_convention_across_edits() {
+    let f = Fixture::new("abi-c-fns");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    let path = "model/src/lib.rs";
+    let provider = r#"#![no_std]
+pub extern "C" fn mask(n: u64) -> u64 { n ^ 19 }
+pub extern "C" fn join(a: i32, b: i32) -> i32 { a | b }
+"#;
+    let client = r#"fn apply(cb: extern "C" fn(u64) -> u64, x: u64) -> u64 { cb(x) }
+fn main() {
+    let cb: extern "C" fn(i32, i32) -> i32 = model::join;
+    println!("{} {}", apply(model::mask, 57), cb(-8, 3));
+}
+"#;
+    let exe = f.root.join("target/debug/calls");
+    for (phase, c) in [("initial", true), ("changed", false), ("restored", true)] {
+        let rust = |s: &str| s.replace("extern \"C\" ", "");
+        f.source(path, &if c { provider.to_owned() } else { rust(provider) });
+        let main = f.source("src/main.rs", &if c { client.to_owned() } else { rust(client) });
+        f.compare_library_readers(phase, "model", "model", &main, &exe, b"42 -5\n");
+        let check = f.succeeds(&format!("{phase}-provider"), f.native_cargo()
+            .args(["check", "--offline", "-p", "model", "--message-format=json"]));
+        let artifact = cargo_library_artifact(&check, "model", ".rmeta");
+        f.source("src/main.rs", &if c { rust(client) } else { client.to_owned() });
+        let mismatch = f.invoke(&format!("{phase}-mismatch"), f.native_cargo().args(["check", "--offline"]));
+        assert_eq!(mismatch.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("E0308"));
+        let mismatch = f.invoke(&format!("{phase}-sdk-mismatch"), Command::new(&oracle)
+            .current_dir(&f.root).env_remove("LD_LIBRARY_PATH").args(["--edition=2024", "--emit=metadata", "--extern"])
+            .arg(format!("model={}", artifact.display())).arg(&main));
+        assert!(!mismatch.status.success());
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("E0308"));
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_callback_abi_survives_library_edits() {
+    let f = Fixture::new("abi-callbacks");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = r#"#![no_std]
+pub fn apply(call: extern "C" fn(u64) -> u64, value: u64) -> u64 { call(value) }
+pub fn combine(x: i32, f: extern "C" fn(i32, i32) -> i32, y: i32) -> i32 { f(x, y) }
+"#;
+    let client = r#"extern "C" fn mask(x: u64) -> u64 { x ^ 19 }
+extern "C" fn join(x: i32, y: i32) -> i32 { x | y }
+fn main() {
+    println!("{} {}", model::apply(mask, 57), model::combine(-8, join, 3));
+}
+"#;
+    let exe = f.root.join("target/debug/calls");
+    for (phase, c) in [("initial", true), ("changed", false), ("restored", true)] {
+        let adapt = |s: &str| if c { s.to_owned() } else { s.replace("extern \"C\" ", "") };
+        f.source("model/src/lib.rs", &adapt(provider));
+        if phase != "initial" {
+            let mismatch = f.invoke(&format!("{phase}-mismatch"), f.native_cargo().args(["check", "--offline"]));
+            assert_eq!(mismatch.status.code(), Some(101));
+            assert!(String::from_utf8_lossy(&mismatch.stderr).contains("E0308"));
+        }
+        let main = f.source("src/main.rs", &adapt(client));
+        f.compare_library_readers(phase, "model", "model", &main, &exe, b"42 -5\n");
+    }
+    // An unconstrained callback can carry effects even with an integer ABI.
+    let log = f.root.join("callback.jsonl");
+    let denied = f.invoke("pure", f.native_cargo().args(["check", "--offline", "-p", "model"])
+        .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+        .env("CARGO_TARGET_DIR", f.root.join("checked")).env("LUSTR_PROOF_PATH", &log));
+    assert_eq!(denied.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("verification failed for pure contract: apply"));
+    assert!(!log.try_exists().unwrap() || std::fs::read(&log).unwrap().is_empty());
+
+    let plain = f.succeeds("no-debug", f.native_cargo().args(["run", "--offline", "--quiet"])
+        .env("CARGO_TARGET_DIR", f.root.join("plain")).env("CARGO_PROFILE_DEV_DEBUG", "0"));
+    assert_eq!(plain.stdout, b"42 -5\n");
+
+    f.source("model/src/lib.rs", r#"#![no_std]
+fn increment(i: u64) -> u64 { i + 1 }
+pub extern "C" fn forward(i: u64) -> u64 { increment(i) }
+"#);
+    let unwinding = f.invoke("overflow", f.native_cargo().args(["build", "--offline", "-p", "model"])
+        .env("CARGO_TARGET_DIR", f.root.join("unwinding")));
+    assert_eq!(unwinding.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&unwinding.stderr).contains("C boundary requires panic termination"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_symbol_names_follow_checked_export_attributes() {
+    let f = Fixture::new("abi-export");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "model/src/lib.rs";
+    let provider = r#"#![no_std]
+#[unsafe(no_mangle)]
+pub fn exported_mask(x: u64) -> u64 { x ^ 19 }
+#[unsafe(no_mangle)]
+pub extern "C" fn exported_union(x: i32, y: i32) -> i32 { x | y }
+"#;
+    let main = f.source("src/main.rs", r#"fn main() {
+    println!("{} {}", model::exported_mask(57), model::exported_union(-8, 3));
+}
+"#);
+    let exe = f.root.join("target/debug/calls");
+    for (phase, exposed) in [("initial", true), ("mangled", false), ("repair", true)] {
+        f.source(path, &if exposed { provider.to_owned() } else { provider.replace("#[unsafe(no_mangle)]", "") });
+        f.compare_library_readers(phase, "model", "model", &main, &exe, b"42 -5\n");
+        let output = f.succeeds(&format!("{phase}-artifact"), f.native_cargo()
+            .args(["build", "--offline", "--message-format=json", "-p", "model"]));
+        let lib = cargo_library_artifact(&output, "model", ".rlib");
+        let nm = f.succeeds(&format!("{phase}-nm"), Command::new("nm").args(["--defined-only", "-g"]).arg(lib));
+        for name in ["exported_mask", "exported_union"] {
+            let count = String::from_utf8_lossy(&nm.stdout).lines().filter(|line| line.split_whitespace().last() == Some(name)).count();
+            assert_eq!(count, usize::from(exposed), "{phase} {name}");
+        }
+    }
+    f.source(path, &format!("#![forbid(unsafe_code)]\n{provider}"));
+    let disallowed = f.invoke("forbidden", f.native_cargo().args(["check", "--offline", "-p", "model"]));
+    assert_eq!(disallowed.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&disallowed.stderr).contains("no_mangle"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_c_literal_views_preserve_raw_utf8_bytes_and_terminators() {
+    let f = Fixture::new("abi-c-bytes");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "model/src/lib.rs";
+    let provider = r##"#![no_std]
+pub fn size() -> usize { c"é\xff".to_bytes().len() }
+pub fn raw() -> usize { cr#"a\n"#.to_bytes_with_nul().len() }
+pub fn empty() -> bool { c"".to_bytes().is_empty() }
+"##;
+    let main = f.source("src/main.rs", r#"fn main() {
+    let bytes: &[u8] = c"中\xfe".to_bytes_with_nul();
+    println!("{} {} {} {} {} {}", model::size(), model::raw(), model::empty(), bytes[0], bytes[3], bytes[4]);
+}
+"#);
+    let exe = f.root.join("target/debug/calls");
+    for (phase, s, expected) in [
+        ("initial", "é", "3 4 true 228 254 0\n"),
+        ("edited", "q", "2 4 true 228 254 0\n"),
+        ("repair", "é", "3 4 true 228 254 0\n"),
+    ] {
+        f.source(path, &provider.replace("é", s));
+        f.compare_library_readers(phase, "model", "model", &main, &exe, expected.as_bytes());
+    }
+    f.source(path, &provider.replace("é", "\\x00"));
+    let rejected = f.invoke("nul", f.native_cargo().args(["check", "--offline", "-p", "model"]));
+    assert_eq!(rejected.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("C string"));
 }

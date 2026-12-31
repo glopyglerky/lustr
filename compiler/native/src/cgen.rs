@@ -10768,6 +10768,72 @@ pub fn loc_unit(files: &SlotFiles, slot_lines: &[u32]) -> String {
     c
 }
 
+pub(crate) struct StaticUnit {
+    pub text: String,
+    pub exports: Vec<String>,
+}
+
+/// An archive is initialized by the loader. Its entry points name
+/// checked, unmangled C exports, and each calls its original native body.
+/// Use the runtime's catch point to prevent unwinding across the C ABI.
+pub(crate) fn static_library_unit(p: &Program, slots: &[u32], outputs: &[FnOut]) -> Result<StaticUnit, &'static str> {
+    let init = unwind_init(p, |id| slots[id.0 as usize]).ok_or("missing archive runtime state")?;
+    let [a, b, c, d] = init.ids;
+    let mode = if init.unwind && init.tables { 2 } else { init.unwind as u8 };
+    let mut unit = unit_header();
+    unit.push_str("void lust_loc_init(void);\nvoid lust_kstatics_init(void);\n");
+    if let Some(slot) = init.hook_runner && names::release() {
+        let _ = writeln!(unit, "lust_Unit {}(uint8_t);", names::body(slot));
+    }
+    let _ = writeln!(unit, "__attribute__((constructor,visibility(\"hidden\"))) void lust_archive_init(void) {{");
+    let _ = writeln!(unit, "  lust_loc_init(); lust_unw_init({mode}, {a}ull, {b}ull, {c}ull, {d}ull);");
+    // The host executable owns SIGPIPE and stack guard setup. An archive
+    // must not replace the process's signal handlers on load.
+    unit.push_str("  lust_base_init(); lust_kstatics_init();\n");
+    if let Some(slot) = init.hook_runner {
+        let runner = if names::release() { names::body(slot) } else { format!("lust_fns[{slot}]") };
+        let _ = writeln!(unit, "  lust_hook_set_runner((lust_fnptr){runner});");
+    }
+    unit.push_str("}\n");
+    let mut exported = std::collections::BTreeSet::new();
+    for (i, info) in p.fns.iter().enumerate() {
+        if !matches!(info.loc, crate::check::collect::FnLoc::Item(_))
+            || p.gx.fn_class[i] != crate::check::generics::FnClass::Plain { continue; }
+        let def = info.def(&p.ast);
+        if !def.attrs.iter().any(|a| a.path.len() == 1 && p.interner.get(a.path[0].name) == "no_mangle") { continue; }
+        let name = p.interner.get(def.name);
+        if def.qual.abi.is_none() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            || !exported.insert(name) {
+            return Err("static library export requires a unique direct C signature");
+        }
+        let slot = slots[i];
+        let tag = names::fn_tag_opt(slot).ok_or("missing static export identity")?;
+        let code = outputs.get(slot as usize).ok_or("missing static export body")?;
+        let body = if !code.ll.is_empty() { format!("fl_{tag}") } else { names::body(slot) };
+        let ty = |t| ctype(&cty(&p.tys, t));
+        let ret = ty(info.ret);
+        let fields = info.params.iter().enumerate().map(|(k,&t)| format!("{} a{k}", ty(t))).collect::<Vec<_>>();
+        let args = if fields.is_empty() { "void".to_string() } else { fields.join(", ") };
+        let values = (0..fields.len()).map(|k| format!("a{k}")).collect::<Vec<_>>().join(", ");
+        let _ = writeln!(unit, "extern {ret} {body}({args});");
+        if init.unwind {
+            let _ = writeln!(unit, "struct ctx_{tag} {{ {ret} result; {} }};", fields.iter().map(|f| format!("{f};")).collect::<String>());
+            let refs = (0..fields.len()).map(|k| format!("ctx->a{k}")).collect::<Vec<_>>().join(", ");
+            let _ = writeln!(unit, "static void call_{tag}(void *raw) {{ struct ctx_{tag} *ctx = raw; ctx->result = {body}({refs}); }}");
+        }
+        let _ = writeln!(unit, "__attribute__((retain)) {ret} entry_{tag}({args}) __asm__(\"{name}\");\n{ret} entry_{tag}({args}) {{");
+        if init.unwind {
+            let _ = writeln!(unit, "  struct ctx_{tag} ctx = {{ 0, {values} }};");
+            let _ = writeln!(unit, "  if (lust_unw_try(call_{tag}, &ctx)) abort();\n  return ctx.result;");
+        } else {
+            let _ = writeln!(unit, "  return {body}({values});");
+        }
+        unit.push_str("}\n");
+    }
+    if exported.is_empty() { return Err("no supported static library exports"); }
+    Ok(StaticUnit { text: unit, exports: exported.into_iter().map(String::from).collect() })
+}
+
 /// Unit 0: globals, overlay registration, and `main`. Rebuilt on every
 /// build; the per-slot location tables live in `loc_unit`, which is
 /// rebuilt only when they change. With `init` (see `unwind_init`) it
@@ -12358,7 +12424,10 @@ pub fn fn_unit_parts(
         // The plain C of an LLVM unit holds only its fns' C ABI wrappers and trampolines, and
         // cc.rs compiles them after the helpers' C, which declares every type they name
         // (`compile_pair`): nothing comes before the mark (a main entry keeps it all).
-        if term_main.is_none() {
+        // Keep an archive's wrapper prelude separate. Its cross-unit
+        // wrappers need external linkage until section GC, while duplicate
+        // helper copies stay internal in their own bitcode module.
+        if term_main.is_none() && !p.static_library {
             c = ll::BODY_MARK.to_string();
         }
         h
@@ -13007,7 +13076,12 @@ fn decl_own(p: &Program, t: &CTy, block: Option<Layout>, out: &mut String) {
                                     (format!("{} f{i}", ctype(&ft)), field_layout(p, &ft), l.field_offsets[i])
                                 })
                                 .collect();
-                            let _ = writeln!(out, "struct {} {{ {}}};", an.clone(), layout_members(&fields, Some(l.size), l.align));
+                            if adt.repr.kind == layout::ReprKind::CUnion {
+                                let members = fields.iter().map(|(decl, _, _)| format!("{decl}; ")).collect::<String>();
+                                let _ = writeln!(out, "struct {an} {{ union {{ {members}}}; }};");
+                            } else {
+                                let _ = writeln!(out, "struct {} {{ {}}};", an.clone(), layout_members(&fields, Some(l.size), l.align));
+                            }
                         }
                         layout_assert(out, &an.clone(), &l);
                     }

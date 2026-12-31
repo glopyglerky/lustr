@@ -174,10 +174,14 @@ impl ProofRecord {
         // v1 consumers must fail closed on mixed scalar and generic
         // certificates. The move witness is part of the admitted record.
         if !proof.transfers.is_empty() {
-            record["schema"] = json!("lustr-purity-v2");
+            let fields = proof.transfers.iter().any(|t| t.2.is_some());
+            record["schema"] = json!(if fields { "lustr-purity-v3" } else { "lustr-purity-v2" });
             record["scope"] = json!("scalar-ir-and-linear-transfers");
-            record["linear_transfers"] = json!(proof.transfers.iter().map(|(name, arity, slots)|
-                json!({"name":name, "inputs":arity, "moves":slots})).collect::<Vec<_>>());
+            record["linear_transfers"] = json!(proof.transfers.iter().map(|(name, arity, fields, slots)| {
+                let mut t = json!({"name":name, "inputs":arity, "moves":slots});
+                if let Some(n) = fields { t["receiver_fields"] = json!(n); }
+                t
+            }).collect::<Vec<_>>());
         }
         // Bind the source snapshots actually checked, not a late reread of
         // whatever is on disk when a worker finishes linking.
@@ -237,13 +241,13 @@ fn stamp(path:&Path)->Result<Stamp,String>{
     Ok(Stamp(m.dev(),m.ino(),m.len(),m.mtime(),m.mtime_nsec(),m.ctime(),m.ctime_nsec()))
 }
 struct Installed {
-    root:PathBuf, sdk:Arc<metadata::Sdk>, inputs:Vec<(PathBuf,Stamp)>, tools:Value,
+    root:PathBuf, sdk:Arc<metadata::Sdk>, inputs:Vec<(PathBuf,Stamp)>,
     standard: Option<Arc<metadata::Sdk>>,
-    archive_inputs: Vec<ArchiveToolInput>,
-    archive_verification: OnceLock<Result<(), String>>,
     metadata_reader: metadata_query::MetadataReader,
 }
 
+// Retain the previous reader controls for historical tool receipts.
+#[cfg(test)]
 // Bound resident memory even for the 200 MiB LLVM library. Each byte must
 // still match the receipt, including the end of the last partial buffer.
 fn archive_input_matches(
@@ -288,12 +292,6 @@ fn archive_receipt_rejects_changes_truncation_and_extra_bytes() {
     );
 }
 
-struct ArchiveToolInput {
-    path: PathBuf,
-    size: u64,
-    sha256: String,
-}
-
 impl Installed {
     fn load()->Result<Arc<Self>,String>{
         let root=std::env::current_exe().map_err(|e|e.to_string())?.parent().and_then(Path::parent)
@@ -322,39 +320,15 @@ impl Installed {
         } else {
             None
         };
-        let tool_path=root.join("lib/lustr-metadata/artifact-tools.json");
-        let bytes=fs::read(&tool_path).map_err(|e|e.to_string())?;
-        if bytes!=include_bytes!("../../../upstream/metadata-artifact-tools.json") {
-            return Err("installed artifact tool declaration differs from compiler construction".into());
-        }
-        paths.push(tool_path);
-        let manifest:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
-        for field in ["tools","allowed_sdk_libraries"] {
-            for record in manifest[field].as_array().ok_or("artifact tool closure absent")? {
-                paths.push(root.join(record["path"].as_str().ok_or("artifact tool path absent")?));
-            }
-        }
         let inputs=paths.into_iter().map(|p|Ok((p.clone(),stamp(&p)?))).collect::<Result<Vec<_>,String>>()?;
         let sdk=Arc::new(lustr_metadata_sdk::open_bound(&inputs[0].0,&root,protocol::library_contract::SDK_RECEIPT)?);
         let standard = standard.map(|context| context.with_shared_core(&sdk).map(Arc::new)).transpose()?;
-        let mut tools=Vec::new();
-        let mut archive_inputs = Vec::new();
-        for field in ["tools","allowed_sdk_libraries"] {
-            for record in manifest[field].as_array().ok_or("artifact tool closure absent")? {
-                let path=root.join(record["path"].as_str().ok_or("artifact tool path absent")?);
-                let size = record["size"].as_u64().ok_or("artifact tool length absent")?;
-                let sha256 = record["sha256"].as_str().ok_or("artifact tool digest absent")?;
-                if field=="tools" {tools.push(json!({"path":path,"sha256":record["sha256"],"size":record["size"]}));}
-                archive_inputs.push(ArchiveToolInput { path, size, sha256: sha256.into() });
-            }
-        }
         for (path,before) in &inputs {
             if stamp(path)?!=*before {return Err("metadata SDK changed during owner initialization".into());}
         }
         SDK_LOADS.fetch_add(1,Ordering::Relaxed);
         let metadata_reader = metadata_query::MetadataReader::new(&root);
-        Ok(Arc::new(Self { root, sdk, standard, inputs, tools: json!(tools), archive_inputs,
-            archive_verification: OnceLock::new(), metadata_reader }))
+        Ok(Arc::new(Self { root, sdk, standard, inputs, metadata_reader }))
     }
     fn unchanged(&self)->Result<(),String>{
         for (path,loaded) in &self.inputs {
@@ -363,20 +337,6 @@ impl Installed {
         Ok(())
     }
 
-    fn verify_archive_tools(&self) -> Result<(), String> {
-        self.archive_verification.get_or_init(|| {
-            let mut buffer = vec![0; 128 * 1024];
-            for tool in &self.archive_inputs {
-                let matches = fs::File::open(&tool.path)
-                    .and_then(|file| archive_input_matches(file, tool.size, &tool.sha256, &mut buffer))
-                    .map_err(|error| format!("artifact tool closure {}: {error}", tool.path.display()))?;
-                if !matches {
-                    return Err("artifact tool closure differs from original exact bytes".into());
-                }
-            }
-            self.unchanged()
-        }).clone()
-    }
 }
 pub(crate) struct Owner {
     installed:Arc<Installed>, artifacts:Service, identity:String,
@@ -411,7 +371,7 @@ impl Owner {
             source:key.source_path.clone(),cwd:key.working_directory.to_str().ok_or("library cwd is not Unicode")?.into(),
             profile:metadata::Profile{overflow_checks:req.session.profile.overflow_checks,
                 debug_assertions:req.session.profile.debug_assertions,panic_abort:req.session.profile.panic_abort}};
-        let artifacts=Service::new(installed.sdk.clone(),installed.root.clone(),context)?;
+        let artifacts=Service::new(installed.sdk.clone(),context)?;
         let executable = if let Some(dependencies) = &key.executable_dependencies {
             if req.session.krate.manifest_path.is_none() && !key.standalone {
                 return Err("Cargo executable artifacts require the selected unit".into());
@@ -487,8 +447,7 @@ impl Owner {
         let report_root=req.client.env.as_ref().and_then(|env|env.iter().find(|(name,_)|name=="LUSTR_LIBRARY_REPORT_DIR").map(|(_,value)|PathBuf::from(value)));
         let key=req.session.library.as_ref().expect("library entry is typed");
         let observed=report_root.is_some();
-        let step=report_root.as_ref().map_or_else(||session.obj_dir().join(format!("artifact-request-{serial}")),
-            |root|root.join(format!("request-{}-{serial}",std::process::id())));
+        let step=report_root.as_ref().map(|root|root.join(format!("request-{}-{serial}",std::process::id())));
         let owner_start=observed.then(||OWNER_START.get_or_init(||fs::read_to_string("/proc/self/stat").ok().and_then(|s|s.rsplit_once(") ")
             .and_then(|(_,tail)|tail.split_whitespace().nth(19).map(str::to_owned)))).clone()).flatten();
         let profile=req.session.profile;
@@ -510,7 +469,7 @@ impl Owner {
                 "profile":{"panic_abort":profile.panic_abort,"overflow_checks":profile.overflow_checks,"debug_assertions":profile.debug_assertions},
             "cfg":key.cfg,"check_cfg":key.check_cfg,"search_dirs":key.search_paths},
             "source_path":req.file,"sdk_receipt_sha256":key.sdk_receipt,"status":3,"phase":"native-prepare",
-            "artifact_tools":self.installed.tools,"commands":[],"objects":[],"outputs":[],"checked_definitions":[],"generated_definitions":[],
+            "artifact_tools":[],"archive_writer":"ar_archive_writer-0.5.5-gnu","commands":[],"objects":[],"outputs":[],"checked_definitions":[],"generated_definitions":[],
             "artifact_reused":false,"counts":{"checked_bodies":0,"generated_bodies":0,"compiled_objects":0,"reused_objects":0,
                 "metadata_encodes":0,"archive_builds":0,"sdk_loads":SDK_LOADS.load(Ordering::Relaxed)},"timings_ns":{}})}
             else {json!({"phase":"native-prepare","commands":[],"objects":[],"counts":{"metadata_encodes":0,"archive_builds":0}})};
@@ -521,8 +480,8 @@ impl Owner {
         let outcome=(||->Result<(),String>{
             if let Some(root)=&report_root {
                 if !root.is_absolute() || !root.is_dir(){return Err("library report directory must be an existing absolute directory".into());}
-            } else {fs::create_dir_all(session.obj_dir()).map_err(|e|e.to_string())?;}
-            fs::create_dir(&step).map_err(|e|format!("create library request scope: {e}"))?;
+                fs::create_dir(step.as_ref().unwrap()).map_err(|e|format!("create library request scope: {e}"))?;
+            }
             // Rust's stable crate identity consumes this version. The actual
             // client environment is revalidated even for a retained no-op.
             if !version_supported(req) {
@@ -538,7 +497,6 @@ impl Owner {
                     report["phase"] = json!("native-completion");
                     return Ok(());
                 }
-                self.installed.verify_archive_tools()?;
             }
             // Exactly one continuation; metadata consumes its completed snapshot.
             let native_start=observed.then(std::time::Instant::now);
@@ -610,7 +568,7 @@ impl Owner {
             } else {
                 let snapshot = state.snapshot.clone().ok_or("native library returned no actual emission snapshot")?;
                 (Some(self.artifacts.artifact_with_options(
-                    &snapshot, &step, &mut report, observed, req.library_options.embed_metadata, metadata_context,
+                    &snapshot, step.as_deref(), &mut report, req.library_options.embed_metadata, metadata_context,
                 )?), None)
             };
             let check_paths;
@@ -639,7 +597,17 @@ impl Owner {
                 prepare_direct_outputs(req, paths, &inputs[1..])?;
                 Vec::new()
             } else {
-                dep_info(paths, &inputs, &BTreeMap::new())?
+                let mut checksums = Checksums::new();
+                if req.library_options.checksum_blake3 {
+                    record_checksum(&mut checksums, &inputs[0], state.source.as_bytes());
+                    if let Some(map) = modules {
+                        for (i, path) in inputs.iter().enumerate().skip(1) {
+                            let text = map.text(crate::diag::FileId(i as u32)).ok_or("missing module checksum input")?;
+                            record_checksum(&mut checksums, path, text.as_bytes());
+                        }
+                    }
+                }
+                dep_info(paths, &inputs, &BTreeMap::new(), &checksums)?
             };
             let check_bytes;
             let build_bytes;
@@ -681,9 +649,9 @@ impl Owner {
                     let transfer = |i: usize| (staged[i].as_path(), paths[i].as_path());
                     let published = match paths.len() {
                         1 => directory.replace_set(transfer(0), &[]),
-                        2 if check => directory.replace_set(transfer(1), &[transfer(0)]),
-                        2 => directory.replace_set(transfer(0), &[transfer(1)]),
-                        _ => directory.replace_set(transfer(0), &[transfer(1), transfer(2)]),
+                        2 if check => directory.replace(transfer(1), &[transfer(0)], req.library_options.verify_pure),
+                        2 => directory.replace(transfer(0), &[transfer(1)], req.library_options.verify_pure),
+                        _ => directory.replace(transfer(0), &[transfer(1), transfer(2)], req.library_options.verify_pure),
                     };
                     match published.map_err(|e|format!("replace library output set: {e}"))? {
                         publication::Replacement::Durable=>{
@@ -762,15 +730,13 @@ impl Owner {
         report["status"]=json!(response.code);
         report["outcome"]=json!(if response.code==0{"emitted"}else if response.code==1{"rejected"}else if response.code==protocol::RUST_COMPLEMENT_REQUIRED{"requires-rust"}else if response.code==4{"integration-incomplete"}else{"failed"});
         report["native_diagnostics"]=json!(response.stderr);
-        if observed && step.is_dir() {
+        if let Some(step) = step && step.is_dir() {
             let evidence=(||->Result<(),String>{
                 write_new(&step.join("native.stdout"),response.stdout.as_bytes())?;
                 write_new(&step.join("native.stderr"),response.stderr.as_bytes())?;
                 write_new(&step.join("report.json"),&serde_json::to_vec_pretty(&report).map_err(|e|e.to_string())?)
             })();
             if let Err(error)=evidence {response.code=3;response.stderr.push_str(&format!("error: public library observation failed: {error}\n"));normalize_failure(req,&mut response);}
-        } else if step.is_dir() {
-            if let Err(error)=fs::remove_dir_all(&step) {response.code=3;response.stderr.push_str(&format!("error: public library cleanup failed: {error}\n"));normalize_failure(req,&mut response);}
         }
         response
     }
@@ -793,6 +759,7 @@ impl Owner {
             self.installed.unchanged()?;
             if !version_supported(req) { return Err("executable SDK version differs from the pinned context".into()); }
             let key = req.session.library.as_ref().ok_or("executable context absent")?;
+            session.caches.static_exports.clear();
             let check = req.cmd == driver::Cmd::Check;
             let verified_inputs = if req.library_options.verify_pure {
                 session.caches.purity.certificate = None;
@@ -816,6 +783,7 @@ impl Owner {
                 let mut source = None;
                 let mut inputs = vec![req.client.shown.as_deref().unwrap_or(&req.file).to_owned()];
                 let mut environment = BTreeMap::new();
+                let mut checksums = Checksums::new();
                 let mut unused = Vec::new();
                 let mut response = {
                     let macro_request = executable.macro_request();
@@ -830,7 +798,11 @@ impl Owner {
                                     verified_modules = Some(prepared.source_map().clone());
                                 }
                             }
-                            let observed = prepared.executable_source_inputs()?;
+                            let checksum = req.library_options.checksum_blake3;
+                            if checksum { record_checksum(&mut checksums, &inputs[0], prepared.source().as_bytes()); }
+                            let observed = prepared.executable_source_inputs(checksum.then_some(
+                                |path: &Path, bytes: &[u8]| record_checksum(&mut checksums, path, bytes)
+                            ))?;
                             inputs.extend(observed.files);
                             environment = observed.environment;
                             if req.json && req.library_options.force_warn_unused_crate_dependencies {
@@ -886,13 +858,23 @@ impl Owner {
                 if check {
                     write_new(&staged.out, &[])?;
                 }
-                if key.emit_object {
+                if !check && !reused && (key.emit_object || key.static_library) {
                     // An executable renamed to .o must never escape the stage.
                     let mut elf = [0u8; 20];
                     let mut file = fs::File::open(&staged.out).map_err(|e| format!("open native object: {e}"))?;
                     std::io::Read::read_exact(&mut file, &mut elf).map_err(|e| format!("read native object: {e}"))?;
                     if &elf[..7] != b"\x7fELF\x02\x01\x01" || elf[16..20] != [1, 0, 62, 0] {
                         return Err("expected a relocatable x86-64 ELF object".into());
+                    }
+                    if key.static_library {
+                        let member = format!("{}.o", key.crate_name);
+                        let mut bytes = fs::read(&staged.out).map_err(|e| e.to_string())?;
+                        let exports = std::mem::take(&mut session.caches.static_exports);
+                        crate::library_artifact::isolate_static_exports(&mut bytes, &exports, !req.session.profile.panic_abort)?;
+                        let members = BTreeMap::from([(member.clone(), Arc::new(bytes))]);
+                        let archive = crate::library_artifact::assemble_archive(&members, &[member])?;
+                        fs::write(&staged.out, archive).map_err(|err| format!("stage static library: {err}"))?;
+                        fs::set_permissions(&staged.out, fs::Permissions::from_mode(0o644)).map_err(|e|e.to_string())?;
                     }
                 }
                 let completed = if let Some((source, module_sources)) = source {
@@ -918,8 +900,8 @@ impl Owner {
                     .map_err(|e| format!("lock executable outputs: {e}"))?;
                 let published = if let Some(dependencies) = &dependencies {
                     let dep = stage.join(key.dep_info_name());
-                    write_new(&dep, &dep_info(&[dependencies.clone(), output.clone()], &inputs, &environment)?)?;
-                    directory.replace_set((&staged.out, &output), &[(&dep, dependencies)])
+                    write_new(&dep, &dep_info(&[dependencies.clone(), output.clone()], &inputs, &environment, &checksums)?)?;
+                    directory.replace((&staged.out, &output), &[(&dep, dependencies)], req.library_options.verify_pure)
                 } else {
                     directory.replace_set((&staged.out, &output), &[])
                 };
@@ -1003,7 +985,15 @@ fn output_records(paths:&[PathBuf],expected:&[&[u8]],emits:&[&str])->Value{
 }
 /// Original Rust 5b7b37 rustc_interface::passes::escape_dep_filename and
 /// write_out_deps layout, applied to the actual completed source/output list.
-fn dep_info(outputs: &[PathBuf], sources: &[PathBuf], environment: &BTreeMap<String, Option<String>>) -> Result<Vec<u8>, String> {
+// Derive dep-info from the sources the retained owner actually checked.
+type Checksums = BTreeMap<PathBuf, (blake3::Hash, usize)>;
+
+fn record_checksum(checksums: &mut Checksums, path: &Path, bytes: &[u8]) {
+    checksums.insert(path.to_owned(), (blake3::hash(bytes), bytes.len()));
+}
+
+fn dep_info(outputs: &[PathBuf], sources: &[PathBuf], environment: &BTreeMap<String, Option<String>>,
+            checksums: &Checksums) -> Result<Vec<u8>, String> {
     let escape = |path: &Path| {
         let path = path.to_str().ok_or("dep-info path is not Unicode")?;
         if path.contains(['\n', '\r', '\0']) {
@@ -1044,6 +1034,9 @@ fn dep_info(outputs: &[PathBuf], sources: &[PathBuf], environment: &BTreeMap<Str
             }
             text.push('\n');
         }
+    }
+    for (path, (digest, len)) in checksums {
+        text.push_str(&format!("# checksum:blake3={digest} file_len:{len} {}\n", escape(path)?));
     }
     Ok(text.into_bytes())
 }

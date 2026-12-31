@@ -3,6 +3,8 @@
 // Schema names/order extracted exactly; TyCtxt-bound semantic payload types are replaced by the checked native adapter, not imported.
 /// AttributeKind::DocComment in the pinned rustc_attr_ir enum.
 pub const DOC_COMMENT: u8 = 21;
+/// AttributeKind::MustUse in compiler/rustc_attr_ir/src/data_structures.rs.
+pub const MUST_USE: u8 = 52;
 
 /// Exact original table order. Unsupported categories remain absent only after native completion.
 pub const TABLE_FIELDS: &[&str] = &[

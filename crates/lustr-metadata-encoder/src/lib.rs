@@ -35,13 +35,25 @@ mod upstream {
 use alloc::{collections::{BTreeMap, BTreeSet}, string::String, vec::Vec};
 
 pub use extern_metadata::{
-    ProjectionDefinitions, PublicKind, ScalarCrate, archive_metadata_matches, archive_object_members,
+    ProjectionDefinitions, PublicKind, ScalarCrate, archive_metadata_matches, archive_metadata_matches_for_target, archive_object_members,
     read_cargo_crate, read_executable_crate, read_link_crate, read_scalar_crate,
 };
 pub use sdk::{ScalarImport, Sdk, SdkDependency};
 
 pub const RUST_REVISION: &str = "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494";
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
+
+/// Target identity is a property of the authenticated SDK, never the build host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MetadataTarget { LinuxX86_64, DarwinArm64 }
+impl MetadataTarget {
+    pub const fn triple(self) -> &'static str {
+        match self { Self::LinuxX86_64 => TARGET, Self::DarwinArm64 => "aarch64-apple-darwin" }
+    }
+    pub fn from_triple(value: &str) -> Option<Self> {
+        match value { TARGET => Some(Self::LinuxX86_64), "aarch64-apple-darwin" => Some(Self::DarwinArm64), _ => None }
+    }
+}
 
 /// Native identities are retained verbatim. They are never cast into Rust IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,14 +116,20 @@ pub struct Constant {
 }
 
 #[derive(Clone, Debug)]
-pub struct UnitVariant {
+pub struct EnumVariant {
+    pub constructor: Option<StructCtor>,
+    pub fields: Vec<RecordField>,
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
 }
 
+impl EnumVariant {
+    fn width(&self) -> usize { 1 + usize::from(self.constructor.is_some()) + self.fields.len() }
+}
+
 impl Record {
     fn width(&self) -> usize {
-        1 + usize::from(self.constructor.is_some()) + self.fields.len() + self.parameters.len() + self.variants.as_ref().map_or(0, |vs| 2 * vs.len())
+        1 + usize::from(self.constructor.is_some()) + self.fields.len() + self.parameters.len() + self.variants.as_ref().map_or(0, |vs| vs.iter().map(EnumVariant::width).sum())
     }
 }
 
@@ -127,6 +145,10 @@ pub struct Alias {
 /// fields to argument positions, independently of the argument names.
 #[derive(Clone, Debug)]
 pub struct Template {
+    /// Leading parameters bound once by the declaring impl.
+    pub inherited: usize,
+    /// Inherent items belong to their impl, never to the file's value namespace.
+    pub implementation: Option<(String, Span)>,
     pub id: NativeId,
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
@@ -134,6 +156,7 @@ pub struct Template {
     pub inputs: Vec<(String, Span, FieldType)>,
     pub output: FieldType,
     pub result_span: Span,
+    pub projected: bool,
     pub moves: Vec<u32>,
 }
 
@@ -141,7 +164,7 @@ pub struct Template {
 /// independent decoding. Compare by reference so nested substitutions
 /// cannot expand into unbounded cloned type trees.
 fn valid_transfer(
-    arity: usize, inputs: &[&FieldType], output: &FieldType, moves: &[u32],
+    projected: bool, arity: usize, inputs: &[&FieldType], output: &FieldType, moves: &[u32],
     records: &[(usize, Option<Vec<&FieldType>>)],
 ) -> bool {
     use FieldType::*;
@@ -167,23 +190,44 @@ fn valid_transfer(
             _ => false,
         }
     }
-    if !(1..=16).contains(&arity) || !field_type::linear_transfer(moves, inputs.len())
+    if !(1..=16).contains(&arity)
         || !fits(output, arity, records, 0) || !inputs.iter().all(|t| fits(t, arity, records, 0)) {
         return false;
     }
+    if projected {
+        let [Record(slot, args)] = inputs else { return false; };
+        let Some(fields) = &records[*slot as usize].1 else { return false; };
+        if !field_type::linear_transfer(moves, fields.len()) { return false; }
+        if fields.len() == 1 { return same(fields[0], output, args); }
+        let Tuple(result) = output else { return false; };
+        return result.len() == fields.len() && result.iter().zip(moves)
+            .all(|(ty, &slot)| same(fields[slot as usize], ty, args));
+    }
+    if !field_type::linear_transfer(moves, inputs.len()) { return false; }
     if moves == [0] && inputs[0] == output { return true; }
-    let Record(owner, args) = output else { return false; };
-    let Some(fields) = &records[*owner as usize].1 else { return false; };
-    fields.len() == moves.len() && fields.iter().zip(moves).all(|(field, &slot)|
-        same(field, inputs[slot as usize], args))
+    match output {
+        // Structural fields already refer to the function's own binders.
+        Tuple(fields) => fields.len() == moves.len() && fields.iter().zip(moves)
+            .all(|(field, &slot)| field == inputs[slot as usize]),
+        Array(element, count) => *count == moves.len() as u64
+            && inputs.iter().all(|&input| input == element.as_ref()),
+        Record(owner, args) => {
+            let Some(fields) = &records[*owner as usize].1 else { return false; };
+            fields.len() == moves.len() && fields.iter().zip(moves).all(|(field, &slot)|
+                same(field, inputs[slot as usize], args))
+        }
+        _ => false,
+    }
 }
 
-/// A public nominal definition. Some(variants) is a fieldless enum,
+/// A public nominal definition. Some(variants) is an enum,
 /// including an empty enum. Structs may also have a constructor value.
 #[derive(Clone, Debug)]
 pub struct Record {
+    pub layout: RecordLayout,
+    pub must_use: Option<Span>,
     pub constructor: Option<StructCtor>,
-    pub variants: Option<Vec<UnitVariant>>,
+    pub variants: Option<Vec<EnumVariant>>,
     pub docs: Vec<DocComment>,
     pub definition: NamedDefinition,
     pub parameters: Vec<NamedDefinition>,
@@ -201,7 +245,7 @@ pub struct RecordField {
 
 #[path = "../../../compiler/native/src/driver/field_type.rs"]
 mod field_type;
-pub use field_type::{ConstantBits, FieldType, InputType, StructCtor, TraitSubject};
+pub use field_type::{RecordLayout, ConstantBits, FieldType, InputType, StructCtor, TraitSubject, VariantDefinition};
 
 const MAX_FIELD_NODES: usize = 65_535;
 const MAX_FIELD_DEPTH: usize = 64;
@@ -266,7 +310,7 @@ pub struct ProjectionFamily {
     pub implementation: Option<ProjectionImplementation>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedDefinition {
     pub name: String,
     pub name_span: Span,
@@ -310,6 +354,11 @@ impl ScalarType {
             "char" => Some(Self::Char),
             _ => IntegerType::from_rust_name(name).map(Self::Integer),
         }
+    }
+
+    fn direct_c_integer(self) -> bool {
+        use IntegerType::*;
+        matches!(self, Self::Integer(Isize | Usize | I32 | U32 | I64 | U64))
     }
 
     fn has_direct_native_abi(self) -> bool {
@@ -483,6 +532,8 @@ impl ScalarBody {
 /// checks the remaining declaration and body obligations.
 #[derive(Clone, Debug)]
 pub struct Function {
+    pub no_mangle: bool,
+    pub extern_c: bool,
     /// Source module slot, distinct from the root and impl namespaces.
     pub module: Option<u32>,
     /// Nominal owner and enclosing impl span. Parameter zero carries the
@@ -563,6 +614,7 @@ pub struct Input<'a> {
 
 #[derive(Clone, Debug)]
 pub struct SymbolMapping {
+    pub no_mangle: bool,
     pub definition: NativeId,
     pub rust_def_index: u32,
     pub rust_def_path_hash: u64,
@@ -717,7 +769,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
     }
     if !valid_fields(&input.records.iter().map(|record| (
-        record.parameters.len(), record.fields.iter().map(|field| &field.ty).collect(),
+        record.parameters.len(), record.fields.iter().chain(record.variants.iter().flatten().flat_map(|v| &v.fields)).map(|field| &field.ty).collect(),
     )).collect::<Vec<_>>()) {
         return Err(failure("unresolved, recursive or ill-formed record field types"));
     }
@@ -751,6 +803,11 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     let mut ends = BTreeMap::new();
     let mut count = input.modules.len().saturating_add(input.functions.len()).saturating_add(input.constants.len()).saturating_add(input.reexports.len());
     for record in input.records {
+        if record.variants.is_some() && record.layout != RecordLayout::Rust
+            || record.layout == RecordLayout::CUnion && (record.constructor.is_some()
+                || record.fields.is_empty() || !record.parameters.is_empty()) {
+            return Err(failure("inconsistent record representation"));
+        }
         count = count.saturating_add(record.width());
         let item = &record.definition;
         let file = item.span.file;
@@ -759,6 +816,14 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             return Err(failure("struct identity, span or order differs from completed source"));
         }
         check_docs(&record.docs, *end, item.name_span.lo, file)?;
+        if let Some(mark) = record.must_use {
+            let spelling = source(file).and_then(|s| s.get(mark.lo as usize..mark.hi as usize));
+            if mark.file != file || mark.lo < *end || mark.hi > item.name_span.lo
+                || spelling.is_none_or(|s| !s.starts_with('#') || !s.ends_with("must_use"))
+                || record.docs.iter().any(|doc| doc.span.lo < mark.hi && doc.span.hi > mark.lo) {
+                return Err(failure("must_use differs from completed source"));
+            }
+        }
         let mut field_names = BTreeSet::new();
         let mut previous = item.name_span.hi;
         let mut param_names = BTreeSet::new();
@@ -766,20 +831,6 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             || record.constructor == Some(StructCtor::Unit) && !record.fields.is_empty()
             || record.fields.len() > u16::MAX as usize) {
             return Err(failure("invalid struct constructor shape"));
-        }
-        if let Some(variants) = &record.variants {
-            if !record.parameters.is_empty() || !record.fields.is_empty() {
-                return Err(failure("invalid unit enum declaration"));
-            }
-            for v in variants {
-                let variant = &v.definition;
-                check_docs(&v.docs, previous, variant.name_span.lo, file)?;
-                if !named_in(variant, file) || !field_names.insert(&variant.name)
-                    || variant.span.lo < previous || variant.span.hi > item.span.hi {
-                    return Err(failure("variant identity, span or order differs from its enum"));
-                }
-                previous = variant.span.hi;
-            }
         }
         if !record.parameters.is_empty() && (sdk.core_ordinal().is_none() || sdk.core_size_traits.is_none() || record.parameters.len() > 16) {
             return Err(failure("unrepresented generic record context"));
@@ -790,6 +841,38 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                 return Err(failure("unused or invalid record type parameter"));
             }
             previous = param.span.hi;
+        }
+        if let Some(variants) = &record.variants {
+            if !record.fields.is_empty() {
+                return Err(failure("invalid enum declaration"));
+            }
+            for v in variants {
+                let variant = &v.definition;
+                check_docs(&v.docs, previous, variant.name_span.lo, file)?;
+                if !named_in(variant, file) || !field_names.insert(&variant.name)
+                    || variant.span.lo < previous || variant.span.hi > item.span.hi {
+                    return Err(failure("variant identity, span or order differs from its enum"));
+                }
+                if v.constructor == Some(StructCtor::Unit) && !v.fields.is_empty()
+                    || v.fields.len() > u16::MAX as usize {
+                    return Err(failure("invalid enum constructor shape"));
+                }
+                let mut keys = BTreeSet::new();
+                let mut after = variant.name_span.hi;
+                for (i, f) in v.fields.iter().enumerate() {
+                    let d = &f.definition;
+                    check_docs(&f.docs, after, d.name_span.lo, file)?;
+                    let valid = if v.constructor == Some(StructCtor::Tuple) {
+                        d.name == format!("{i}") && d.span.file == file && d.name_span.file == file
+                            && d.span.lo == d.name_span.lo && d.span.lo < d.name_span.hi && d.name_span.hi <= d.span.hi
+                    } else { named_in(d, file) };
+                    if !valid || !f.public || !keys.insert(&d.name) || d.span.lo < after || d.span.hi > variant.span.hi {
+                        return Err(failure("enum field identity, visibility or order changed"));
+                    }
+                    after = d.span.hi;
+                }
+                previous = variant.span.hi;
+            }
         }
         for (index, field) in record.fields.iter().enumerate() {
             check_docs(&field.docs, previous, field.definition.name_span.lo, file)?;
@@ -848,7 +931,12 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         check_docs(&alias.docs, 0, item.name_span.lo, 0)?;
     }
-    for t in input.templates { count = count.saturating_add(1 + t.parameters.len()); }
+    for t in input.templates {
+        if t.inherited > t.parameters.len() || t.inherited > 0 && t.implementation.is_none() {
+            return Err(failure("invalid inherited generic parameter count"));
+        }
+        count = count.saturating_add(1 + t.parameters.len() - t.inherited);
+    }
     if count > 65_535 || count == 0 && projection.is_none() {
         return Err(failure("a bounded completed declaration inventory is required"));
     }
@@ -856,8 +944,9 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     let mut names = BTreeSet::new();
     let mut module_names = BTreeSet::new();
     let mut template_ids = BTreeSet::new();
+    let mut inherent_spans = BTreeSet::new();
     if !input.templates.is_empty() {
-        let shapes = input.records.iter().map(|r| (r.parameters.len(), r.variants.is_none().then(||
+        let shapes = input.records.iter().map(|r| (r.parameters.len(), (r.variants.is_none() && r.layout != RecordLayout::CUnion).then(||
             r.fields.iter().map(|f| &f.ty).collect()))).collect::<Vec<_>>();
         for t in input.templates {
             let d = &t.definition;
@@ -866,21 +955,51 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             let mut end = d.name_span.hi;
             let file = d.span.file;
             let text = source(file).ok_or_else(|| failure("missing template source"))?;
-            let fresh = if file == 0 { names.insert((None, &d.name)) } else { module_names.insert((file, None, &d.name)) };
+            let owner = t.implementation.as_ref().map(|(name, _)| name);
+            if let Some((name, span)) = &t.implementation {
+                if file != span.file || span.lo > d.span.lo || span.hi < d.span.hi
+                    || text.get(span.lo as usize..span.hi as usize).is_none()
+                    || !input.records.iter().any(|r| r.definition.span.file == file && r.definition.name == *name
+                        && r.parameters.len() == t.inherited && r.variants.is_none()) {
+                    return Err(failure("associated template lacks a matching inherent impl"));
+                }
+                if inherent_spans.insert(*span) {
+                    count += 1 + t.inherited;
+                    if count > 65_535 { return Err(failure("too many inherent implementation definitions")); }
+                }
+            }
+            let fresh = if file == 0 { names.insert((owner, &d.name)) } else { module_names.insert((file, owner, &d.name)) };
             check_docs(&t.docs, 0, d.name_span.lo, file)?;
             if !named_in(d, file) || sdk.core_size_traits.is_none() || sdk.core_ordinal().is_none()
                 || !fresh || !template_ids.insert(t.id)
-                || !valid_transfer(t.parameters.len(), &t.inputs.iter().map(|arg| &arg.2).collect::<Vec<_>>(),
+                || t.projected && (owner.is_none() || t.inputs.first().is_none_or(|p| p.0 != "self"))
+                || !valid_transfer(t.projected, t.parameters.len(), &t.inputs.iter().map(|arg| &arg.2).collect::<Vec<_>>(),
                     &t.output, &t.moves, &shapes) {
                 return Err(failure("invalid checked template identity, signature or move sequence"));
             }
-            for param in &t.parameters {
+            if let Some((_, span)) = t.implementation.as_ref() {
+                let mut previous = span.lo;
+                for param in &t.parameters[..t.inherited] {
+                    if !named_in(param, file) || param.span.lo < previous || param.span.hi > d.name_span.lo
+                        || !params.insert(&param.name) {
+                        return Err(failure("invalid inherited type parameter"));
+                    }
+                    previous = param.span.hi;
+                }
+            }
+            for param in &t.parameters[t.inherited..] {
                 if !named_in(param, file) || param.span.lo < end || !params.insert(&param.name) {
                     return Err(failure("invalid template parameter"));
                 }
                 end = param.span.hi;
             }
-            for (name, span, _) in &t.inputs {
+            for (i, (name, span, ty)) in t.inputs.iter().enumerate() {
+                if name == "self" && !(i == 0 && matches!(ty, FieldType::Record(slot, vars)
+                    if vars.iter().cloned().eq((0..t.inherited as u32).map(FieldType::Parameter))
+                    && input.records.get(*slot as usize).is_some_and(|r| owner == Some(&r.definition.name)
+                        && r.definition.span.file == file))) {
+                    return Err(failure("template receiver differs from its declared owner"));
+                }
                 if span.file != file || span.lo < end || !args.insert(name) ||
                     text.get(span.lo as usize..span.hi as usize) != Some(name) {
                     return Err(failure("invalid template argument"));
@@ -942,8 +1061,16 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             (span.file == file).then_some(())?;
             source(file)?.get(span.lo as usize..span.hi as usize)
         };
+        if function.no_mangle && (!function.public || function.receiver.is_some() || function.module.is_some()
+            || function.const_body.is_some()) { return Err(failure("invalid unmangled export")); }
+        if function.extern_c && (function.const_body.is_some() || function.receiver.is_some()
+            || !function.result.direct_c_integer()
+            || function.parameters.iter().any(|p| !matches!(p.ty, InputType::Value(k) if k.direct_c_integer()))) {
+            return Err(failure("unrepresented foreign calling convention"));
+        }
         if let Some((program, value, result)) = &function.const_body {
-            let params: Vec<_> = function.parameters.iter().map(|p| p.ty.scalar()).collect();
+            let params = function.parameters.iter().map(|p| p.ty.scalar()).collect::<Option<Vec<_>>>()
+                .ok_or_else(|| failure("callback in scalar CTFE body"))?;
             if function.parameters.iter().any(|p| p.ty.borrowed()) {
                 return Err(failure("borrowed parameter in scalar CTFE body"));
             }
@@ -983,13 +1110,14 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                 return Err(failure("inherent method has no nominal owner"));
             };
             if !function.public || record.fields.len() != 1
-                || function.parameters.first().is_none_or(|p| p.name != "self" || FieldType::Scalar(p.ty.scalar()) != record.fields[0].ty)
+                || function.parameters.first().is_none_or(|p| p.name != "self" || p.ty.scalar().map(FieldType::Scalar).as_ref() != Some(&record.fields[0].ty))
                 || span.lo > function.span.lo || span.hi < function.span.hi || text(*span).is_none()
                 || implementation.is_some_and(|prev| prev != (owner, span) && prev.1.hi > span.lo)
             {
                 return Err(failure("method receiver or enclosing impl differs from completed declaration"));
             }
-            if implementation.replace((owner, span)) != Some((owner, span)) {
+            implementation = Some((owner, span));
+            if inherent_spans.insert(*span) {
                 count += 1;
                 if count > 65_535 { return Err(failure("too many inherent implementation definitions")); }
             }
@@ -1015,7 +1143,12 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         let mut parameters = BTreeSet::new();
         for parameter in &function.parameters {
-            if link && !parameter.ty.scalar().has_direct_native_abi() {
+            if let InputType::Function { inputs, output, .. } = &parameter.ty
+                && (function.receiver.is_some() || inputs.len() > 64 || !output.direct_c_integer()
+                    || inputs.iter().any(|s| !s.direct_c_integer())) {
+                return Err(failure("callback requires a direct integer ABI"));
+            }
+            if link && parameter.ty.scalar().is_some_and(|s| !s.has_direct_native_abi()) {
                 return Err(failure("unrepresented linked integer parameter ABI"));
             }
             if !identifier(&parameter.name)
@@ -1105,19 +1238,56 @@ mod field_graph_tests {
         let nested = Tuple(vec![t.clone()]);
         let wrapped = Tuple(vec![u.clone()]);
         let shapes = [(2, Some(vec![&nested, &u])), (2, None)];
-        let check = |order: &[u32]| valid_transfer(2, &[&t, &wrapped], &pair, order, &shapes);
+        let check = |order: &[u32]| valid_transfer(false, 2, &[&t, &wrapped], &pair, order, &shapes);
         assert!(check(&[1, 0]));
         for order in [&[0, 1][..], &[0, 0], &[1, 1], &[1, 2], &[1], &[1, 0, 0]] {
             assert!(!check(order));
         }
         let homogeneous = [(1, Some(vec![&t, &t]))];
         let same = Record(0, vec![t.clone()]);
-        assert!(valid_transfer(1, &[&t, &t], &same, &[0, 1], &homogeneous));
-        assert!(!valid_transfer(1, &[&t, &t], &same, &[0, 0], &homogeneous));
-        assert!(!valid_transfer(1, &[&t, &t], &pair, &[0, 1], &shapes));
-        assert!(!valid_transfer(2, &[&t, &wrapped], &Record(1, vec![u.clone(), t.clone()]), &[1, 0], &shapes));
-        assert!(valid_transfer(1, &[&t], &t, &[0], &[]));
-        assert!(!valid_transfer(1, &[&t], &t, &[1], &[]));
+        assert!(valid_transfer(false, 1, &[&t, &t], &same, &[0, 1], &homogeneous));
+        assert!(!valid_transfer(false, 1, &[&t, &t], &same, &[0, 0], &homogeneous));
+        assert!(!valid_transfer(false, 1, &[&t, &t], &pair, &[0, 1], &shapes));
+        assert!(!valid_transfer(false, 2, &[&t, &wrapped], &Record(1, vec![u.clone(), t.clone()]), &[1, 0], &shapes));
+        assert!(valid_transfer(false, 1, &[&t], &t, &[0], &[]));
+        assert!(!valid_transfer(false, 1, &[&t], &t, &[1], &[]));
+    }
+
+    #[test]
+    fn projected_transfers_require_the_entire_instantiated_record() {
+        use super::valid_transfer;
+        use super::FieldType::*;
+        let a = Parameter(0);
+        let b = Parameter(1);
+        let pair = Record(0, vec![b.clone(), a.clone()]);
+        let result = Tuple(vec![a.clone(), b.clone()]);
+        let fields = [(2, Some(vec![&a, &b]))];
+        let check = |slots: &[u32]| valid_transfer(true, 2, &[&pair], &result, slots, &fields);
+        assert!(check(&[1, 0]));
+        for slots in [&[0, 1][..], &[1, 1], &[0], &[1, 2], &[]] { assert!(!check(slots)); }
+        assert!(!valid_transfer(true, 2, &[&pair], &a, &[1], &fields));
+        assert!(!valid_transfer(true, 2, &[&pair], &result, &[1, 0], &[(2, None)]));
+        assert!(!valid_transfer(true, 2, &[&pair, &pair], &result, &[1, 0], &fields));
+        let wrapper = Record(0, vec![result.clone()]);
+        assert!(valid_transfer(true, 2, &[&wrapper], &result, &[0], &[(1, Some(vec![&a]))]));
+    }
+
+    #[test]
+    fn structural_transfers_bind_every_destination_to_its_checked_input() {
+        use super::valid_transfer;
+        let t = Parameter(0);
+        let u = Parameter(1);
+        let tuple = Tuple(vec![u.clone(), t.clone()]);
+        assert!(valid_transfer(false, 2, &[&t, &u], &tuple, &[1, 0], &[]));
+        assert!(!valid_transfer(false, 2, &[&t, &u], &tuple, &[0, 1], &[]));
+        assert!(!valid_transfer(false, 2, &[&t, &u], &tuple, &[0, 0], &[]));
+        let array = |n| Array(alloc::boxed::Box::new(t.clone()), n);
+        assert!(valid_transfer(false, 1, &[&t, &t], &array(2), &[1, 0], &[]));
+        assert!(!valid_transfer(false, 2, &[&t, &u], &array(2), &[1, 0], &[]));
+        assert!(!valid_transfer(false, 1, &[&t, &t], &array(2), &[1, 1], &[]));
+        for n in [0, 1, 3, u64::MAX] {
+            assert!(!valid_transfer(false, 1, &[&t, &t], &array(n), &[0, 1], &[]));
+        }
     }
 
     #[test]

@@ -1490,7 +1490,7 @@ impl Walker<'_> {
                 self.fn_head(h, f, with_bodies);
             }
             ItemKind::Struct(s) => {
-                1u8.hash(h);
+                if s.is_union { 16u8.hash(h); } else { 1u8.hash(h); }
                 self.sym(h, s.name);
                 self.generics(h, &s.generics);
                 self.fields(h, &s.fields);

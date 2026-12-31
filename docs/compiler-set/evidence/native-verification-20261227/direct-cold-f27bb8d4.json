@@ -1,0 +1,102 @@
+{
+  "engines": {
+    "lust": "971b6d4d0fc8db388c7731b4dafae7f90e9cb476314baf0a9580f5ff9a29e64e",
+    "lustr": "e66c341f7938b07f638939765b22a54d9f9d4dd2b77f59175baba30791566128",
+    "rust": "ca9d833d09469a534ca1449e71ca9961608409cdb257df96cf8035338fac28de"
+  },
+  "package": {
+    "rust_driver": false,
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "schema": "lustr-build-v1",
+    "sha256": {
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "bin/lust": "af098ef7ee7f7b669af0cf1c0996d389caee2cf21b08b01a27f43cfa09d91b6b",
+      "bin/lust-core": "6afd2c128db5c3dad6a0301aaeeaecfef1e340c144c98de2049db4a80e0c4e31",
+      "bin/lustr": "e66c341f7938b07f638939765b22a54d9f9d4dd2b77f59175baba30791566128",
+      "lib/liblustr_native_core.so": "ec61b8c53c77e5b9316458c648fed6cd5335625acaf20cafe03f6bf94ad23954"
+    },
+    "source_commit": "f27bb8d4794b28e7c8addc7b5d8cc6e169971f92",
+    "source_tree": "7b26729b95d9de2728f67b58d5fadca675489d1e"
+  },
+  "pairs": 60,
+  "performance_qualified": false,
+  "results": {
+    "build-cold": {
+      "lust": {
+        "added_ms95": [
+          -57.82486478333333,
+          106.89567839999994
+        ],
+        "maximum": 1024.531135,
+        "mean": 315.5651144166667,
+        "median": 279.084319,
+        "p95": 589.764886,
+        "ratio95": [
+          0.7569865922591338,
+          1.2167328818642082
+        ],
+        "reference_over_lustr": 0.9656666382435383
+      },
+      "lustr": {
+        "maximum": 2419.020255,
+        "mean": 326.7847328666667,
+        "median": 248.844158,
+        "p95": 601.390183
+      },
+      "rust": {
+        "added_ms95": [
+          -112.02298563333333,
+          -31.98484876666668
+        ],
+        "maximum": 2001.764707,
+        "mean": 399.60055171666664,
+        "median": 335.9602145,
+        "p95": 634.516143,
+        "ratio95": [
+          1.0918411128685686,
+          1.4228658736294348
+        ],
+        "reference_over_lustr": 1.2228250328931678
+      }
+    },
+    "check-cold": {
+      "lust": {
+        "added_ms95": [
+          -5.501997783333332,
+          4.487062316666667
+        ],
+        "maximum": 96.589768,
+        "mean": 40.62059588333333,
+        "median": 39.7532755,
+        "p95": 63.448926,
+        "ratio95": [
+          0.9006517638667177,
+          1.153679684911637
+        ],
+        "reference_over_lustr": 1.0131542493708896
+      },
+      "lustr": {
+        "maximum": 107.244305,
+        "mean": 40.09319993333333,
+        "median": 33.4981195,
+        "p95": 77.81318
+      },
+      "rust": {
+        "added_ms95": [
+          -49.31676516666667,
+          -32.33591573333334
+        ],
+        "maximum": 228.549066,
+        "mean": 81.03755168333333,
+        "median": 74.158112,
+        "p95": 127.621315,
+        "ratio95": [
+          1.7344740400934577,
+          2.359537872132773
+        ],
+        "reference_over_lustr": 2.021229331110561
+      }
+    }
+  },
+  "script_sha256": "a4fa0c6ac58f59386dfcbba0610542777c29472dc7b5b022c073ee714c05b039"
+}

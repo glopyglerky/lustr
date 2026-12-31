@@ -19,6 +19,7 @@ pub struct SdkDependency {
 /// This core type performs no file IO, JSON decoding or subprocess invocation.
 #[derive(Clone, Eq, PartialEq)]
 pub struct Sdk {
+    pub(crate) target: crate::MetadataTarget,
     pub(crate) cfg_version: String,
     pub(crate) dependencies: Vec<SdkDependency>,
     pub(crate) receipt_hash: [u8; 32],
@@ -32,6 +33,7 @@ pub struct Sdk {
 /// Validated dependency facts retained independently of the artifact buffer.
 /// The complete input was decoded once against the provider's own SDK.
 pub struct ScalarImport {
+    target: crate::MetadataTarget,
     standard: bool,
     dependency: SdkDependency,
     items: Vec<(NativeId, PublicKind, usize)>,
@@ -47,6 +49,7 @@ impl ScalarImport {
     /// interface can supply identities to the consumer's metadata context.
     pub fn from_graph_node(leaf: &ScalarCrate<'_>) -> Self {
         Self {
+            target: leaf.target,
             standard: leaf.standard,
             dependency: SdkDependency {
                 name: leaf.name.into(), hash: leaf.svh, host_hash: None,
@@ -64,6 +67,12 @@ impl Sdk {
     /// belongs to the original construction receipt and host adapter; arbitrary
     /// values passed here do not establish compiler or SDK correctness.
     pub fn from_facts(cfg_version: String, dependencies: Vec<SdkDependency>, receipt_hash: [u8; 32]) -> Result<Self, String> {
+        Self::from_target_facts(crate::MetadataTarget::LinuxX86_64, cfg_version, dependencies, receipt_hash)
+    }
+
+    pub fn target(&self) -> crate::MetadataTarget { self.target }
+
+    pub fn from_target_facts(target: crate::MetadataTarget, cfg_version: String, dependencies: Vec<SdkDependency>, receipt_hash: [u8; 32]) -> Result<Self, String> {
         let expected = [("core", false), ("compiler_builtins", true)];
         if cfg_version != "1.102.0-nightly (5b7b37aef 2026-11-08)" || dependencies.len() != expected.len() {
             return Err("metadata SDK version or dependency closure is not represented".into());
@@ -80,24 +89,45 @@ impl Sdk {
                 return Err("metadata SDK dependency facts differ from the qualified scope".into());
             }
         }
-        Ok(Self { cfg_version, dependencies, receipt_hash, dependency_items: BTreeMap::new(),
+        Ok(Self { target, cfg_version, dependencies, receipt_hash, dependency_items: BTreeMap::new(),
             direct_dependency: Vec::new(), standard: false, core_stable: None, core_size_traits: None })
     }
 
     /// Keep the language-item identities recorded by the authenticated core
     /// artifact, whose exact digest the host checked before this call.
     pub fn with_core_metadata(mut self, artifact: &[u8]) -> Self {
-        let identity = self.dependencies.iter().find(|dependency| dependency.name == "core")
-            .and_then(|core| crate::extern_metadata::read_core_identity(artifact, &self.cfg_version, &core.hash));
-        (self.core_stable, self.core_size_traits) = identity.unzip();
+        self.load_core_identity(artifact, artifact, artifact.len());
         self
+    }
+
+    /// The pinned SDK stores the lang items near the header and CrateRoot
+    /// near the footer. The host authenticates every byte, including the
+    /// intervening data. Offsets remain relative to the whole artifact.
+    pub fn with_core_windows(mut self, head: &[u8], tail: &[u8], len: usize) -> Result<Self, String> {
+        self.load_core_identity(head, tail, len);
+        self.core_stable.ok_or("pinned core identity is outside authenticated SDK windows")?;
+        Ok(self)
+    }
+
+    fn load_core_identity(&mut self, head: &[u8], tail: &[u8], len: usize) {
+        let identity = self.dependencies.iter().find(|dependency| dependency.name == "core")
+            .and_then(|core| crate::extern_metadata::read_core_identity(head, tail, len, &self.cfg_version, &core.hash, self.target));
+        (self.core_stable, self.core_size_traits) = identity.unzip();
+    }
+
+    pub fn with_core_metadata_checked(self, artifact: &[u8]) -> Result<Self, String> {
+        let sdk = self.with_core_metadata(artifact);
+        if sdk.core_stable.is_none() || sdk.core_size_traits.is_none() {
+            return Err("core metadata target or language-item identity is not represented".into());
+        }
+        Ok(sdk)
     }
 
     /// Reuse the authenticated core lang items when both prelude
     /// inventories bind the identical artifact. Crate numbers stay local.
     pub fn with_shared_core(mut self, other: &Self) -> Result<Self, String> {
         let core = self.dependencies.iter().find(|d| d.name == "core");
-        if self.cfg_version != other.cfg_version || core.is_none() || core != other.dependencies.iter().find(|d| d.name == "core") {
+        if self.target != other.target || self.cfg_version != other.cfg_version || core.is_none() || core != other.dependencies.iter().find(|d| d.name == "core") {
             return Err("metadata contexts refer to different core libraries".into());
         }
         self.core_stable = other.core_stable;
@@ -132,7 +162,7 @@ impl Sdk {
         {
             return Err("standard metadata SDK facts differ from the pinned dependency closure".into());
         }
-        Ok(Self { cfg_version, dependencies, receipt_hash, dependency_items: BTreeMap::new(),
+        Ok(Self { target: crate::MetadataTarget::LinuxX86_64, cfg_version, dependencies, receipt_hash, dependency_items: BTreeMap::new(),
             direct_dependency: Vec::new(), standard: true, core_stable: None, core_size_traits: None })
     }
 
@@ -144,6 +174,7 @@ impl Sdk {
     }
 
     pub fn add_scalar_import(&mut self, import: &ScalarImport) -> Option<()> {
+        if self.target != import.target { return None; }
         // A no_std root cannot silently omit a dependency's std closure.
         if import.standard && !self.standard { return None; }
         // Register user definitions after the consumer's implicit prelude.
@@ -175,17 +206,34 @@ mod tests {
     use crate::{IntegerType, extern_metadata::ScalarFunction};
 
     #[test]
+    fn target_identity_cannot_be_joined_across_sdk_contexts() {
+        let dependencies = || alloc::vec![
+            SdkDependency {name:"core".into(),hash:[1;16],host_hash:None,kind:2,is_private:false,extra_filename:"-0000000000000001".into()},
+            SdkDependency {name:"compiler_builtins".into(),hash:[2;16],host_hash:None,kind:2,is_private:true,extra_filename:"-0000000000000002".into()},
+        ];
+        let version="1.102.0-nightly (5b7b37aef 2026-11-08)";
+        let linux=Sdk::from_facts(version.into(),dependencies(),[0;32]).unwrap();
+        let darwin=Sdk::from_target_facts(crate::MetadataTarget::DarwinArm64,version.into(),dependencies(),[0;32]).unwrap();
+        assert_eq!(linux.target(),crate::MetadataTarget::LinuxX86_64);
+        assert!(linux.with_shared_core(&darwin).is_err());
+        assert!(crate::MetadataTarget::from_triple("x86_64-apple-darwin").is_none());
+        assert!(darwin.with_core_metadata_checked(b"unverified").is_err());
+    }
+
+    #[test]
     fn multiple_direct_dependencies_preserve_each_identity_and_call() {
         let dependency = |name: &str, is_private| SdkDependency {
             name: name.into(), hash: [1; 16], host_hash: None, kind: 2, is_private,
             extra_filename: String::new(),
         };
         let sdk = Sdk {
+            target: crate::MetadataTarget::LinuxX86_64,
             cfg_version: String::new(), dependencies: alloc::vec![dependency("core", false), dependency("compiler_builtins", true)],
             receipt_hash: [0; 32], dependency_items: BTreeMap::new(), direct_dependency: Vec::new(),
             standard: false, core_stable: None, core_size_traits: None,
         };
         let leaf = |name, id| ScalarCrate {
+            target: crate::MetadataTarget::LinuxX86_64,
             standard: false,
             code_free: false,
             public_items: BTreeMap::from([(1, (PublicKind::Function, id + 100)), (2, (PublicKind::Constant, id + 200))]),
@@ -194,7 +242,7 @@ mod tests {
                 module: None, name: "LIMIT", path_hash: id + 200,
                 ty: crate::ScalarType::Integer(IntegerType::U64), bits: crate::ConstantBits::Scalar(42),
             }],
-            functions: alloc::vec![ScalarFunction { module: None, const_body: None, impl_ordinal: 0, name: "run", path_hash: id + 100,
+            functions: alloc::vec![ScalarFunction { no_mangle: false, extern_c: false, module: None, const_body: None, impl_ordinal: 0, name: "run", path_hash: id + 100,
                 parameters: alloc::vec![crate::InputType::Value(crate::ScalarType::Integer(IntegerType::U64))], result: crate::ScalarType::Integer(IntegerType::U64) }], dependencies: Vec::new(),
         };
         let first = sdk.with_scalar_leaf(&leaf("left", 10)).unwrap();

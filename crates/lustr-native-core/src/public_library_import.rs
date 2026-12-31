@@ -9,7 +9,7 @@ use crate::{
     diag::{Diag, Span},
     driver,
     driver::graph::Namespace,
-    driver::imports::{CargoDefinitions, FieldType, InputType, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType, StructCtor, TraitSubject},
+    driver::imports::{CargoDefinitions, FieldType, InputType, ProjectionDefinition, RecordDefinition, RecordLayout, ScalarFunction, ScalarType, StructCtor, TraitSubject, VariantDefinition},
     intern::{Interner, Sym},
     protocol::ExternMetadata,
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
@@ -19,8 +19,8 @@ use lustr_metadata_encoder::{IntegerType, Sdk, PublicKind, read_cargo_crate};
 
 use super::{Installed, Stamp, metadata_query::MetadataReader, stamp};
 
-fn struct_shape(record: &RecordDefinition) -> collect::VariantShape {
-    match record.constructor {
+fn shape(constructor: Option<StructCtor>) -> collect::VariantShape {
+    match constructor {
         Some(StructCtor::Unit) => collect::VariantShape::Unit,
         Some(StructCtor::Tuple) => collect::VariantShape::Tuple,
         None => collect::VariantShape::Named,
@@ -38,11 +38,14 @@ fn native_field(ty: &lustr_metadata_encoder::FieldType) -> FieldType {
     }
 }
 
-fn native_input(t: lustr_metadata_encoder::InputType<lustr_metadata_encoder::ScalarType>) -> InputType<ScalarType> {
+fn native_input(t: &lustr_metadata_encoder::InputType<lustr_metadata_encoder::ScalarType>) -> InputType<ScalarType> {
     match t {
-        lustr_metadata_encoder::InputType::Value(t) => InputType::Value(native_scalar_type(t)),
+        lustr_metadata_encoder::InputType::Function { extern_c, inputs, output } => InputType::Function {
+            extern_c: *extern_c, inputs: inputs.iter().copied().map(native_scalar_type).collect(), output: native_scalar_type(*output),
+        },
+        lustr_metadata_encoder::InputType::Value(t) => InputType::Value(native_scalar_type(*t)),
         lustr_metadata_encoder::InputType::Borrow { referent, mutable } =>
-            InputType::Borrow { referent: native_scalar_type(referent), mutable },
+            InputType::Borrow { referent: native_scalar_type(*referent), mutable: *mutable },
     }
 }
 
@@ -211,6 +214,7 @@ impl Import {
             .functions
             .iter()
             .map(|function| ScalarFunction {
+                extern_c: function.extern_c,
                 module: function.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
                 const_body: function.const_body.as_ref().map(|body| {
                     use crate::{ast::BinOp as B, ty::defs::ScalarBody};
@@ -235,7 +239,7 @@ impl Import {
                 }),
                 name: function.name.into(),
                 hash: def::DefPathHash(function.path_hash),
-                parameters: function.parameters.iter().copied().map(native_input).collect(),
+                parameters: function.parameters.iter().map(native_input).collect(),
                 result: native_scalar_type(function.result),
                 symbol: leaf.function_symbol(function),
             })
@@ -245,20 +249,30 @@ impl Import {
             name: dep.name.into(), svh: dep.svh, suffix: dep.filename_suffix.into(),
         }).collect();
         let code_free = projection.as_ref().map_or(leaf.code_free, |item| item.code_free);
+        let constructor = |c| match c {
+            lustr_metadata_encoder::StructCtor::Tuple => StructCtor::Tuple,
+            lustr_metadata_encoder::StructCtor::Unit => StructCtor::Unit,
+        };
         let records = leaf.records.iter().map(|record| RecordDefinition {
-            constructor: record.constructor.map(|c| match c {
-                lustr_metadata_encoder::StructCtor::Tuple => StructCtor::Tuple,
-                lustr_metadata_encoder::StructCtor::Unit => StructCtor::Unit,
-            }),
+            layout: match record.layout {
+                lustr_metadata_encoder::RecordLayout::Rust => RecordLayout::Rust,
+                lustr_metadata_encoder::RecordLayout::C => RecordLayout::C,
+                lustr_metadata_encoder::RecordLayout::CUnion => RecordLayout::CUnion,
+            },
+            constructor: record.constructor.map(constructor),
             module: record.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
-            variants: record.variants.as_ref().map(|vs| vs.iter().map(|v| (*v).into()).collect()),
+            variants: record.variants.as_ref().map(|vs| vs.iter().map(|v| VariantDefinition {
+                name: v.name.into(), constructor: v.constructor.map(constructor),
+                fields: v.fields.iter().map(|(name, ty)| ((*name).into(), native_field(ty))).collect(),
+            }).collect()),
             name: record.name.into(),
             hash: def::DefPathHash(record.path_hash),
             methods: record.methods.iter().map(|method| ScalarFunction {
+                extern_c: method.extern_c,
                 module: None, const_body: None,
                 name: method.name.into(),
                 hash: def::DefPathHash(method.path_hash),
-                parameters: method.parameters.iter().copied().map(native_input).collect(),
+                parameters: method.parameters.iter().map(native_input).collect(),
                 result: native_scalar_type(method.result),
                 symbol: leaf.method_symbol(record.name, method),
             }).collect(),
@@ -267,16 +281,24 @@ impl Import {
         }).collect();
         let templates = leaf.templates.iter().map(|t| {
             use crate::check::generics::Transfer;
-            let transfer = if t.inputs.len() == 1 && t.inputs[0] == t.output {
+            let transfer = if t.projected {
+                Transfer::Fields(t.moves.clone())
+            } else if t.inputs.len() == 1 && t.inputs[0] == t.output {
                 Transfer::Argument(0)
             } else {
-                let lustr_metadata_encoder::FieldType::Record(slot, _) = &t.output else {
-                    return Err("invalid transfer result type");
-                };
-                let owner = leaf.records.get(*slot as usize).ok_or("missing transfer record")?;
-                Transfer::Record(def::DefId { krate: index, hash: def::DefPathHash(owner.path_hash) }, t.moves.clone())
+                use lustr_metadata_encoder::FieldType;
+                match &t.output {
+                    FieldType::Tuple(_) => Transfer::Tuple(t.moves.clone()),
+                    FieldType::Array(..) => Transfer::Array(t.moves.clone()),
+                    FieldType::Record(slot, _) => {
+                        let owner = leaf.records.get(*slot as usize).ok_or("missing transfer record")?;
+                        Transfer::Record(def::DefId { krate: index, hash: def::DefPathHash(owner.path_hash) }, t.moves.clone())
+                    }
+                    _ => return Err("invalid transfer result type"),
+                }
             };
             Ok(driver::imports::TransferDefinition {
+                owner: t.owner.map(def::DefPathHash), has_receiver: t.has_receiver,
                 module: t.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
                 name: t.name.into(), hash: def::DefPathHash(t.path_hash),
                 parameters: t.parameters.iter().map(|name| (*name).into()).collect(),
@@ -321,8 +343,9 @@ impl Import {
             traits: leaf.traits.iter().map(|t| driver::imports::TraitDefinition {
                 name: t.name.into(),
                 hash: def::DefPathHash(t.path_hash),
-                methods: t.methods.iter().map(|&(name, hash, input, ty)| {
-                    let input = match input {
+                methods: t.methods.iter().map(|&(name, hash, ref input, ty)| {
+                    let input = match *input {
+                        lustr_metadata_encoder::InputType::Function { .. } => unreachable!("validated trait receiver"),
                         lustr_metadata_encoder::InputType::Value(()) => InputType::Value(()),
                         lustr_metadata_encoder::InputType::Borrow { mutable, .. } => InputType::Borrow { referent: (), mutable },
                     };
@@ -336,9 +359,10 @@ impl Import {
                     driver::imports::TraitImplementation {
                         hash: def::DefPathHash(imp.path_hash), subject,
                         methods: imp.methods.iter().map(|method| ScalarFunction {
+                            extern_c: method.extern_c,
                             module: None, const_body: None, name: method.name.into(),
                             hash: def::DefPathHash(method.path_hash),
-                            parameters: method.parameters.iter().copied().map(native_input).collect(),
+                            parameters: method.parameters.iter().map(native_input).collect(),
                             result: native_scalar_type(method.result),
                             symbol: leaf.trait_symbol(t.name, imp.subject, method),
                         }).collect(),
@@ -406,7 +430,10 @@ impl Import {
         };
         self.callables().all(|(_, _, function)| {
             direct(function.result)
-                && function.parameters.iter().all(|input| direct(input.scalar()))
+                && function.parameters.iter().all(|input| match input {
+                    InputType::Function { inputs, output, .. } => direct(*output) && inputs.iter().copied().all(direct),
+                    _ => input.scalar().is_some_and(direct),
+                })
         })
     }
 
@@ -510,19 +537,23 @@ impl Import {
             span: Span::default(),
             derive_bounds: Vec::new(),
         }).collect();
-        let variants = if let Some(names) = &record.variants {
-            names.iter().enumerate().map(|(slot, name)| collect::Variant {
-                name: program.interner.intern(name), shape: collect::VariantShape::Unit,
-                fields: Vec::new(), disc: slot as i128, non_exhaustive: false,
-            }).collect()
+        let variants = if let Some(variants) = &record.variants {
+            variants.iter().enumerate().map(|(slot, v)| collect::Variant {
+                name: program.interner.intern(&v.name), shape: shape(v.constructor),
+                fields: v.fields.iter().map(|(name, ty)| collect::Field {
+                    name: program.interner.intern(name), ty: self.field_ty(&mut program.tys, ty),
+                    span: Span::default(), derive_bounds: Vec::new(),
+                }).collect(),
+                disc: slot as i128, non_exhaustive: false,
+            }).collect::<Vec<_>>()
         } else {
             vec![collect::Variant {
-                name: info.flat, shape: struct_shape(record), fields, disc: 0, non_exhaustive: false,
+                name: info.flat, shape: shape(record.constructor), fields, disc: 0, non_exhaustive: false,
             }]
         };
         program.regions.adt_fields.insert(def, variants.iter().map(|v| v.fields.iter().map(|field| field.ty).collect()).collect());
         program.adts.push(collect::AdtDef::new(
-            info.flat, record.variants.is_some(), variants, Default::default(), Span::default(), Default::default(), false,
+            info.flat, record.variants.is_some(), variants, Default::default(), Span::default(), imported_repr(record), false,
         ));
         let (flat, module) = (info.flat, info.module);
         let generics = Self::type_parameters(program, &record.parameters);
@@ -533,7 +564,9 @@ impl Import {
         program.gx.adt_scopes.push(Default::default());
         program.gx.adt_instance_of.push(None);
         let mut data = ty::defs::DefData::skeleton(
-            if record.variants.is_some() { ty::defs::DefKind::Enum } else { ty::defs::DefKind::Struct },
+            if record.variants.is_some() { ty::defs::DefKind::Enum }
+            else if record.layout == RecordLayout::CUnion { ty::defs::DefKind::Union }
+            else { ty::defs::DefKind::Struct },
             None, flat, ty::defs::Vis::Pub, Span::default(),
         );
         data.module = module;
@@ -634,6 +667,7 @@ impl Import {
             bind(root, name, *hash, ResKind::Alias, Namespace::Type, 0)?;
         }
         for t in &self.facts.templates {
+            if t.owner.is_some() { continue; }
             let module = t.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);
             bind(module, &t.name, t.hash, ResKind::Fn, Namespace::Value, 1)?;
         }
@@ -656,7 +690,7 @@ impl Import {
         for record in &self.facts.records {
             let id = def::DefId { krate: self.facts.index, hash: record.hash };
             if let Some(variants) = &record.variants {
-                let names = variants.iter().map(|name| interner.intern(name)).collect();
+                let names = variants.iter().map(|v| interner.intern(&v.name)).collect();
                 if tables.variants.insert(id, names).is_some() {
                     return Err(Self::failure("extern enum variants conflict with an existing binding"));
                 }
@@ -773,13 +807,20 @@ impl driver::imports::Definitions for Import {
             let mut params = Vec::with_capacity(function.parameters.len());
             let mut region_params = Vec::with_capacity(function.parameters.len());
             let mut names = Vec::new();
-            for (i, &input) in function.parameters.iter().enumerate() {
-                let base = match (owner, i, input.borrowed()) {
-                    (Some(owner), 0, true) => ty::TyKind::Adt(owner, ty::EMPTY_ARGS),
-                    _ => input.scalar().kind(),
+            for (i, input) in function.parameters.iter().enumerate() {
+                let base = match (owner, i, input) {
+                    (_, _, InputType::Function { extern_c, inputs, output }) => {
+                        let types = inputs.iter().map(|s| program.tys.intern(s.kind())).collect::<Vec<_>>();
+                        let types = program.tys.intern_tys(&types);
+                        let output = program.tys.intern(output.kind());
+                        let sig = ty::FnSig { extern_c: *extern_c, ..ty::FnSig::plain(types, output) };
+                        ty::TyKind::FnPtr(program.tys.intern_sig(ty::Binder::plain(sig)))
+                    }
+                    (Some(owner), 0, InputType::Borrow { .. }) => ty::TyKind::Adt(owner, ty::EMPTY_ARGS),
+                    (_, _, InputType::Value(s) | InputType::Borrow { referent: s, .. }) => s.kind(),
                 };
                 let scalar = program.tys.intern(base);
-                if let InputType::Borrow { mutable, .. } = input {
+                if let InputType::Borrow { mutable, .. } = *input {
                     let m = ty::Mut::from_bool(mutable);
                     let r = ty::Region::Param(names.len() as u32);
                     names.push(format!("argument {}", i + 1));
@@ -793,7 +834,7 @@ impl driver::imports::Definitions for Import {
             let ret = program.tys.intern(function.result.kind());
             data.sig = ty::SigData::Fn { params, ret };
             data.native_linkage = Some(Box::new(ty::defs::NativeLinkage {
-                const_body: function.const_body.clone(),
+                extern_c: function.extern_c, const_body: function.const_body.clone(),
                 id: def::DiskDefId { krate: self.facts.stable, hash: function.hash },
                 symbol: function.symbol.clone(),
             }));
@@ -852,6 +893,7 @@ impl driver::imports::Definitions for Import {
                 data.module = info.module;
                 let base = program.tys.intern(ty::TyKind::Param(ty::ParamId(0)));
                 let (param, kind) = match *input {
+                    InputType::Function { .. } => return Err(vec![Self::failure("callback trait receiver")]),
                     InputType::Value(()) => (base, crate::ast::SelfKind::Value),
                     InputType::Borrow { mutable, .. } => {
                         let ty = program.tys.intern(ty::TyKind::Ref(ty::Region::Erased, ty::Mut::from_bool(mutable), base));
@@ -896,13 +938,22 @@ impl driver::imports::Definitions for Import {
         }
         for t in &self.facts.templates {
             let id = def::DefId { krate: self.facts.index, hash: t.hash };
-            let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&id))
+            let parent = t.owner.map(|hash| def::DefId { krate: self.facts.index, hash });
+            let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&parent.unwrap_or(id)))
                 .ok_or_else(|| vec![Self::failure("template binding missing")])?;
-            if info.kind != ResKind::Fn || program.defs.get(id).is_some() {
+            let kind = if parent.is_some() { ResKind::Adt } else { ResKind::Fn };
+            if info.kind != kind || program.defs.get(id).is_some() {
                 return Err(vec![Self::failure("conflicting template identity")]);
             }
-            let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::ForeignFn, None,
-                info.flat, ty::defs::Vis::Pub, Span::default());
+            let name = if let Some(owner) = parent {
+                let name = program.interner.intern(&t.name);
+                if program.imported_methods.insert((owner, name), id).is_some() {
+                    return Err(vec![Self::failure("duplicate extern associated template")]);
+                }
+                name
+            } else { info.flat };
+            let kind = if t.has_receiver { ty::defs::DefKind::Method } else { ty::defs::DefKind::ForeignFn };
+            let mut data = ty::defs::DefData::skeleton(kind, parent, name, ty::defs::Vis::Pub, Span::default());
             data.module = info.module;
             data.generics = Self::type_parameters(program, &t.parameters);
             data.sig = ty::SigData::Fn {
@@ -963,7 +1014,12 @@ impl driver::imports::Definitions for Import {
         for t in &self.facts.templates {
             let id = def::DefId { krate: self.facts.index, hash: t.hash };
             let (inputs, output, generic, transfer) = program.native_template(id).ok_or("extern generic signature missing")?;
-            if transfer != &t.transfer || inputs.len() != t.inputs.len()
+            let data = program.defs.get(id).ok_or("missing template definition")?;
+            if (data.kind == ty::defs::DefKind::Method) != t.has_receiver
+                || data.parent != t.owner.map(|hash| def::DefId { krate: self.facts.index, hash })
+                || data.parent.is_some_and(|owner| program.interner.get(data.name) != t.name
+                    || program.imported_methods.get(&(owner, data.name)) != Some(&id))
+                || transfer != &t.transfer || inputs.len() != t.inputs.len()
                 || generic.params.iter().map(|p| program.interner.get(p.name)).ne(t.parameters.iter().map(String::as_str))
                 || inputs.iter().zip(&t.inputs).any(|(&ty, input)| !self.matches_field(&program.tys, ty, input))
                 || !self.matches_field(&program.tys, output, &t.output) {
@@ -984,7 +1040,15 @@ impl driver::imports::Definitions for Import {
             }
             let (params, ret, linkage) = program.native_fn(id).ok_or("checked extern signature is absent")?;
             if params.len() != function.parameters.len()
-                || params.iter().zip(&function.parameters).enumerate().any(|(i, (&id, &kind))| match kind {
+                || params.iter().zip(&function.parameters).enumerate().any(|(i, (&id, kind))| match *kind {
+                    InputType::Function { extern_c, ref inputs, output } => {
+                        let ty::TyKind::FnPtr(index) = program.tys.kind(id) else { return true; };
+                        let binder = program.tys.sig(index);
+                        let sig = binder.value;
+                        binder.count != 0 || sig.is_unsafe || sig.extern_c != extern_c
+                            || program.tys.kind(sig.output) != output.kind()
+                            || program.tys.tys_of(sig.inputs).iter().map(|&t| program.tys.kind(t)).ne(inputs.iter().map(|s| s.kind()))
+                    }
                     InputType::Value(s) => program.tys.kind(id) != s.kind(),
                     InputType::Borrow { mutable, referent } => !matches!(program.tys.kind(id),
                         ty::TyKind::Ref(ty::Region::Erased, m, inner)
@@ -996,6 +1060,7 @@ impl driver::imports::Definitions for Import {
                 || program.tys.kind(ret) != function.result.kind()
                 || linkage.id.krate != self.facts.stable
                 || linkage.id.hash != function.hash
+                || linkage.extern_c != function.extern_c
                 || linkage.const_body != function.const_body
                 || linkage.symbol != function.symbol
             {
@@ -1009,20 +1074,23 @@ impl driver::imports::Definitions for Import {
             let tables = program.resolved.as_ref().ok_or("checked extern resolver absent")?;
             if program.tys.local_adt_of(def) != Some(id) || program.def_of_adt(id) != def
                 || adt.name != self.flat_definition(&program.interner, record.hash) || adt.is_enum != record.variants.is_some()
-                || adt.non_exhaustive || adt.repr != ty::layout::Repr::default()
+                || adt.non_exhaustive || adt.repr != imported_repr(record)
                 || program.gx.adt_info[id.0 as usize] != (def, record.parameters.len())
                 || program.gx.adt_generics[id.0 as usize].params.iter().map(|p| program.interner.get(p.name))
                     .ne(record.parameters.iter().map(String::as_str))
             {
                 return Err("checked extern type identity or representation changed".into());
             }
-            if let Some(names) = &record.variants {
-                if !record.fields.is_empty() || !record.parameters.is_empty() || !record.methods.is_empty()
-                    || adt.variants.len() != names.len()
+            if let Some(variants) = &record.variants {
+                if !record.fields.is_empty() || !record.methods.is_empty()
+                    || adt.variants.len() != variants.len()
                     || tables.variants.get(&def).is_none_or(|vs| vs.iter().copied().ne(adt.variants.iter().map(|v| v.name)))
-                    || adt.variants.iter().zip(names).enumerate().any(|(slot, (variant, name))|
-                        program.interner.get(variant.name) != name || variant.disc != slot as i128
-                            || variant.shape != collect::VariantShape::Unit || !variant.fields.is_empty() || variant.non_exhaustive)
+                    || adt.variants.iter().zip(variants).enumerate().any(|(slot, (variant, v))|
+                        program.interner.get(variant.name) != v.name || variant.disc != slot as i128
+                            || variant.shape != shape(v.constructor) || variant.non_exhaustive
+                            || variant.fields.len() != v.fields.len()
+                            || variant.fields.iter().zip(&v.fields).any(|(f, (name, ty))|
+                                program.interner.get(f.name) != name || !self.matches_field(&program.tys, f.ty, ty)))
                 {
                     return Err("checked extern enum variants changed".into());
                 }
@@ -1038,7 +1106,7 @@ impl driver::imports::Definitions for Import {
                 (Some(StructCtor::Unit), None, None) => record.fields.is_empty(),
                 _ => false,
             };
-            if !valid_access || variant.shape != struct_shape(record)
+            if !valid_access || variant.shape != shape(record.constructor)
                 || record.constructor.is_some() && tables.flat[1].get(&info.flat) != Some(&def)
                 || variant.fields.len() != record.fields.len()
                 || variant.fields.iter().zip(&record.fields).enumerate().any(|(slot, (field, (name, ty, public)))| {
@@ -1076,4 +1144,14 @@ impl driver::imports::Definitions for Import {
     fn take_emission(&self) -> Result<Box<dyn driver::imports::Emission + 'static>, String> {
         Err("Cargo links the imported library artifacts at their final consumer".into())
     }
+}
+
+fn imported_repr(record: &RecordDefinition) -> ty::layout::Repr {
+    use ty::layout::ReprKind;
+    let kind = match record.layout {
+        RecordLayout::Rust => ReprKind::Default,
+        RecordLayout::C => ReprKind::C,
+        RecordLayout::CUnion => ReprKind::CUnion,
+    };
+    ty::layout::Repr { kind, ..Default::default() }
 }

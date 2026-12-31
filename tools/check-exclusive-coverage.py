@@ -22,8 +22,8 @@ import tomllib
 # proof of the feature-specific minimum or of semantic ownership.
 PRODUCT_PACKAGES = {
     "Cargo.toml": ("lustr-compiler", {"serde_json", "sha2"}, {"source-native-runtime"}),
-    "compiler/native/Cargo.toml": ("lust", {"mimalloc", "libmimalloc-sys", "unicode-normalization", "lustr-metadata-encoder", "lustr-metadata-sdk", "object", "serde_json", "sha2"}, {"exclusive-native"}),
-    "crates/lustr-native-core/Cargo.toml": ("lustr-native-core", {"mimalloc", "libmimalloc-sys", "unicode-normalization", "lustr-metadata-encoder", "lustr-metadata-sdk", "object", "serde_json", "sha2"}, {"exclusive-native"}),
+    "compiler/native/Cargo.toml": ("lust", {"mimalloc", "libmimalloc-sys", "unicode-normalization", "lustr-metadata-encoder", "lustr-metadata-sdk", "object", "serde_json", "sha2", "blake3", "ar_archive_writer"}, {"exclusive-native"}),
+    "crates/lustr-native-core/Cargo.toml": ("lustr-native-core", {"mimalloc", "libmimalloc-sys", "unicode-normalization", "lustr-metadata-encoder", "lustr-metadata-sdk", "object", "serde_json", "sha2", "blake3", "ar_archive_writer"}, {"exclusive-native"}),
 }
 # Bind the files Cargo actually compiles, including its implicit library and
 # binary discovery. Dependency checks alone cannot establish this: a manifest
@@ -122,9 +122,11 @@ def metadata_product_dependencies(manifest):
     return {
         "lustr-metadata-encoder": {"path": prefix + "/lustr-metadata-encoder", "optional": True},
         "lustr-metadata-sdk": {"path": prefix + "/lustr-metadata-sdk", "optional": True},
-        "object": {"version": "=0.41.1", "default-features": False, "features": ["write_std", "read_core", "elf", "archive"], "optional": True},
+        "object": {"version": "=0.39.1", "default-features": False, "features": ["write_std", "read_core", "elf", "macho", "archive"], "optional": True},
+        "ar_archive_writer": {"version": "=0.5.5", "optional": True},
         "serde_json": {"version": "=1.0.157", "optional": True},
         "sha2": {"version": "=0.11.3", "optional": True},
+        "blake3": {"version": "=1.8.9", "features": ["pure"], "optional": True},
     }
 
 
@@ -300,6 +302,7 @@ def product_package_checks(root, require):
         locked = tomllib.loads((root / manifest).with_name("Cargo.lock").read_text())["package"]
         if manifest in METADATA_PRODUCT_ROOTS:
             closure = json.loads((root / "upstream/metadata-dependency-closure.json").read_text())
+            require(set(closure["direct"]) == direct, f"{manifest}: incorrect declared product dependency cut")
             expected_packages = closure["packages"]
             actual_packages = [item for item in locked if item["name"] != package_name]
             identity = lambda item: (item["name"], item["version"])
@@ -443,7 +446,8 @@ def metadata_research_checks(root, inventory, require):
         "mimalloc": {"version": "=0.1.52", "default-features": False},
         "libmimalloc-sys": {"version": "=0.1.49", "default-features": False},
         "unicode-normalization": "=0.1.25",
-        "object": {"version": "=0.41.1", "default-features": False, "features": ["write_std", "read_core", "elf", "archive"]},
+        "object": {"version": "=0.39.1", "default-features": False, "features": ["write_std", "read_core", "elf", "macho", "archive"]},
+        "ar_archive_writer": "=0.5.5",
         "serde_json": "=1.0.157", "sha2": "=0.11.3",
     }
     require(manifest.get("dependencies") == dependencies

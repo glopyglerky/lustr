@@ -136,8 +136,22 @@ input or that the quotient meets a product requirement.
   cover a directory lock held across comparison, replacement, proof
   recording and granting authority. Cooperating writers compare existing
   outputs in bounded chunks and sync the directory even when reusing them.
-  A multi-file replacement can be partial. The protocol assumes
-  ownership of the output directories and ordinary filesystem semantics.
+  Linux and macOS hold the directory lock for the whole batch. For verified
+  builds the compiler keeps a hard link to each existing sidecar in private
+  staging. If a rename fails before the primary commits, it restores replaced
+  sidecars in reverse order and removes newly introduced names. Recovery
+  checks each installed inode and reports any unconfirmed restoration.
+  A final sync error leaves the installed files in place with unknown
+  durability. No failed batch grants proof authority.
+
+  A process exit between renames can still expose a partial batch. A new
+  request compares the entire set against independently prepared bytes
+  under the lock. The restart test exits a worker after each rename, then
+  checks that a fresh worker repairs incomplete sets and syncs matching
+  files before reuse. This requires ordinary local filesystem semantics
+  and cooperating writers. It does not provide atomic visibility to
+  unlocked readers, clean up abandoned staging directories or establish
+  durability across power loss.
 
 The optional JSON lines record the root source hash, actual dependency inputs,
 artifact hashes, covered function and block counts, and fresh body work.
@@ -795,17 +809,29 @@ python3 tools/verification/abi/verify.py --kit "$KIT"
 ```
 
 The [direct benchmark](evidence/native-verification-20261227/direct-workers.py)
-requires `WORK` to be an empty directory with a short path for Unix sockets.
-Set `PRISTINE` to the pinned Lust installation. For the separate test build
+runs in a fresh directory under a short, executable scratch path. Supply
+`TMPDIR` from the build reservation, `RESULTS` as a new directory outside
+that reservation, and `REVISION` as the full source commit in the release
+kit. Set `PRISTINE` to the pinned Lust installation. The wrapper runs the
+original cold and warm sequences once, removes their work directories and
+replays both histories before writing the four evidence files and their
+manifest. Keep only complete results whose hashes match the manifest.
+Replay verifies internal consistency. Performance qualification stays open.
+
+```sh
+export SDK PRISTINE LUSTR_KIT="$KIT"
+python3 -IB tools/run-direct-workers.py --scratch-parent "${TMPDIR:?}" \
+  --output "${RESULTS:?}" --revision "${REVISION:?}"
+```
+
+For the separate test build
 benchmark, `BEFORE` points to an optimized driver-free kit at `dadcd021`
 and `KIT_B71C5567` to the kit at `b71c5567`. The [prior helper run](evidence/native-verification-20261227/test-helpers-dfa29490.json)
 used the same script with the candidate commit pinned to `dfa29490`.
 
 ```sh
-export SDK PRISTINE WORK LUSTR_KIT="$KIT"
+export SDK WORK
 d=docs/compiler-set/evidence/native-verification-20261227
-python3 "$d/direct-workers.py" cold 60 > "$WORK/cold.jsonl"
-python3 "$d/direct-workers.py" warm 144 > "$WORK/warm.jsonl"
 python3 "$d/test-helpers.py" --before "$BEFORE" --after "$KIT_B71C5567" --sdk "$SDK" --output "$WORK/tests.json"
 ```
 
@@ -1295,8 +1321,8 @@ authorize imports in a new compiler process.
 ## Generic transfers
 
 Lustr can retain a checked free function that returns its input or moves
-all inputs into a named record. The template checker runs with rigid type
-parameters. After borrow checking, it follows the lowered moves through
+all inputs into a named record, tuple or fixed array. The template checker
+runs with rigid type parameters. After borrow checking, it follows the lowered moves through
 temporaries to their final fields. A live drop, branch, call, copy, missing
 input or unmodeled operation prevents this representation. A cleanup edge
 on an empty destination or a moved-out local has no destructor to run.
@@ -1313,6 +1339,15 @@ assigned to fields. The installed test
 exercises separate and embedded metadata, the independent SDK, a
 body-only edit, rejected programs and repair.
 
+`cargo_native_structural_transfers_preserve_typed_move_order` exercises
+heterogeneous tuples, singleton tuples, a by-value non-Copy input and
+a reordered array in both readers. The decoder checks the aggregate
+kind in MIR, each destination's type, the array element type and the
+exact number of operands. It rejects a move permutation that would
+populate a field with the wrong type. A change to the move order alone
+invalidates callers. The purity tests also reject an unused generic
+argument whose destructor may run.
+
 For a library containing such definitions, `--lustr-verify=pure`
 requires the linear transfer checker and emits `lustr-purity-v2` with
 scope `scalar-ir-and-linear-transfers`. Each witness names a function,
@@ -1320,6 +1355,26 @@ the input count and the argument slot for each destination, in field
 order. A normalized transfer counts as one block. Scalar-only providers
 continue to emit v1. The ordinary checked-body count excludes template
 replay. A log alone grants no permission to import an artifact.
+
+A method can also consume a generic record by value and move all
+its fields to the result. The checker requires a single receiver with
+no custom destructor, a complete permutation of its declared fields,
+and no remaining live input. For one field the result is that field's
+type. For multiple fields the result is a tuple in the checked order.
+The independent metadata decoder checks the local number, projection,
+field index, substituted type and shape. It rejects a field witness
+attached to a free function.
+
+A provider with such a method emits `lustr-purity-v3`. For a field
+witness `inputs` is one and `receiver_fields` supplies the permutation
+length. For example, `Joint::into_targets` can move two fields in the
+order `[1, 0]`. Entries without this key still describe input moves.
+blueFe checks the schema, owner, arity, permutation and agreement
+between check and build. The installed test
+`cargo_native_generic_field_moves_preserve_private_ownership_and_order`
+compares the native and independent readers, edits and restores the
+provider, and rejects repeated consumption and direct private access.
+These checks do not certify the generated machine code.
 
 The [Verus harness](../../tools/verification/publication/check.py) checks
 the production inverse-map validator. Acceptance implies that all slots
@@ -1361,3 +1416,28 @@ The compiler still refuses array constants and reference loads under
 the scalar purity contract. The [Verus run](evidence/native-verification-20261229/publication-5880a5dc.json)
 covers 35 obligations in the existing publication and transfer harness
 and rejects 28 mutations. It does not prove the new reference lowering.
+
+## Integer callbacks and C exports
+
+The exclusive Linux x86-64 library path keeps the calling convention on the
+function item, its pointer coercions and the imported signature. A direct
+`extern "C"` signature currently accepts 32-bit and 64-bit integer arguments
+and results. Exporting a public root function with `#[unsafe(no_mangle)]`
+preserves the symbol name and still observes `forbid(unsafe_code)`. The
+compiler rejects a possible panic across a C export when it cannot provide
+the required termination behavior.
+
+For a call through a function pointer parameter, completion checks the
+origin of the lowered callee and the number of uses of each parameter.
+The LLVM backend emits an indirect call. An integer signature alone gives
+no guarantee about effects. The pure verifier rejects the unconstrained
+callback before issuing a certificate.
+
+The [installed contracts](../../tests/compiler_contract.rs) exercise ABI
+changes in both directions, call the provider through the independent SDK
+and Lustr, and inspect the archive symbol. The original five-package
+foreign-function workspace also checks C literal byte views. Direct
+`to_bytes()` and `to_bytes_with_nul()` views preserve the exact literal
+bytes, and an immutable literal length or emptiness query folds during
+lowering. General CStr values, foreign declarations, variadic signatures
+and arbitrary panic boundaries remain open.

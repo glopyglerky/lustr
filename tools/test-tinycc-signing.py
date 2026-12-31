@@ -95,6 +95,30 @@ def main():
             require(digest(copy / "tccmacho.c") == declaration["patched_sha256"], "wrong patched source: " + layout)
             require(json.loads(receipt_path.read_text())["action"] == "applied", "initial application was skipped")
             report["controls"].append({"case": "apply-" + layout, "passed": True})
+        # Simulate build-tcc reusing its existing pinned checkout. Recreate
+        # the preceding signer without the layout hunks or their limits header. Require
+        # its exact historical digest before testing the upgrade.
+        legacy = output / "apply-signing-only"
+        run("init-signing-only", ["git", "init", "-q", legacy], git_env)
+        (legacy / "tccmacho.c").write_bytes(original)
+        old_patch = legacy / "signing-only.patch"
+        hunks = patch.read_text().split("\n@@ ")
+        old_patch.write_text("\n@@ ".join(h for h in hunks if not any(
+            f in h.splitlines()[0] for f in ("collect_sections(", "macho_write("))).replace("+#include <limits.h>\n", ""))
+        run("previous-signer", ["git", "apply", "--recount", old_patch], git_env, cwd=legacy)
+        require(digest(legacy / "tccmacho.c") == declaration["signing_only_sha256"],
+                "failed to reproduce the preceding signer")
+        upgrade = [sys.executable, apply_tool, legacy, "--receipt", legacy / "receipt.json"]
+        run("missing-pinned-source", upgrade, inherited, expected=1)
+        require(not (legacy / "receipt.json").exists()
+                and digest(legacy / "tccmacho.c") == declaration["signing_only_sha256"],
+                "upgrade modified the checkout without its pinned original")
+        run("store-pinned-source", ["git", "hash-object", "-w", original_dir / "tccmacho.c"], git_env, cwd=legacy)
+        run("upgrade-signing-only", upgrade, inherited)
+        require(digest(legacy / "tccmacho.c") == declaration["patched_sha256"]
+                and json.loads((legacy / "receipt.json").read_text())["action"] == "upgraded-signing-only",
+                "cached source did not upgrade to the exact current integration")
+        report["controls"].append({"case": "upgrade-signing-only", "passed": True})
         run("repeat-application", [sys.executable, apply_tool, copy, "--receipt", receipt_path])
         require(json.loads(receipt_path.read_text())["action"] == "already-applied", "repeat application lost source identity")
         report["controls"].append({"case": "repeat-application", "passed": True})
@@ -270,6 +294,28 @@ fn main() {
                          "import ctypes,sys; print(ctypes.CDLL(sys.argv[1]).answer())", library])
             require(loaded.stdout == b"73\n" and loaded.stderr == b"", "signed shared library result differs")
             report["controls"].append({"case": "darwin-signed-shared-library", "passed": True})
+            # Exercise both image kinds through the actual libtcc caller.
+            # A tiny symbol table can hide a collision with zero-fill data.
+            c_source.write_text(
+                "volatile int seed = 1;\nstatic volatile unsigned char cells[192 * 1024];\n"
+                "int dirty(void) { int n = 0; for (unsigned i = 0; i < sizeof cells; ++i) "
+                "n += cells[i] != 0; return n; }\n"
+                + "".join(f"int exported_symbol_{i:06d}(void) {{ return seed; }}\n" for i in range(4096)))
+            run("zero-fill-shared-link", [publication, c_source, obj, library, "shared"])
+            run("verify-zero-fill-signature", ["/usr/bin/codesign", "--verify", "--verbose=2", library])
+            loaded = run("zero-fill-result", [sys.executable, "-c",
+                         "import ctypes,sys; lib=ctypes.CDLL(sys.argv[1]); "
+                         "print(lib.dirty(), lib.exported_symbol_004095())", library])
+            require(loaded.stdout == b"0 1\n" and loaded.stderr == b"", "invalid shared data or zero-fill bytes")
+            report["controls"].append({"case": "darwin-shared-zero-fill", "passed": True,
+                                       "bytes": 192 * 1024, "exports": 4096})
+            with c_source.open("a") as stream:
+                stream.write("int main(void) { return dirty() != 0 || exported_symbol_004095() != 1; }\n")
+            run("zero-fill-executable-link", [publication, c_source, obj, executable, "executable"])
+            run("verify-zero-fill-executable", ["/usr/bin/codesign", "--verify", "--verbose=2", executable])
+            run("zero-fill-executable-result", [executable])
+            report["controls"].append({"case": "darwin-executable-zero-fill", "passed": True,
+                                       "bytes": 192 * 1024, "exports": 4096})
         report["passed"] = True
     except Exception as error:
         report["failure"] = repr(error)

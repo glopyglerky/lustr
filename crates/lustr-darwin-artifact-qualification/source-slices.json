@@ -1,0 +1,19 @@
+{
+  "schema": "lustr-darwin-artifact-qualification-sources-v1",
+  "rust_revision": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+  "production_admitted": false,
+  "shared_production_module": "../lustr-native-core/src/metadata_archive.rs",
+  "original_source": "compiler/rustc_codegen_ssa/src/back/metadata.rs",
+  "original_source_sha256": "cb11be9978528bdd6950b7c07c61a9ad914569cc0a20281cb7a564a7bae1881b",
+  "licenses": [
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "scope": "Actual authenticated Darwin SDK loading, explicit-target metadata serialization and original Mach-O metadata container/archive interoperability. Declaration fixture is not a native checking verdict; original code members are preserved. Native Darwin body emission and installed Cargo admission remain unqualified.",
+  "source_sha256": {
+    "Cargo.toml": "d69c79ee00e4ca6a162fde98d9fe68a8243066d2a6bbb8e9a77476ddedffe14b",
+    "Cargo.lock": "f49143ef0f560e96d5d20499e0d4147707242d130709c54a664a8b7afe508f6b",
+    "src/main.rs": "f8fd32887f73726c38c02c98f3e0915979f34f4c139df68bf95897feb0455e57",
+    "../lustr-native-core/src/metadata_archive.rs": "b1112b6c824bd6e83ab666625687cf3c741fb9b6385b2b83d9f8423d9b175ccf"
+  }
+}

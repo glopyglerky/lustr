@@ -9,7 +9,7 @@
 use crate::{ast, check::{self, generics::ProjectionReferent}, def, diag, ty};
 use std::collections::{BTreeMap, BTreeSet};
 use ty::TyIntern;
-use crate::driver::imports::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, ScalarType, StructCtor, TraitSubject};
+use crate::driver::imports::{RecordLayout, ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, ScalarType, StructCtor, TraitSubject};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -36,6 +36,24 @@ pub(crate) struct Functions {
     unclassified: usize,
 }
 
+/// Item indices belong to this Program and are consumed before the
+/// retained generation is published. Keep diagnostics bounded even for
+/// large providers and never expose local names or index sequences.
+#[derive(Default, PartialEq, Eq)]
+struct ItemSlots(Vec<u32>);
+
+impl std::fmt::Debug for ItemSlots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.len().fmt(f)
+    }
+}
+
+impl ItemSlots {
+    fn items<'a>(&'a self, p: &'a check::collect::Program) -> impl Iterator<Item = &'a ast::Item> {
+        self.0.iter().map(|&slot| &p.ast.items[slot as usize])
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Inventory {
     provider: Functions,
@@ -45,10 +63,13 @@ pub(crate) struct Inventory {
     trait_defaults: usize,
     provider_structs: usize,
     provider_enums: usize,
-    provider_impls: usize,
-    provider_traits: usize,
+    provider_impls: ItemSlots,
+    provider_traits: ItemSlots,
     provider_const_fns: usize,
     provider_declarations: usize,
+    nominals: ItemSlots,
+    aliases: ItemSlots,
+    constants: ItemSlots,
     transfers: Vec<def::LocalDefId>,
 }
 
@@ -104,7 +125,7 @@ impl Inventory {
                 } else {
                     counts.provider_scanned += 1;
                     if super::source_function(p, id) { provider.push(id); }
-                    else if class == FnClass::Template && matches!(function.loc, FnLoc::Item(_))
+                    else if class == FnClass::Template && matches!(function.loc, FnLoc::Item(_) | FnLoc::Impl(..))
                         && p.gx.fn_templates[i].as_ref().is_some_and(|t| t.transfer.is_some()) {
                         counts.transfers.push(id);
                     }
@@ -132,19 +153,33 @@ impl Inventory {
             if !shipped && function.is_const { counts.provider_const_fns += 1; }
         }
         if !stubs.is_empty() { return Err(invalid); }
-        for item in &p.ast.items {
+        // Classify provider items once, in declaration order. The same
+        // indices drive type slots, trait/impl joins and initializer reads.
+        for (index, item) in p.ast.items.iter().enumerate() {
             if p.shipped_crate_at(item.span).is_some() { continue; }
+            let slot = u32::try_from(index).map_err(|_| Error::Failed("provider item index overflow"))?;
             counts.provider_declarations += declaration_width(item);
-            match &item.kind {
-                ast::ItemKind::Struct(_) => counts.provider_structs += 1,
-                ast::ItemKind::Enum(_) => counts.provider_enums += 1,
-                ast::ItemKind::Impl(_) => counts.provider_impls += 1,
-                ast::ItemKind::Trait(_) => counts.provider_traits += 1,
-                _ => {}
-            }
+            let list = match &item.kind {
+                ast::ItemKind::Struct(_) => {
+                    counts.provider_structs += 1;
+                    &mut counts.nominals
+                }
+                ast::ItemKind::Enum(_) => {
+                    counts.provider_enums += 1;
+                    &mut counts.nominals
+                }
+                ast::ItemKind::Impl(_) => &mut counts.provider_impls,
+                ast::ItemKind::Trait(_) => &mut counts.provider_traits,
+                ast::ItemKind::Type(_) => &mut counts.aliases,
+                ast::ItemKind::Const(_) => &mut counts.constants,
+                _ => continue,
+            };
+            list.0.push(slot);
         }
         Ok((counts, provider))
     }
+
+    pub(super) fn constant_items(&self) -> &[u32] { &self.constants.0 }
 
     pub(super) fn transfers(&self) -> &[def::LocalDefId] { &self.transfers }
 
@@ -228,6 +263,9 @@ impl Types {
 /// The signature and transfer come from the same checked template. No
 /// AST body or lowered local number crosses the crate boundary.
 pub(crate) struct Template {
+    /// Prefix of the checked substitution owned by the enclosing impl.
+    pub inherited: usize,
+    pub implementation: Option<(String, diag::Span)>,
     pub id: def::DiskDefId,
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
@@ -235,46 +273,118 @@ pub(crate) struct Template {
     pub inputs: Vec<(String, diag::Span, FieldType)>,
     pub output: FieldType,
     pub result_span: diag::Span,
+    pub projected: bool,
     pub moves: Vec<u32>,
 }
 
 fn complete_template(
     p: &check::collect::Program, map: &diag::SourceMap, id: def::LocalDefId,
-    slots: &BTreeMap<def::DefId, u32>,
+    slots: &BTreeMap<def::DefId, u32>, records: &[Record],
 ) -> Result<Template, Error> {
     use check::generics::Transfer;
-    let unsupported = Error::Unintegrated("unrepresented generic callable signature or transfer");
+    let unsupported = || Error::Unintegrated("unrepresented generic callable signature or transfer");
     let mismatch = || Error::Failed("generic function identity differs from its checked body");
     let info = p.fn_info(id);
-    let check::collect::FnLoc::Item(i) = info.loc else { return Err(mismatch()); };
-    let item = &p.ast.items[i as usize];
-    let ast::ItemKind::Fn(f) = &item.kind else { return Err(mismatch()); };
+    use check::collect::FnLoc;
+    let f = p.fn_def(id);
+    let mut parameters = Vec::new();
+    let mut self_ty = None;
+    let (item, implementation, span, attrs) = match info.loc {
+        FnLoc::Item(i) => {
+            let item = &p.ast.items[i as usize];
+            if item.vis != f.vis || p.def_id(id).hash != def::free_fn_hash(p.stable_crate, &[], p.interner.get(f.name)) {
+                return Err(mismatch());
+            }
+            (item, None, item.span, &item.attrs)
+        }
+        FnLoc::Impl(i, k) => {
+            let item = &p.ast.items[i as usize];
+            let ast::ItemKind::Impl(imp) = &item.kind else { return Err(mismatch()); };
+            let owner = info.owner.ok_or_else(unsupported)?;
+            let nominal = p.def_of_adt(owner);
+            let slot = *slots.get(&nominal).ok_or_else(unsupported)? as usize;
+            let record = records.get(slot).ok_or_else(mismatch)?;
+            if imp.trait_ref.is_some() || imp.is_unsafe || imp.is_negative || imp.in_body
+                || !item.attrs.is_empty() || !imp.inner_attrs.is_empty()
+                || !imp.where_clause.preds.is_empty() || !imp.consts.is_empty() || !imp.types.is_empty()
+                || imp.generics.params.len() != record.parameters.len() || record.variants.is_some() || record.definition.span.file != item.span.file
+                || !p.methods.get(&(owner, f.name)).is_some_and(|list| list.as_slice() == [id]) {
+                return Err(unsupported());
+            }
+            // Join the checked impl head, not its spelling. Positional
+            // identity permits renamed parameters but excludes e.g. a
+            // specialized Grant<u64> or a swapped Pair<B, A>.
+            let (pattern, env) = p.gx.inherent_self_pats.get(&id).ok_or_else(mismatch)?;
+            let ty::TyKind::Adt(subject, args) = p.tys.kind(*pattern) else { return Err(unsupported()); };
+            let args = p.tys.args(args);
+            if subject != nominal || args.len() != record.parameters.len()
+                || !args.iter().enumerate().all(|(slot, arg)| arg.as_ty().is_some_and(|t|
+                    matches!(p.tys.kind(t), ty::TyKind::Param(index) if index.0 as usize == slot))) {
+                return Err(unsupported());
+            }
+            self_ty = Some(*pattern);
+            parameters = type_parameters(p, &imp.generics, env)?;
+            // The collector disambiguates method paths per (header, name)
+            // across impl blocks. The parent DefId, in contrast, has a
+            // per-header block ordinal. Check both original table entries.
+            let method = p.defs.get(p.def_id(id)).ok_or_else(mismatch)?;
+            let parent = method.parent.ok_or_else(mismatch)?;
+            if method.kind != ty::defs::DefKind::Method || method.name != f.name || method.span != f.name_span
+                || method.generics.parent != Some(parent) || p.local_def(p.def_id(id).hash) != Some(id)
+                || record.id != nominal || imp.fns.get(k as usize).is_none_or(|method| method.name != f.name)
+                || parent.krate != p.krate || p.defs.get(parent).is_none_or(|data| data.span != imp.span) {
+                return Err(mismatch());
+            }
+            let span = diag::Span { hi: p.ast.block(f.body.ok_or_else(unsupported)?).span.hi, ..f.name_span };
+            (item, Some((record.definition.name.clone(), item.span)), span, &f.attrs)
+        }
+        _ => return Err(mismatch()),
+    };
     let checked = p.gx.fn_templates[id.0 as usize].as_ref().ok_or_else(mismatch)?;
     // The resolver's display symbol includes the defining path. The
     // DefKey stores the leaf and its parent separately. Reconcile them
     // with the module binding below, independently of any reexport.
+    let inherited = parameters.len();
     let name = transfer_leaf(p, f.name);
     if f.name_span.file != item.span.file || f.name_span.ctxt != diag::CtxtId::ROOT
         || map.text(item.span.file).and_then(|s| s.get(f.name_span.lo as usize..f.name_span.hi as usize)) != Some(name)
-        || item.vis != ast::Vis::Public || f.vis != item.vis || !snake_case(name)
-        || f.qual != Default::default() || f.is_test || f.variadic || f.self_param.is_some() || f.body.is_none()
-        || !f.where_clause.preds.is_empty() || !(1..=16).contains(&f.generics.params.len())
-        || !p.imported_crates.is_empty() {
-        return Err(unsupported);
+        || f.vis != ast::Vis::Public || !snake_case(name)
+        || f.qual != Default::default() || f.is_test || f.variadic || f.body.is_none()
+        || !f.where_clause.preds.is_empty() || !(1..=16).contains(&checked.generics.params.len()) {
+        return Err(unsupported());
     }
     if p.def_id(id).krate != p.krate || p.fn_info(id).name != f.name
-        || p.def_id(id).hash != def::item_hash(p.stable_crate, &[], def::DefKind::Fn, p.interner.get(f.name), 0)
-        || checked.generics.params.len() != f.generics.params.len() || f.params.len() != info.params.len() {
+        || checked.generics.params.len() != inherited + f.generics.params.len() || f.params.len() + usize::from(f.self_param.is_some()) != info.params.len() {
         return Err(mismatch());
     }
-    let docs = item.attrs.iter().map(|attr| doc_comment(p, map, item.span.file, attr)).collect::<Result<_, _>>()?;
-    let parameters = type_parameters(p, &f.generics, &checked.generics)?;
+    let docs = attrs.iter().map(|attr| doc_comment(p, map, item.span.file, attr)).collect::<Result<_, _>>()?;
+    // Other declarations may read imports. This transfer can mention only
+    // local record slots, its own parameters and structural/scalar types.
+    // record_field resolves every nested nominal by its checked DefId.
+    let (parent, own) = checked.generics.params.split_at(inherited);
+    if !parent.iter().zip(&parameters).all(|(a, b)| p.interner.get(a.name) == b.name && matches!(a.kind, ty::ParamKind::Type)) {
+        return Err(mismatch());
+    }
+    parameters.extend(type_parameter_slice(p, &f.generics, own)?);
     let mut used = BTreeSet::new();
-    let mut inputs = Vec::new();
-    for (arg, &t) in f.params.iter().zip(&info.params) {
+    let mut inputs = Vec::with_capacity(info.params.len());
+    let mut params = info.params.iter();
+    if let Some(this) = &f.self_param {
+        if this.kind != ast::SelfKind::Value || this.mutable || this.lifetime.is_some() || this.ty.is_some()
+            || !this.attrs.is_empty() || this.span.hi.saturating_sub(this.span.lo) < 4 {
+            return Err(unsupported());
+        }
+        let ty = *params.next().ok_or_else(mismatch)?;
+        if implementation.is_none() || Some(ty) != self_ty {
+            return Err(mismatch());
+        }
+        let token = diag::Span { lo: this.span.hi - 4, ..this.span };
+        inputs.push(("self".into(), token, record_field(p, ty, slots, parameters.len(), &mut used, 0)?));
+    }
+    for (arg, &t) in f.params.iter().zip(params) {
         let ident = p.interner.get(arg.name);
         if arg.mutable || arg.pat.is_some() || !arg.attrs.is_empty() || !snake_case(ident) {
-            return Err(unsupported);
+            return Err(unsupported());
         }
         let span = diag::Span { hi: arg.span.lo + ident.len() as u32, ..arg.span };
         if span.hi > arg.span.hi || map.text(span.file).and_then(|s| s.get(span.lo as usize..span.hi as usize)) != Some(ident) {
@@ -285,15 +395,21 @@ fn complete_template(
     }
     let output = record_field(p, info.ret, slots, parameters.len(), &mut used, 0)?;
     let moves = match (checked.transfer.as_deref(), &output) {
+        (Some(Transfer::Fields(slots)), _) if f.self_param.is_some() && inputs.len() == 1 => slots.clone(),
         (Some(Transfer::Argument(0)), _) if inputs.len() == 1 && inputs[0].2 == output => vec![0],
+        (Some(Transfer::Tuple(args)), FieldType::Tuple(fields))
+            if fields.len() == args.len() && args.len() == inputs.len() => args.clone(),
+        (Some(Transfer::Array(args)), FieldType::Array(_, count))
+            if *count == args.len() as u64 && args.len() == inputs.len() => args.clone(),
         (Some(Transfer::Record(owner, args)), FieldType::Record(slot, _))
             if slots.get(owner) == Some(slot) && args.len() == inputs.len() => args.clone(),
         _ => return Err(mismatch()),
     };
-    if used.len() != parameters.len() { return Err(unsupported); }
+    if used.len() != parameters.len() { return Err(unsupported()); }
     Ok(Template {
-        id: p.disk_id(id), definition: NamedDefinition { name: name.into(), name_span: f.name_span, span: item.span },
-        docs, parameters, inputs, output, result_span: p.ast.ty_span(f.ret.ok_or(unsupported)?), moves,
+        id: p.disk_id(id), implementation, inherited, definition: NamedDefinition { name: name.into(), name_span: f.name_span, span },
+        projected: matches!(checked.transfer.as_deref(), Some(Transfer::Fields(_))),
+        docs, parameters, inputs, output, result_span: p.ast.ty_span(f.ret.ok_or_else(unsupported)?), moves,
     })
 }
 
@@ -329,7 +445,9 @@ pub(crate) enum ExportTarget {
     ImportedItem(def::DiskDefId),
 }
 
-pub(crate) struct UnitVariant {
+pub(crate) struct EnumVariant {
+    pub constructor: Option<StructCtor>,
+    pub fields: Vec<RecordField>,
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
 }
@@ -337,8 +455,10 @@ pub(crate) struct UnitVariant {
 /// A declaration slot is shared by records, enums and all fields naming
 /// them. For an enum the variants are stored in discriminant order.
 pub(crate) struct Record {
+    pub layout: RecordLayout,
+    pub must_use: Option<diag::Span>,
     pub constructor: Option<StructCtor>,
-    pub variants: Option<Vec<UnitVariant>>,
+    pub variants: Option<Vec<EnumVariant>>,
     pub id: def::DefId,
     pub definition: NamedDefinition,
     pub parameters: Vec<NamedDefinition>,
@@ -446,20 +566,19 @@ pub(crate) struct Trait {
     pub implementations: Vec<(TraitSubject<ScalarType>, diag::Span)>,
 }
 
-fn complete_traits(p: &check::collect::Program, slots: &BTreeMap<def::DefId, u32>) -> Result<Vec<Trait>, Error> {
+fn complete_traits(inventory: &Inventory, p: &check::collect::Program, slots: &BTreeMap<def::DefId, u32>) -> Result<Vec<Trait>, Error> {
     let mut traits = Vec::new();
     let unsupported = || Error::Unintegrated("trait with additional bounds, methods or implementation metadata");
     let invalid = || Error::Failed("local trait or implementation lost its checked identity");
     let mut impls = BTreeMap::new();
-    for item in &p.ast.items {
-        if let ast::ItemKind::Impl(imp) = &item.kind
-            && imp.trait_ref.is_some() && p.shipped_crate_at(item.span).is_none() {
-            impls.insert((imp.span.file.0, imp.span.lo), (item, imp));
+    for item in inventory.provider_impls.items(p) {
+        let ast::ItemKind::Impl(imp) = &item.kind else { return Err(invalid()); };
+        if imp.trait_ref.is_some() && impls.insert((imp.span.file.0, imp.span.lo), (item, imp)).is_some() {
+            return Err(invalid());
         }
     }
-    for item in &p.ast.items {
-        let ast::ItemKind::Trait(t) = &item.kind else { continue; };
-        if p.shipped_crate_at(item.span).is_some() { continue; }
+    for item in inventory.provider_traits.items(p) {
+        let ast::ItemKind::Trait(t) = &item.kind else { return Err(invalid()); };
         if item.span.file.0 != 0 || item.vis != ast::Vis::Public || !item.attrs.is_empty()
             || !t.inner_attrs.is_empty() || t.is_unsafe || t.is_auto || !t.generics.params.is_empty()
             || !t.where_clause.preds.is_empty() || !t.bounds.is_empty()
@@ -539,29 +658,30 @@ pub(crate) fn complete_types(
     // Assign slots before checking fields. A field can refer to a record
     // declared later, and the checked DefId (not its spelling) selects it.
     let mut slots = BTreeMap::new();
-    let mut declarations = Vec::new();
-    for item in &p.ast.items {
+    for (slot, item) in inventory.nominals.items(p).enumerate() {
         let name = match &item.kind {
             ast::ItemKind::Struct(record) => record.name,
             ast::ItemKind::Enum(enumeration) => enumeration.name,
-            _ => continue,
+            _ => return Err(Error::Failed("nominal declaration changed kind")),
         };
         let id = p.type_names.get(&name).ok_or(Error::Failed("missing checked nominal type"))?;
-        if slots.insert(p.def_of_adt(*id), declarations.len() as u32).is_some() {
+        let definition = p.def_of_adt(*id);
+        if definition.krate != p.krate {
+            return Err(Error::Failed("provider declaration resolves to a foreign record"));
+        }
+        if slots.insert(definition, slot as u32).is_some() {
             return Err(Error::Failed("duplicate checked nominal type"));
         }
-        declarations.push(item);
     }
-    let records = declarations.into_iter().map(|item| match &item.kind {
+    let records = inventory.nominals.items(p).map(|item| match &item.kind {
         ast::ItemKind::Struct(record) => complete_record(p, map, item, record, &slots),
-        ast::ItemKind::Enum(enumeration) => complete_enum(p, map, item, enumeration),
+        ast::ItemKind::Enum(enumeration) => complete_enum(p, map, item, enumeration, &slots),
         _ => unreachable!(),
     }).collect::<Result<Vec<_>, _>>()?;
     let mut aliases = Vec::new();
     let mut alias_slots = BTreeMap::new();
-    for item in &p.ast.items {
-        let ast::ItemKind::Type(alias) = &item.kind else { continue; };
-        if p.shipped_crate_at(item.span).is_some() { continue; }
+    for item in inventory.aliases.items(p) {
+        let ast::ItemKind::Type(alias) = &item.kind else { return Err(Error::Failed("alias declaration changed kind")); };
         let unsupported = Error::Unintegrated("unrepresented type alias, bounds or visibility");
         let mismatch = || Error::Failed("type alias differs from checked binding");
         // Primitive shadows are disambiguated by the resolver (e.g. crate$u64).
@@ -597,14 +717,14 @@ pub(crate) fn complete_types(
             definition: NamedDefinition { name: name.into(), name_span: alias.name_span, span: item.span },
         });
     }
-    let templates = inventory.transfers.iter().map(|&id| complete_template(p, map, id, &slots))
+    let templates = inventory.transfers.iter().map(|&id| complete_template(p, map, id, &slots, &records))
         .collect::<Result<Vec<_>, _>>()?;
     let mut constants = Vec::new();
     let mut constant_slots = BTreeMap::new();
     let unsupported = Error::Unintegrated("unrepresented constant declaration or initializer");
     let mismatch = || Error::Failed("checked constant identity changed");
-    for item in &p.ast.items {
-        let ast::ItemKind::Const(c) = &item.kind else { continue; };
+    for item in inventory.constants.items(p) {
+        let ast::ItemKind::Const(c) = &item.kind else { return Err(mismatch()); };
         let (Some(name), Some(value)) = (c.name, c.value) else { return Err(unsupported); };
         let file = c.name_span.file;
         let Some(text) = map.text(file).and_then(|src| src.get(c.name_span.lo as usize..c.name_span.hi as usize))
@@ -727,6 +847,7 @@ pub(crate) fn complete_types(
             }
         }
         for (&id, template) in inventory.transfers.iter().zip(&templates) {
+            if template.implementation.is_some() { continue; } // The impl shares the checked owner’s module.
             let member = modules.members.get(&p.def_id(id));
             if member.map(|m| m.0) != template.definition.span.file.0.checked_sub(1)
                 || member.is_some_and(|m| m.1 != template.definition.name) {
@@ -798,7 +919,7 @@ pub(crate) fn complete_types(
         }
     }
     if !origins.is_empty() { return Err(UNSUPPORTED); }
-    let traits = if inventory.provider_traits != 0 { complete_traits(p, &slots)? } else { Vec::new() };
+    let traits = if !inventory.provider_traits.0.is_empty() { complete_traits(inventory, p, &slots)? } else { Vec::new() };
     if traits.is_empty() && aliases.is_empty() && templates.is_empty() && modules.declarations.is_empty() && records.is_empty() && constants.is_empty() && reexports.is_empty() { return Ok(None); }
     reexports.sort_by_key(|item| item.definition.span.lo);
     Ok(Some(Types::Items { modules, traits, aliases, records, templates, constants, reexports }))
@@ -808,9 +929,10 @@ pub(crate) fn complete_types(
 /// The type always comes from the collected field, never its spelling.
 fn complete_enum(
     p: &check::collect::Program, map: &diag::SourceMap, item: &ast::Item, source: &ast::EnumDef,
+    slots: &BTreeMap<def::DefId, u32>,
 ) -> Result<Record, Error> {
     use crate::resolve::imports::VisKind;
-    let unsupported = Error::Unintegrated("enum requires explicit discriminants, payloads or additional obligations");
+    let unsupported = Error::Unintegrated("enum has unrepresented discriminants, fields or additional obligations");
     let mismatch = || Error::Failed("enum differs from its checked variants or module");
     let token = source.name_span;
     let file = token.file;
@@ -818,7 +940,7 @@ fn complete_enum(
         else { return Err(unsupported); };
     let nominal = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase()) && s.bytes().all(|c| c.is_ascii_alphanumeric());
     if token.ctxt != diag::CtxtId::ROOT || file != item.span.file || !nominal(name) || item.vis != ast::Vis::Public
-        || !source.generics.params.is_empty() || !source.where_clause.preds.is_empty() || !source.derives.is_empty() {
+        || source.generics.params.len() > 16 || !source.where_clause.preds.is_empty() || !source.derives.is_empty() {
         return Err(unsupported);
     }
     let &id = p.type_names.get(&source.name).ok_or_else(mismatch)?;
@@ -830,7 +952,6 @@ fn complete_enum(
         || !matches!(info.vis, VisKind::Pub) || info.flat != source.name
         || (info.module == ty::defs::ROOT_MODULE) != (file.0 == 0)
         || file.0 == 0 && name != p.interner.get(tables.display_names.get(&info.flat).copied().unwrap_or(info.flat))
-        || !p.gx.adt_generics[id.0 as usize].params.is_empty()
         || adt.variants.len() != source.variants.len()
         || tables.variants.get(&def).is_none_or(|vs| vs.iter().copied().ne(source.variants.iter().map(|v| v.name))) {
         return Err(mismatch());
@@ -838,35 +959,74 @@ fn complete_enum(
     if adt.non_exhaustive || adt.repr != ty::layout::Repr::default() || p.drop_adts.contains(&id) {
         return Err(unsupported);
     }
-    let docs = item.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
+    let (docs, must_use) = nominal_attributes(p, map, item, file)?;
+    let parameters = type_parameters(p, &source.generics, &p.gx.adt_generics[id.0 as usize])?;
+    let mut used = BTreeSet::new();
     let mut variants = Vec::with_capacity(source.variants.len());
     for (slot, (v, checked)) in source.variants.iter().zip(&adt.variants).enumerate() {
         let name = p.interner.get(v.name);
-        if !matches!(v.fields, ast::VariantFields::Unit) || v.discriminant.is_some()
-            || checked.non_exhaustive || !nominal(name) || v.span.file != file || v.span.ctxt != diag::CtxtId::ROOT {
+        use check::collect::VariantShape;
+        let (written, shape, constructor) = match &v.fields {
+            ast::VariantFields::Struct(fs) => (fs.as_slice(), VariantShape::Named, None),
+            ast::VariantFields::Tuple(fs) => (fs.as_slice(), VariantShape::Tuple, Some(StructCtor::Tuple)),
+            ast::VariantFields::Unit => (&[][..], VariantShape::Unit, Some(StructCtor::Unit)),
+        };
+        if v.discriminant.is_some() || checked.non_exhaustive || !nominal(name)
+            || v.span.file != file || v.span.ctxt != diag::CtxtId::ROOT {
             return Err(unsupported);
         }
-        if checked.name != v.name || checked.shape != check::collect::VariantShape::Unit
-            || !checked.fields.is_empty() || checked.disc != slot as i128 { return Err(mismatch()); }
+        if checked.name != v.name || checked.shape != shape
+            || checked.fields.len() != written.len() || checked.disc != slot as i128 { return Err(mismatch()); }
         let docs = v.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
-        variants.push(UnitVariant {
-            definition: NamedDefinition { name: name.into(), span: v.span, name_span: v.span }, docs,
+        let mut fields = Vec::with_capacity(written.len());
+        let mut span = v.span;
+        for (index, (field, actual)) in written.iter().zip(&checked.fields).enumerate() {
+            let key = p.interner.get(actual.name);
+            if shape == VariantShape::Tuple {
+                if key != index.to_string() { return Err(mismatch()); }
+            } else {
+                if actual.name != field.name { return Err(mismatch()); }
+                if !snake_case(key) { return Err(unsupported); }
+            }
+            if field.vis != ast::Vis::Private || field.span.ctxt != diag::CtxtId::ROOT
+                || actual.span.ctxt != diag::CtxtId::ROOT { return Err(unsupported); }
+            if actual.span != p.ast.ty_span(field.ty) || field.span.file != file || actual.span.file != file {
+                return Err(mismatch());
+            }
+            let docs = field.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
+            let ty = record_field(p, actual.ty, slots, parameters.len(), &mut used, 0)?;
+            span.hi = actual.span.hi;
+            fields.push(RecordField {
+                definition: NamedDefinition { name: key.into(), name_span: field.span,
+                    span: diag::Span { hi: actual.span.hi, ..field.span } },
+                docs, public: true, ty,
+            });
+        }
+        variants.push(EnumVariant {
+            definition: NamedDefinition { name: name.into(), span, name_span: v.span }, docs, constructor, fields,
         });
     }
+    if used.len() != parameters.len() { return Err(unsupported); }
     Ok(Record {
         id: def, definition: NamedDefinition { name: name.into(), name_span: token, span: item.span }, docs,
-        constructor: None, variants: Some(variants), fields: Vec::new(), parameters: Vec::new(),
+        layout: RecordLayout::Rust, must_use, constructor: None, variants: Some(variants), fields: Vec::new(), parameters,
     })
 }
 
 fn type_parameters(p: &check::collect::Program, written: &ast::Generics, collected: &ty::Generics)
     -> Result<Vec<NamedDefinition>, Error>
 {
+    type_parameter_slice(p, written, &collected.params)
+}
+
+fn type_parameter_slice(p: &check::collect::Program, written: &ast::Generics, collected: &[ty::ParamDef])
+    -> Result<Vec<NamedDefinition>, Error>
+{
     let unsupported = Error::Unintegrated("unrepresented generic type parameters");
     let mismatch = || Error::Failed("generic type parameter count differs from checked declaration");
     let mut parameters = Vec::new();
-    if collected.params.len() != written.params.len() { return Err(mismatch()); }
-    for (param, checked) in written.params.iter().zip(&collected.params) {
+    if collected.len() != written.params.len() { return Err(mismatch()); }
+    for (param, checked) in written.params.iter().zip(collected) {
         let ast::GenericParam::Type { name, span, bounds, default: None, attrs } = param else {
             return Err(unsupported);
         };
@@ -879,6 +1039,36 @@ fn type_parameters(p: &check::collect::Program, written: &ast::Generics, collect
         parameters.push(NamedDefinition { name: ident.into(), name_span: *span, span: *span });
     }
     Ok(parameters)
+}
+
+fn nominal_attributes(
+    p: &check::collect::Program, map: &diag::SourceMap, item: &ast::Item, file: diag::FileId,
+) -> Result<(Vec<DocComment>, Option<diag::Span>), Error> {
+    let mut docs = Vec::new();
+    let mut must_use = None;
+    for attr in &item.attrs {
+        if matches!(&item.kind, ast::ItemKind::Struct(_))
+            && single_word_attribute(p, attr, diag::CtxtId::ROOT, "repr", "C") {
+            // parse_repr already checked the layout. Serialize it in
+            // repr_options and inline AdtDefData, not as a doc comment.
+            continue;
+        }
+        if let [name] = attr.path.as_slice()
+            && p.interner.get(name.name) == "must_use"
+            && matches!(attr.input, ast::AttrInput::None)
+            && matches!(attr.style, ast::AttrStyle::Outer)
+            && attr.span.ctxt == diag::CtxtId::ROOT && attr.span.file == file
+        {
+            // The parser's attribute span ends at the name token. Preserve
+            // its origin even when whitespace precedes the closing bracket.
+            if must_use.replace(attr.span).is_some() {
+                return Err(Error::Unintegrated("duplicate must_use attribute"));
+            }
+        } else {
+            docs.push(doc_comment(p, map, file, attr)?);
+        }
+    }
+    Ok((docs, must_use))
 }
 
 fn complete_record(
@@ -898,7 +1088,7 @@ fn complete_record(
     let Some(name) = map.text(token.file).and_then(|s| s.get(token.lo as usize..token.hi as usize))
         else { return Err(unsupported); };
     if token.file != item.span.file || token.ctxt != diag::CtxtId::ROOT { return Err(unsupported); }
-    let docs = item.attrs.iter().map(|attr| doc_comment(p, map, token.file, attr)).collect::<Result<_, _>>()?;
+    let (docs, must_use) = nominal_attributes(p, map, item, token.file)?;
     if item.vis != ast::Vis::Public || record.generics.params.len() > 16
         || !record.where_clause.preds.is_empty() || !record.derives.is_empty()
         || !name.starts_with(|c: char| c.is_ascii_uppercase()) || !name.bytes().all(|c| c.is_ascii_alphanumeric())
@@ -915,7 +1105,13 @@ fn complete_record(
     {
         return Err(mismatch());
     }
-    if adt.non_exhaustive || variant.non_exhaustive || adt.repr != ty::layout::Repr::default()
+    let layout = match adt.repr.kind {
+        ty::layout::ReprKind::Default if !record.is_union => RecordLayout::Rust,
+        ty::layout::ReprKind::C if !record.is_union => RecordLayout::C,
+        ty::layout::ReprKind::CUnion if record.is_union => RecordLayout::CUnion,
+        _ => return Err(unsupported),
+    };
+    if adt.non_exhaustive || variant.non_exhaustive || adt.repr != (ty::layout::Repr { kind: adt.repr.kind, ..Default::default() })
         || p.drop_adts.contains(&id)
     {
         return Err(unsupported);
@@ -971,7 +1167,7 @@ fn complete_record(
     }
     let definition = NamedDefinition { name: name.into(), name_span: record.name_span, span: item.span };
     if used.len() != parameters.len() { return Err(unsupported); }
-    Ok(Record { id: def, definition, docs, parameters, fields, variants: None, constructor })
+    Ok(Record { layout, id: def, definition, docs, must_use, parameters, fields, variants: None, constructor })
 }
 
 fn record_field(
@@ -1121,8 +1317,8 @@ impl Parameter {
     pub(crate) fn span(&self) -> diag::Span {
         self.span
     }
-    pub(crate) fn ty(&self) -> InputType<ScalarType> {
-        self.ty
+    pub(crate) fn ty(&self) -> &InputType<ScalarType> {
+        &self.ty
     }
 }
 
@@ -1139,6 +1335,8 @@ pub(crate) struct DocComment {
 /// context must create those identities and retain an explicit mapping.
 #[derive(Clone)]
 pub(crate) struct Function {
+    pub(crate) extern_c: bool,
+    pub(crate) no_mangle: bool,
     pub(crate) module: Option<u32>,
     pub(crate) receiver: Option<(String, diag::Span)>,
     definition: def::DiskDefId,
@@ -1208,6 +1406,7 @@ pub(crate) struct AcceptedBody {
     pub(crate) bindings: std::sync::Arc<[Option<u32>]>,
     // A request for arithmetic analysis, never an authorization to emit.
     pub(crate) needs_totality: bool,
+    pub(crate) lowered_callbacks: Vec<usize>,
     pub(crate) lowered_calls: Option<BTreeSet<def::DiskDefId>>,
     pub(crate) generated_uses: Option<BTreeSet<def::DiskDefId>>,
 }
@@ -1229,6 +1428,9 @@ pub(crate) enum ExpressionResolution {
     CeilingHalf,
     LiteralInteger(ty::IntTy),
     Constant(ScalarType, u64),
+    LayoutValue(u64),
+    SliceQuery,
+    Indirect,
     Other,
 }
 
@@ -1398,8 +1600,11 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         if !covered_items.insert((item_index, method)) || function.body != Some(body.body()) || function.name != info.name {
             return Err(Error::Failed("native body/declaration joining is not one-to-one"));
         }
+        let extern_c = function.qual.abi.is_some();
         if function.is_test
-            || function.qual != (ast::FnQual { is_const: info.is_const, ..Default::default() })
+            || function.qual != (ast::FnQual { is_const: info.is_const, abi: function.qual.abi, ..Default::default() })
+            || extern_c && (method.is_some() || info.is_const || function.qual.abi.is_some_and(|at|
+                at != u32::MAX && syntax.strings.get(at as usize).is_none_or(|s| s != "C")))
             || function.variadic
             || !function.generics.params.is_empty()
             || !function.where_clause.preds.is_empty()
@@ -1415,8 +1620,16 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         };
         let mut docs = Vec::new();
         let mut inline_never = false;
+        let mut no_mangle = false;
         for attr in &function.attrs {
-            if single_word_attribute(p, attr, diag::CtxtId::ROOT, "inline", "never") {
+            if attr.path.len() == 1 && p.interner.get(attr.path[0].name) == "no_mangle" {
+                if no_mangle || method.is_some() || visibility != Visibility::Public || info.is_const
+                    || attr.style != ast::AttrStyle::Outer || !matches!(attr.input, ast::AttrInput::None)
+                    || attr.span.ctxt != diag::CtxtId::ROOT || attr.span.file != diag::FileId(0) {
+                    return Err(Error::Unintegrated("unmangled export requires one public root function"));
+                }
+                no_mangle = true;
+            } else if single_word_attribute(p, attr, diag::CtxtId::ROOT, "inline", "never") {
                 if inline_never {
                     return Err(Error::Unintegrated("duplicate inlining attribute lint diagnostics"));
                 }
@@ -1463,6 +1676,20 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                 ty::TyKind::Ref(_, m, inner) if !generated && !info.is_const
                     && matches!(syntax.ty(parameter.ty), ast::TyExpr::Ref { lifetime: None, mutable, .. } if *mutable == m.is_mut()) =>
                     InputType::Borrow { referent: scalar_type(p.tys.kind(inner))?, mutable: m.is_mut() },
+                ty::TyKind::FnPtr(id) if !info.is_const && method.is_none() => {
+                    let binder = p.tys.sig(id);
+                    let sig = binder.value;
+                    let inputs = p.tys.tys_of(sig.inputs);
+                    let direct = |ty| match p.tys.kind(ty) {
+                        ty::TyKind::Int(k) if has_direct_integer_abi(k) => Ok(ScalarType::Integer(k)),
+                        _ => Err(Error::Unintegrated("function pointer requires a direct integer signature")),
+                    };
+                    if binder.count != 0 || sig.is_unsafe || sig.free_slots != 0 || inputs.len() > 64 {
+                        return Err(Error::Unintegrated("function pointer binder or safety"));
+                    }
+                    InputType::Function { extern_c: sig.extern_c,
+                        inputs: inputs.iter().copied().map(direct).collect::<Result<_,_>>()?, output: direct(sig.output)? }
+                }
                 kind => InputType::Value(scalar_type(kind)?),
             };
             parameters.push(Parameter { name: name.into(), span, ty });
@@ -1509,9 +1736,15 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                 return Err(Error::Failed("linear call has no template inventory"));
             };
             if !templates.iter().any(|t| t.id == transfer && t.inputs.len() == 1
-                && t.moves == [0] && t.inputs[0].2 == t.output) {
+                && !t.projected && t.moves == [0] && t.inputs[0].2 == t.output) {
                 return Err(Error::Unintegrated("linear call does not match the published template"));
             }
+        }
+        // Callback occurrences are parameter slots, never static
+        // dependencies. Retain multiplicity even for repeated calls.
+        reads.callbacks.sort_unstable();
+        if body.lowered_callbacks != reads.callbacks {
+            return Err(Error::Unintegrated("checked and lowered callback parameters differ"));
         }
         let calls = reads.calls;
         if body.lowered_calls() != Some(&calls) {
@@ -1522,7 +1755,12 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         if generated && body.generated_uses() != Some(&generated_uses) {
             return Err(Error::Unintegrated("generated source-function graph has unrepresented instance edges"));
         }
+        if extern_c && (!matches!(result, ScalarType::Integer(k) if has_direct_integer_abi(k))
+            || parameters.iter().any(|p| !matches!(p.ty, InputType::Value(ScalarType::Integer(k)) if has_direct_integer_abi(k)))) {
+            return Err(Error::Unintegrated("C calling convention needs direct integer parameters and result"));
+        }
         functions.push(Function {
+            extern_c, no_mangle,
             module,
             definition: body.definition(),
             local: id,
@@ -1582,14 +1820,29 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
     let source = prepared.source();
     let content = source.strip_prefix('\u{feff}').unwrap_or(source);
     if !content.is_ascii() {
-        // The admitted comments have no identifier or lint obligations.
-        // Non-ASCII code still requires the corresponding source records.
+        // Checked literal payloads and docs introduce no identifier or lint
+        // obligations. Functions can occur out of source order after collection.
+        let mut payloads = Vec::new();
+        for function in functions.iter().filter(|f| f.module.is_none()) {
+            payloads.extend(function.docs.iter().map(|doc| doc.span));
+            let (lo, hi) = p.fn_def(function.local()).exprs;
+            for index in lo..hi {
+                let expr = ast::ExprId(index);
+                if matches!(p.ast.expr(expr), ast::Expr::ByteStr(_)) {
+                    let span = p.ast.expr_span(expr);
+                    if span.file == diag::FileId(0) && span.ctxt == diag::CtxtId::ROOT {
+                        payloads.push(span);
+                    }
+                }
+            }
+        }
+        payloads.sort_unstable_by_key(|s| s.lo);
         let mut cursor = source.len() - content.len();
-        for doc in functions.iter().filter(|f| f.module.is_none()).flat_map(|function| &function.docs) {
-            if source.get(cursor..doc.span.lo as usize).is_none_or(|text| !text.is_ascii()) {
+        for span in payloads {
+            if source.get(cursor..span.lo as usize).is_none_or(|text| !text.is_ascii()) {
                 return Err(Error::Unintegrated("Unicode source outside completed function documentation"));
             }
-            cursor = doc.span.hi as usize;
+            cursor = span.hi as usize;
         }
         if source.get(cursor..).is_none_or(|text| !text.is_ascii()) {
             return Err(Error::Unintegrated("Unicode source outside completed function documentation"));
@@ -1609,11 +1862,27 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
     }
     let mut ready: Vec<_> = incoming.iter().enumerate().filter_map(|(i, &n)| (n == 0).then_some(i)).collect();
     let mut acyclic = 0;
+    // A Rust panic cannot unwind out of extern "C". Propagate the
+    // boundary through local helpers using the existing caller-first
+    // order. Until a terminate pad is available, reject any escaping
+    // edge without an unwind guarantee, including imports.
+    let mut no_escape: Vec<_> = functions.iter().map(|f| p.unwind && f.extern_c).collect();
     while let Some(index) = ready.pop() {
         acyclic += 1;
+        let protected = no_escape[index];
+        if protected && (!functions[index].overflow.is_empty()
+            || functions[index].parameters.iter().any(|p| matches!(p.ty, InputType::Function { extern_c: false, .. }))) {
+            return Err(Error::Unintegrated("C boundary requires panic termination"));
+        }
         for call in &functions[index].calls {
-            if imported(call) { continue; }
+            if imported(call) {
+                if protected && p.totality.get().is_none() {
+                    return Err(Error::Unintegrated("C boundary requires an imported unwind guarantee"));
+                }
+                continue;
+            }
             let target = by_identity[call];
+            no_escape[target] |= protected;
             incoming[target] -= 1;
             if incoming[target] == 0 {
                 ready.push(target);
@@ -1665,6 +1934,10 @@ fn scalar_const(
             Some((ScalarType::Integer(int), (value.wrapping_neg() & mask) as u64))
         }
         (ast::Expr::Path(_), Some(ExpressionResolution::Constant(ty, bits))) => Some((ty, bits)),
+        (ast::Expr::Call { callee, args }, _) if args.is_empty() => match body.expression(*callee) {
+            Some(ExpressionResolution::LayoutValue(value)) => Some((ScalarType::Integer(ty::IntTy::Usize), value)),
+            _ => None,
+        },
         (ast::Expr::Bool(value), _) => Some((ScalarType::Bool, u64::from(*value))),
         (ast::Expr::Char(value), _) => Some((ScalarType::Char, u64::from(*value))),
         _ => None,
@@ -1678,7 +1951,7 @@ fn scalar_const(
         (ast::Expr::Path(path), Some(ExpressionResolution::Parameter(slot)))
             if path.len() == 1 && !path[0].has_args() =>
         {
-            Ok((slot, params.get(slot).ok_or(unsupported)?.ty.scalar()))
+            Ok((slot, params.get(slot).and_then(|p| p.ty.scalar()).ok_or(unsupported)?))
         }
         (ast::Expr::MethodCall { recv, .. }, Some(ExpressionResolution::CeilingHalf)) => {
             let (a, kind) = scalar_const(syntax, body, params, *recv, ops, checked, path)?;
@@ -1820,7 +2093,7 @@ pub(crate) fn require_library_scalar_abi(functions: &[Function]) -> Result<(), E
     }
     if functions.iter().any(|function| {
         matches!(function.result, ScalarType::Integer(kind) if kind.bits() > 64)
-            || function.parameters.iter().any(|param| matches!(param.ty.scalar(), ScalarType::Integer(kind) if kind.bits() > 64))
+            || function.parameters.iter().any(|param| matches!(param.ty.scalar(), Some(ScalarType::Integer(kind)) if kind.bits() > 64))
     }) {
         return Err(Error::Unintegrated("unrepresented linked integer ABI"));
     }
@@ -1833,7 +2106,8 @@ pub(crate) fn require_library_scalar_abi(functions: &[Function]) -> Result<(), E
 /// immediate native callers through the existing LLVM scalar library path.
 pub(crate) fn llvm_scalar_bodies(p: &check::collect::Program, functions: &[Function]) -> BTreeSet<def::LocalDefId> {
     let mut rust_abi: BTreeSet<_> = functions.iter().filter(|function| {
-        !function.overflow.is_empty() || function.receiver.is_some() || function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.borrowed() || param.ty.scalar().needs_llvm_abi())
+        !function.overflow.is_empty() || function.receiver.is_some() || function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.borrowed()
+            || matches!(param.ty, InputType::Function { .. }) || param.ty.scalar().is_some_and(|s| s.needs_llvm_abi()))
     }).map(Function::definition).collect();
     // A library can import a narrow Rust ABI even when its own signatures
     // are wide. Select only actual callers, using their checked callee IDs.
@@ -1861,6 +2135,7 @@ pub(crate) fn llvm_scalar_bodies(p: &check::collect::Program, functions: &[Funct
 
 #[derive(Default)]
 struct BodyReads {
+    callbacks: Vec<usize>,
     transfers: BTreeSet<def::DiskDefId>,
     overflow: BTreeSet<&'static str>,
     expressions: BTreeSet<u32>,
@@ -2034,6 +2309,17 @@ fn expression(
             expression(p, body, *rhs, depth + 1, Position::Operand, reads)?;
         }
         ast::Expr::MethodCall { recv, generic_args, args, .. }
+            if generic_args.is_empty() && args.is_empty() && actual == Resolution::SliceQuery => {
+            // Only checked views of immutable literal storage. Every node
+            // still participates in expression ownership and invalidation.
+            let Some((view, expr, _)) = p.ast.byte_literal_view(*recv)
+                else { return Err(Error::Unintegrated("non-literal slice query")); };
+            if (view != *recv && !reads.expressions.insert(recv.0))
+                || !reads.expressions.insert(view.0) || !reads.expressions.insert(expr.0) {
+                return Err(Error::Unintegrated("unrepresented slice backing storage"));
+            }
+        }
+        ast::Expr::MethodCall { recv, generic_args, args, .. }
             if generic_args.is_empty() && (actual == Resolution::IntegerMethod(args.len())
                 || actual == Resolution::CeilingHalf && p.totality.get().is_some()) =>
         {
@@ -2046,9 +2332,14 @@ fn expression(
             if !reads.expressions.insert(callee.0) {
                 return Err(Error::Failed("native callee expression ownership is duplicated"));
             }
+            if args.is_empty() && !p.ast.is_parenthesized(*callee)
+                && matches!(p.ast.expr(*callee), ast::Expr::Path(_))
+                && matches!(body.expression(*callee), Some(Resolution::LayoutValue(_))) {
+                return Ok(());
+            }
             if let Resolution::LinearCall(template) = actual {
                 if args.len() != 1 || p.ast.is_parenthesized(*callee)
-                    || !matches!(p.ast.expr(*callee), ast::Expr::Path(path) if path.len() == 1)
+                    || !matches!(p.ast.expr(*callee), ast::Expr::Path(path) if (1..=2).contains(&path.len()))
                     || !matches!(body.expression(*callee), Some(Resolution::Function(id)) if id == template) {
                     return Err(Error::Unintegrated("linear call lacks the checked template binding"));
                 }
@@ -2059,6 +2350,19 @@ fn expression(
                 || !matches!(p.ast.exprs.get(callee.0 as usize), Some(ast::Expr::Path(path)) if path.len() == 1 && !path[0].has_args())
             {
                 return Err(Error::Unintegrated("indirect, generic or qualified call metadata"));
+            }
+            // A pointer parameter is an effectful input, never a local
+            // definition or evidence that the callback is pure.
+            if let (Some(Resolution::Parameter(slot)), Resolution::Indirect) = (body.expression(*callee), actual) {
+                let ty = p.fn_info(body.local()).params.get(slot).ok_or(Error::Failed("missing callback parameter"))?;
+                if !matches!(p.tys.kind(*ty), ty::TyKind::FnPtr(s) if p.tys.tys_of(p.tys.sig(s).value.inputs).len() == args.len())
+                    || p.totality.get().is_some() {
+                    return Err(Error::Unintegrated("callback signature or effect proof"));
+                }
+                reads.parameters.insert(slot);
+                reads.callbacks.push(slot);
+                for argument in args { expression(p, body, *argument, depth + 1, Position::Value, reads)?; }
+                return Ok(());
             }
             let function = match (body.expression(*callee), actual) {
                 (Some(Resolution::Function(function)), _) => function,

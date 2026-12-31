@@ -12,9 +12,10 @@
         "create_object_file",
         "elf_os_abi",
         "elf_e_flags",
-        "create_wrapper_file"
+        "create_wrapper_file",
+        "macho_object_build_version_for_target"
       ],
-      "adaptation": "Only the bound ELF x86-64 little-endian Linux branches with no extra target flags, original GNU property note, excluded metadata section and original object serialization. Other target branches and compiler session dependencies are excluded.",
+      "adaptation": "Preserve the Linux x86-64 little-endian ELF branch, GNU note and SHF_EXCLUDE. The shared typed adapter also selects the original aarch64 Darwin Mach-O wrapper with explicit deployment target, macOS platform and SDK version zero. Original code members remain original Rust output in the Darwin interoperability qualifier. Public Darwin native body emission and Cargo admission remain unqualified.",
       "semantic_owner": "required original Rust metadata object wrapper",
       "necessity": "Original Rust archive consumers require metadata/link-record object members around the actual source-owned encoded bytes.",
       "license_files": [
@@ -24,16 +25,16 @@
     }
   ],
   "adapted_sources_sha256": {
-    "Cargo.toml": "1c5b9665bd73bec48d9d0c18803e5a564349e0594954a19a87198e59b5685d6e",
-    "Cargo.lock": "c37aed91f8453763423c110bebefc450266e86d4523654d4c483746ae3a81e67",
+    "Cargo.toml": "778159508ac193becc26f02aaf36497b34177c04a648da681c4e6bc58c6f064a",
+    "Cargo.lock": "8fdbb49003b0d209a633deff469789fbda10254034c6cef575845a7de71b94c1",
     "build.rs": "cc4b2c326c5ade8942c432c5b8fcdad38f74ff7a960cb76a46ca6dc7fdc0b7f3",
     "src/main.rs": "6120ac7711852c9d9cc94cd2477e2d0045bd6b319bf3ff33e4eeaca56e97052f",
-    "src/retained.rs": "c91dadb872aa17df7a9e171427557c01144592def10c397abaa66912e107b527",
+    "src/retained.rs": "a383993ee799495d66081b74d564a5dfd7d10747c942c5f2dfdb6efaf0b61600",
     "../lustr-native-core/src/library_history.rs": "b9b5599d739bd221cfcdb59280f456c2556859d0dc400b8b1afe57407678354f",
-    "../lustr-native-core/src/library_artifact.rs": "4ea184ad83382d4fa107eb51ad6dbdf9563d4819476e60596fa2ddba5fe22efc",
-    "../lustr-native-core/src/metadata_archive.rs": "84d4607e7ee2ee0b3806d9788c256581267a037c4644789e567ae2b21930aafd",
-    "../lustr-native-core/src/unit_object.rs": "482d57fbf2fc281fad815b496928f1874237e77117876d55eaa1daa8a4b6e463",
-    "../lustr-native-core/src/unit_publication.rs": "b77b9fb0966dc5f63e2db6e9578b4aa46460c7159cfa14700ee040ed8981cf80",
+    "../lustr-native-core/src/library_artifact.rs": "e10f305feab47b88af009e260b7499b6f3e04a75765a88c46ca71630020427a4",
+    "../lustr-native-core/src/metadata_archive.rs": "b1112b6c824bd6e83ab666625687cf3c741fb9b6385b2b83d9f8423d9b175ccf",
+    "../lustr-native-core/src/unit_object.rs": "b21c45354b0536f8776f605dfe94474c40c412e6f0ceaae429c0f0ccf5d05da6",
+    "../lustr-native-core/src/unit_publication.rs": "74fafb62f97ab4e541690ad51b95ea9867831daad2a792731a911302972c9790",
     "../lustr-native-core/src/publication_order.rs": "00476460e402d556ea806d1c16719dcfe26eb363b61dfdad333383419e9de026"
   },
   "retained_native_caller_authored": true,

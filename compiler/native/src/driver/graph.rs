@@ -1281,6 +1281,7 @@ fn hash_adt_layout(h: &mut FxHasher, p: &Program, def: DefId, by_value: bool, r:
         crate::ty::layout::ReprKind::Default => 0u8.hash(h),
         crate::ty::layout::ReprKind::C => 1u8.hash(h),
         crate::ty::layout::ReprKind::Transparent => 2u8.hash(h),
+        crate::ty::layout::ReprKind::CUnion => 3u8.hash(h),
     }
     adt.repr.int.hash(h);
     adt.repr.align.hash(h);
@@ -1519,7 +1520,7 @@ fn lang_impl_shape(p: &Program, rec: &crate::traits::index::ImplRecord) -> u64 {
         }
         hash_ty(&mut h, p, tys, f.ret);
         let def = f.def(&p.ast);
-        (def.qual.is_const, def.qual.is_async, def.qual.is_unsafe, def.variadic).hash(&mut h);
+        (def.qual.is_const, def.qual.is_async, def.qual.is_unsafe, def.qual.abi.is_some(), def.variadic).hash(&mut h);
         crate::check::caller::is_track_caller(p, l).hash(&mut h);
         match p.gx.fn_templates.get(l.0 as usize) {
             Some(Some(t)) => hash_generics(&mut h, p, &t.generics),
@@ -2329,7 +2330,7 @@ fn sig_fingerprint(p: &Program, def: DefId) -> Fingerprint {
         // names and patterns are not: they bind only the body's own
         // locals, and the driver guards those with its per-slot head
         // hash, so a param rename reuses callers.
-        (f.def(&p.ast).qual.is_const, f.def(&p.ast).qual.is_async, f.def(&p.ast).qual.is_unsafe, f.def(&p.ast).variadic).hash(&mut h);
+        (f.def(&p.ast).qual.is_const, f.def(&p.ast).qual.is_async, f.def(&p.ast).qual.is_unsafe, f.def(&p.ast).qual.abi.is_some(), f.def(&p.ast).variadic).hash(&mut h);
         // The written visibility and the defining module: a caller of an
         // `impl dyn Tr` method checks access against them at the call
         // (`Ctx::check_dyn_method_vis`). Methods have no `def_info`
@@ -2408,12 +2409,17 @@ fn sig_fingerprint(p: &Program, def: DefId) -> Fingerprint {
             // An edit can permute the returned fields without changing
             // any type. Consumers inline these moves during lowering.
             4u8.hash(&mut h);
+            (data.kind == crate::ty::defs::DefKind::Method).hash(&mut h);
+            if let Some(parent) = data.parent { hash_def_pub(&mut h, p, parent); }
             (generics.params.len() as u64).hash(&mut h);
             (params.len() as u64).hash(&mut h);
             for &t in params { hash_ty(&mut h, p, &p.tys, t); }
             hash_ty(&mut h, p, &p.tys, ret);
             match transfer {
+                crate::check::generics::Transfer::Fields(slots) => { 4u8.hash(&mut h); slots.hash(&mut h); }
                 crate::check::generics::Transfer::Argument(slot) => { 0u8.hash(&mut h); slot.hash(&mut h); }
+                crate::check::generics::Transfer::Tuple(slots) => { 2u8.hash(&mut h); slots.hash(&mut h); }
+                crate::check::generics::Transfer::Array(slots) => { 3u8.hash(&mut h); slots.hash(&mut h); }
                 crate::check::generics::Transfer::Record(owner, slots) => {
                     1u8.hash(&mut h);
                     hash_def_pub(&mut h, p, *owner);
@@ -2424,6 +2430,7 @@ fn sig_fingerprint(p: &Program, def: DefId) -> Fingerprint {
             3u8.hash(&mut h);
             link.id.krate.0.hash(&mut h);
             link.symbol.hash(&mut h);
+            link.extern_c.hash(&mut h);
             (params.len() as u64).hash(&mut h);
             for &t in params { hash_ty(&mut h, p, &p.tys, t); }
             hash_ty(&mut h, p, &p.tys, ret);

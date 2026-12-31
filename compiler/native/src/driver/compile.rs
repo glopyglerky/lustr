@@ -420,7 +420,7 @@ fn log_visits(line: &str) {
 /// reused answer makes fresh). None for requests that must run:
 /// anything but a check, and a check that asks for C output.
 fn check_fingerprint(req: &Request) -> Option<u64> {
-    if req.cmd != Cmd::Check || req.emit_c.is_some() || req.session.library.as_ref().is_some_and(|key| key.is_executable()) {
+    if req.cmd != Cmd::Check || req.emit_c.is_some() || req.session.library.as_ref().is_some_and(|key| key.links_code()) {
         return None;
     }
     let key =
@@ -1548,8 +1548,20 @@ fn slot_update(
     scan_of: &dyn Fn(&Front, usize) -> (u64, u32),
     t: &mut Timer,
     narrow: Option<&[usize]>,
+    tables: Option<&crate::resolve::imports::ResolvedTables>,
 ) -> Result<(Vec<usize>, Vec<usize>, bool), String> {
     let fn_count = fn_at.len();
+    // A crate or module lint edit can leave every function token intact.
+    // Include the inherited restriction in the same key used for checked
+    // bodies, emitted code and proof reuse. Item and block attributes are
+    // already covered by their own structural hashes.
+    let root_denies = crate::parser::denies_unsafe(&front.ast.inner_attrs, &front.interner);
+    let restricted = tables.filter(|t| t.modules.iter().any(|m| m.deny_unsafe));
+    let scoped_head = |i: usize, head: u64| {
+        let denied = root_denies || restricted.is_some_and(|t|
+            t.fn_module.get(i).is_some_and(|&module| t.denies_unsafe(module)));
+        if denied { !head } else { head }
+    };
     // A proven item patch in signatures mode (`Patched::item_fns`, the
     // edited fns): each new fn takes its old one's place with the same
     // outline (item_outline.rs: attributes, qualifiers, name, generic
@@ -1559,7 +1571,7 @@ fn slot_update(
     let narrow = narrow.filter(|_| changed_names.is_some() && !front.def_order_loaded && front.fn_loc.len() == fn_count && front.fn_slot.len() >= fn_count);
     if let Some(edited) = narrow
         && super::item_oracle::on()
-        && let Some(why) = narrow_moved(front, crate_ids, edited)
+        && let Some(why) = narrow_moved(front, crate_ids, edited, &scoped_head)
     {
         super::item_oracle::fail("narrow slot update", "item", why);
     }
@@ -1882,7 +1894,9 @@ fn slot_update(
         // rechecks the fn itself: no read set covers the bindings its
         // own head creates. The stored hash advances with the body
         // hash below, before the check runs, under the same rule.
-        let head_same = front.slot_head[slot] == heads[i];
+        // Untouched heads in a narrow item patch are already scoped.
+        let head = if narrow.is_some_and(|edited| !edited.contains(&i)) { heads[i] } else { scoped_head(i, heads[i]) };
+        let head_same = front.slot_head[slot] == head;
         // A body whose C names a slot that is dead now rechecks, so its
         // C is made again. Slots are append-only, so that callee lives
         // at a new slot: its stable identity moved while this caller's
@@ -1918,7 +1932,7 @@ fn slot_update(
                 caches.slot_reads[slot] = None;
             }
             front.slot_hash[slot] = hash;
-            front.slot_head[slot] = heads[i];
+            front.slot_head[slot] = head;
             changed.push(i);
         }
     }
@@ -1930,7 +1944,7 @@ fn slot_update(
 /// patch (the edited fns `edited`) would differ from its full form, if it
 /// would: fn locations, Adt or static ids, slot keys, or another fn's
 /// head moved. Reads only.
-fn narrow_moved(front: &Front, crate_ids: CrateIds, edited: &[usize]) -> Option<&'static str> {
+fn narrow_moved(front: &Front, crate_ids: CrateIds, edited: &[usize], scoped_head: &dyn Fn(usize, u64) -> u64) -> Option<&'static str> {
     if fn_locations(&front.ast) != front.fn_loc {
         return Some("fn locations");
     }
@@ -1944,7 +1958,7 @@ fn narrow_moved(front: &Front, crate_ids: CrateIds, edited: &[usize]) -> Option<
     }
     let head = |i: usize| {
         let (item, sub) = front.fn_loc[i];
-        super::ast_hash::fn_head_hash(&front.ast, fn_def_at(&front.ast, item, sub))
+        scoped_head(i, super::ast_hash::fn_head_hash(&front.ast, fn_def_at(&front.ast, item, sub)))
     };
     if (0..front.fn_loc.len()).any(|i| !edited.contains(&i) && head(i) != front.slot_head[front.fn_slot[i] as usize]) {
         return Some("heads");
@@ -2176,7 +2190,7 @@ fn resolved_setup(
     // source, features, environment and extern artifacts. Starting Cargo
     // again against a path dependency's manifest resolves a different graph.
     let (root_path, mut root_text, crate_ids, mut env, externs, crate_name, cargo_env) = if let Some(artifact) = supplied_unit {
-        if (artifact.is_executable() || !artifact.external.is_empty()) != imports.is_some() {
+        if (artifact.links_code() || !artifact.external.is_empty()) != imports.is_some() {
             return Err(code2("Cargo compiler request is missing its selected artifact inputs".into()));
         }
         let cwd = &artifact.working_directory;
@@ -2239,7 +2253,8 @@ fn resolved_setup(
                 unit.target.test_flag && unit.target.kind.iter().any(|kind| matches!(kind.as_str(), "bin" | "lib" | "rlib" | "test"))
                     && library.matches_target_name(&unit.target.name)
             } else {
-                unit.target.kind.iter().any(|kind| kind == library.target_kind() || !library.is_executable() && kind == "rlib")
+                unit.target.kind.iter().any(|kind| if library.static_library { kind == "staticlib" }
+                    else { kind == library.target_kind() || !library.is_executable() && kind == "rlib" })
                     && unit.target.name == key.krate.target_name
             };
             if !target_matches || !matched_dependencies
@@ -2321,6 +2336,9 @@ fn resolved_setup(
         (key.krate.root.clone(), user_src.to_string(), crate_ids_default, env, Vec::new(), stem, Vec::new())
     };
     if let Some(library) = &key.library {
+        for feature in &library.target_features {
+            env.pairs.push(("target_feature".into(), feature.clone()));
+        }
         for cfg in &library.check_cfg {
             env.add_check_cfg(cfg);
         }
@@ -2414,7 +2432,7 @@ fn resolved_setup(
             let mode = if p.item_full { "full" } else { "signatures" };
             caches.derive_only = p.derive_only;
             let narrow = (!p.item_full).then_some(&p.item_fns[..]);
-            let slots = slot_update(front, caches, scans, env, names, &fn_at, crate_ids, &scan_of, t, narrow);
+            let slots = slot_update(front, caches, scans, env, names, &fn_at, crate_ids, &scan_of, t, narrow, Some(&p.tables));
             let (changed, mention_only, const_fn) = match slots {
                 Ok(c) => c,
                 Err(e) => {
@@ -2538,7 +2556,7 @@ fn resolved_setup(
                 plan.platform, &parse, imports.map(|_| &mut mount as _))
         } else if let Some(imports) = imports {
             let mut mount = |tables: &mut crate::resolve::imports::ResolvedTables| imports.mount(tables, &front.interner);
-            if key.library.as_ref().is_some_and(|key| key.is_executable()) {
+            if key.library.as_ref().is_some_and(|key| key.links_code()) {
                 worklist::resolve_native_executable(&input, &front.interner, &front.known, &mut front.resolve_cache,
                     plan.platform, &mut mount, key.krate.test)
             } else {
@@ -2687,7 +2705,7 @@ fn resolved_setup(
     let hashes = body_hashes.clone();
     let scan_of = |_: &Front, i: usize| (hashes[i], lines[i]);
     let (changed, mention_only, const_fn_changed) =
-        match slot_update(front, caches, item_scans, env, changed_names, &fn_at, crate_ids, &scan_of, t, None) {
+        match slot_update(front, caches, item_scans, env, changed_names, &fn_at, crate_ids, &scan_of, t, None, Some(&tables)) {
             Ok(c) => c,
             Err(e) => {
                 front.env_hash = None;
@@ -2908,7 +2926,9 @@ impl PreparedRequest<'_> {
     }
 
     /// Collect the original resolver's file inventory and actual expansion reads.
-    pub(crate) fn executable_source_inputs(&self) -> Result<ExecutableSourceInputs, &'static str> {
+    pub(crate) fn executable_source_inputs(
+        &self, mut checksum: Option<impl FnMut(&std::path::Path, &[u8])>,
+    ) -> Result<ExecutableSourceInputs, &'static str> {
         let map = self.source_map();
         let cwd = &self.request.session.library.as_ref().ok_or("missing executable context")?.working_directory;
         let mut inputs = ExecutableSourceInputs::default();
@@ -2919,13 +2939,24 @@ impl PreparedRequest<'_> {
             if !path.is_absolute() || map.text(file).is_none() {
                 return Err("unrepresented executable source file");
             }
-            inputs.files.push(path.strip_prefix(cwd).unwrap_or(path).to_path_buf());
+            let shown = path.strip_prefix(cwd).unwrap_or(path);
+            if let Some(record) = &mut checksum {
+                record(shown, map.text(file).ok_or("missing executable source text")?.as_bytes());
+            }
+            inputs.files.push(shown.to_path_buf());
         }
         for dep in self.session.front.chunks.iter().flat_map(|chunk| &chunk.expand_deps) {
             match dep {
                 expand::Dep::File { path, .. } | expand::Dep::TrackedPath(path) => {
                     if !path.is_absolute() { return Err("unbound executable include file"); }
-                    inputs.files.push(path.strip_prefix(cwd).unwrap_or(path).to_path_buf());
+                    let shown = path.strip_prefix(cwd).unwrap_or(path);
+                    if let (Some(record), expand::Dep::File { hash, .. }) = (&mut checksum, dep) {
+                        // Include expansion retains a fingerprint, not a second copy of the file.
+                        let bytes = std::fs::read(path).map_err(|_| "could not checksum included file")?;
+                        if expand::dep_bytes_hash(&bytes) != *hash { return Err("included file changed during compilation"); }
+                        record(shown, &bytes);
+                    }
+                    inputs.files.push(shown.to_path_buf());
                     inputs.has_include = true;
                 }
                 expand::Dep::Env { name, value } => {
@@ -3156,10 +3187,11 @@ pub(crate) fn prepare_library_import<'a>(req: &'a Request, session: &'a mut Sess
 
 fn cargo_codegen(req: &Request, import_llvm: bool) -> Option<crate::cc::CargoCodegen> {
     let key = req.session.library.as_ref()?;
-    (req.cmd == Cmd::Build && key.is_executable() && (key.emit_object || import_llvm || key.optimization != crate::protocol::OptLevel::None))
+    (req.cmd == Cmd::Build && key.links_code() && (key.emit_object || key.static_library || import_llvm || key.optimization != crate::protocol::OptLevel::None))
         .then_some(crate::cc::CargoCodegen {
             level: key.optimization, strip: req.library_options.debug.strip, thin_lto: key.thin_lto,
-            emit_object: key.emit_object,
+            emit_object: key.emit_object || key.static_library,
+            static_library: key.static_library,
         })
 }
 
@@ -3206,14 +3238,14 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
             code: 3, stderr: "error: narrow Cargo imports require direct LLVM emission\n".into(), ..Default::default()
         });
     }
-    let public_executable = req.session.library.as_ref().is_some_and(|key| key.is_executable());
+    let public_executable = req.session.library.as_ref().is_some_and(|key| key.links_code());
     let cargo_test = req.session.krate.test && req.session.library.as_ref().is_some_and(|key| !key.custom_test);
     if session.caches.library.is_some() && (req.cc || req.debug || req.emit_c.is_some() || req.harness || req.run_args.is_some()) {
         return Preparation::Failed(Response {code:3, stderr:"native library output context changed\n".into(), ..Default::default()});
     }
     // A lib target has no `main` to link and lust has no rlib format: `check --lib` works,
     // `build`/`run --lib` is a clear error (Cargo release builds still build libs).
-    if req.session.krate.target_kind == "lib" && session.caches.library.is_none() && !req.harness && !matches!(req.cmd, crate::protocol::Cmd::Check) {
+    if req.session.krate.target_kind == "lib" && !public_executable && session.caches.library.is_none() && !req.harness && !matches!(req.cmd, crate::protocol::Cmd::Check) {
         return Preparation::finished(Response {
             stderr: "error: lust builds bin targets only: use `lust check --lib` for a lib target\n".into(),
             code: 1,
@@ -3879,7 +3911,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
         Arc::make_mut(&mut front.ast).items = items;
         Arc::make_mut(&mut front.ast).stmt_items = stmt_items;
         Arc::make_mut(&mut front.ast).inner_attrs = inner_attrs;
-        match slot_update(front, caches, item_scans, env, changed_names, &fn_at, crate_ids, &scan_of, &mut t, None) {
+        match slot_update(front, caches, item_scans, env, changed_names, &fn_at, crate_ids, &scan_of, &mut t, None, None) {
             Ok(c) => c,
             Err(e) => {
                 front.env_hash = None;
@@ -3931,7 +3963,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
         front.ast = Arc::new(ast);
         front.ast_gen = 0;
         front.fresh_exprs = front.ast.exprs.len();
-        match slot_update(front, caches, item_scans, env, None, &fn_at, crate_ids, &scan_of, &mut t, None) {
+        match slot_update(front, caches, item_scans, env, None, &fn_at, crate_ids, &scan_of, &mut t, None, None) {
             Ok(c) => c,
             Err(e) => {
                 front.env_hash = None;
@@ -4240,6 +4272,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
         if imports.is_some() || provider {
             let mut definitions = |program: &mut collect::Program| {
                 program.native_provider = provider;
+                program.static_library = req.session.library.as_ref().is_some_and(|key| key.static_library);
                 if let Some(imports) = imports { imports.install(program)?; }
                 Ok(())
             };
@@ -5249,7 +5282,7 @@ fn prepare_with_definitions<'a>(req: &'a Request, session: &'a mut Session, obse
     };
     let imported_dependencies = imports.map_or_else(Vec::new, |i| i.dependencies());
     let imported_emission = match imports.filter(|provider| !provider.metadata_only()
-        && req.session.library.as_ref().is_none_or(|key| key.is_executable() && req.cmd == Cmd::Build))
+        && req.session.library.as_ref().is_none_or(|key| key.links_code() && req.cmd == Cmd::Build))
         .map(|i| i.take_emission()).transpose() {
         Ok(emission) => emission,
         Err(error) => return Preparation::Failed(Response {
@@ -5493,7 +5526,7 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
     let rnames = mixed_names.or_else(|| release.then(|| super::release_c::names(&program, &front.fn_slot, front.slot_of.len().max(caches.out.len()), &inst_adt_ids(&program))));
     let rn = rnames.as_ref();
     let cargo_dev_symbols = cfg!(target_os = "linux") && rn.is_none()
-        && req.session.library.as_ref().is_some_and(|key| key.is_executable())
+        && req.session.library.as_ref().is_some_and(|key| key.links_code())
         && req.library_options.debug.strip != crate::protocol::library_contract::Strip::Symbols;
     if program.import_llvm && !cgen::names::with(rn, || cgen::ll::on(&program)) {
         return Response {
@@ -5786,11 +5819,20 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
     const SHARD_RECORD: &str = "glue shard ";
     let fn_units: Vec<usize> = (0..groups.len()).map(|g| g + FIRST_FN_UNIT).collect();
     let dirty_fn_units: Vec<usize> = (0..groups.len()).filter(|&g| dirty_groups[g]).map(|g| g + FIRST_FN_UNIT).collect();
-    let main_slot = if tests.is_some() { u32::MAX } else { front.fn_slot[program.main.unwrap().0 as usize] };
-    let main_unit = |overlays| cgen::main_unit_with_tests(
-        main_slot, overlays, cgen::unwind_init(&program, |f| front.fn_slot[f.0 as usize]),
-        tests.as_deref().map(|tests| (tests, front.fn_slot.as_slice())),
-    );
+    let main_slot = if tests.is_some() || program.static_library { u32::MAX } else { front.fn_slot[program.main.unwrap().0 as usize] };
+    let static_entry = if program.static_library {
+        match cgen::names::with(rn, || cgen::static_library_unit(&program, &front.fn_slot, &caches.out)) {
+            Ok(text) => Some(text),
+            Err(reason) => return Response { code: 3, stderr: format!("error: {reason}\n"), ..Default::default() },
+        }
+    } else { None };
+    let main_unit = |overlays| {
+        if let Some(entry) = &static_entry { return entry.text.clone(); }
+        cgen::main_unit_with_tests(
+            main_slot, overlays, cgen::unwind_init(&program, |f| front.fn_slot[f.0 as usize]),
+            tests.as_deref().map(|tests| (tests, front.fn_slot.as_slice())),
+        )
+    };
     let runtime_unit = || cgen::cargo_runtime_unit(tests.is_some());
     // Instance slots take their template's line: cgen stores an
     // instance's panic lines relative to it (see `line_base_of`).
@@ -5825,7 +5867,7 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
     // relinks over the existing unit objects. Unrelated units keep
     // their objects, in the session and in the disk unit cache.
     let standalone = caches.output == super::session::OutputKind::Standalone;
-    let retain_standalone = req.session.library.as_ref().is_some_and(|key| key.is_executable())
+    let retain_standalone = req.session.library.as_ref().is_some_and(|key| key.links_code())
         || session.imported_generation.is_some();
     // Cargo's dependency-free unwind binaries use the existing native panic
     // propagation. TinyCC's own linker also preserves its multi-body frame
@@ -5912,7 +5954,7 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
     // fingerprints (below); `rgroups` after the assembly.
     let rg_cell: std::sync::OnceLock<Vec<(String, Vec<usize>)>> = std::sync::OnceLock::new();
     let dev_debug = rust_debug && cargo_codegen.is_none() && cargo_test.is_none()
-        && req.session.library.as_ref().is_some_and(|key| key.is_executable());
+        && req.session.library.as_ref().is_some_and(|key| key.links_code());
     let cut_fn_units = |names: &cgen::names::Names| {
         let mut file = vec![String::new(); caches.out.len()];
         let mut line = vec![0u32; caches.out.len()];
@@ -6748,7 +6790,7 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
         } else {
             for u in [0, 1, 2, 3, LOC_UNIT].into_iter().chain(fn_units.iter().copied()) {
                 // The standalone main unit registers no overlays; `lust_base_init` covers all units.
-                let c = if u == 0 { cgen::main_unit(main_slot, &[], cgen::unwind_init(&program, |f| front.fn_slot[f.0 as usize])) } else { gen_unit(u, false) };
+                let c = if u == 0 { main_unit(&[]) } else { gen_unit(u, false) };
                 let _ = std::fs::write(format!("{}.u{u}.c", p.display()), c);
             }
         }
@@ -6813,7 +6855,7 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
             } else {
                 let order: Vec<usize> = [0, 1, 2, 3, LOC_UNIT].into_iter().chain(fn_units.iter().copied()).collect();
                 let fresh = par_map(&order, |&u| match u {
-                    0 => Some(cgen::main_unit(main_slot, &[], cgen::unwind_init(&program, |f| front.fn_slot[f.0 as usize]))),
+                    0 => Some(main_unit(&[])),
                     u if made.contains_key(&u) => None,
                     u => Some(gen_unit(u, false)),
                 });
@@ -6821,7 +6863,15 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
             };
             // Unwind tables: the C++ half of a panic (throw and catch), for the C++ driver.
             if program.unwind_tables {
-                all.push(("eh.cc".to_string(), include_str!("../runtime/unwind.cc").to_string()));
+                if program.static_library {
+                    // A C or Rust consumer has no implicit C++ standard library.
+                    // Keep the same cleanup ladders and Lust panic payloads.
+                    all.push(("archive_unwind".into(), include_str!("../runtime/static_unwind.c").into()));
+                    all.push(("archive_catch".into(), String::new()));
+                    all.push(("archive_catch.ll".into(), include_str!("../runtime/static_catch.ll").into()));
+                } else {
+                    all.push(("eh.cc".to_string(), include_str!("../runtime/unwind.cc").to_string()));
+                }
             }
             // musl: mimalloc replaces musl's malloc (LUST_RELEASE_ALLOC=system keeps it;
             // LUST_RELEASE_ALLOC=mimalloc links it for other targets too, to measure a glibc
@@ -6863,6 +6913,7 @@ fn emit_checked(req: &Request, session: &mut Session, state: CheckedRequest) -> 
             Ok(paths) => paths,
             Err(error) => return Response { code: 3, stderr: format!("error: {error}\n"), ..Default::default() },
         };
+        if let Some(unit) = static_entry { caches.static_exports = unit.exports; }
         let job = move || {
             let built = crate::cc::build_with(&all, &spec, &out, debug, cache.as_ref(), &cc_dir, stream, &imported).map_err(|e| e.to_string());
             // A build that leaks at exit leaks the unit texts too (they moved out of `units`).

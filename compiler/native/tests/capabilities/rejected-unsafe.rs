@@ -1,5 +1,6 @@
-// capability: rejected: `unsafe` blocks and functions
+// capability: rejected: `unsafe` blocks under `#![forbid(unsafe_code)]`
 // expect: L0404
+#![forbid(unsafe_code)]
 
 fn main() {
     let x = 1;

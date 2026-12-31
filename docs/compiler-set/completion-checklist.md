@@ -23,7 +23,158 @@ at `2fbafe391fdf3d0a59b8cc24e9b0f55be3570cbd`. The
 the active implementation correction. The [architecture plan](architecture-plan.md)
 orders the work below without introducing another register.
 
+## December 31 qualification
+
+The [installed d4271062 run](evidence/native-verification-20261231/installed-d4271062.json)
+exercised 154 passes and eleven failures. The policy harness passed 24
+tests but check and build still refused publication. The package predates
+`97b998bb`, which passed the existing union, crate policy and x86 feature
+case and a separate layout edit test. Both native and pinned SDK clients
+checked and ran using the same native library artifacts. The latter test
+changes the size of one field and checks the resulting layout inside a
+C record, as well as the provider's own size and alignment queries.
+Union initialization, active field reads, non-C representation and
+generic unions still require qualification.
+
+The [installed f27bb8d4 run](evidence/native-verification-20261231/installed-f27bb8d4.json)
+had 150 exercised passes, one early return and ten failures. The
+[installed 920333f5 run](evidence/native-verification-20261231/installed-920333f5.json)
+recorded 153 passes and eleven failures. The formerly skipped macro consumer
+failed in Cargo. The [matched timings](../../README.md) use the latter
+package. Both runs still refused policy publication.
+
+Later changes carry bare `#[must_use]` through nominal metadata. The
+independent SDK consumer checks the lint before and after attribute
+edits. Linux x86-64 feature discovery and Cargo now share ordered feature
+implications and retained request identity. These changes do not establish
+general lint enforcement or target-specific instruction selection.
+
+The [installed 5cadcf02 run](evidence/native-verification-20261231/installed-5cadcf02.json)
+exercised 148 passing cases, 10 failures and one early return. The early
+return has since been removed from the macro consumer test. Lustr
+`1fdcd2ba` checks and publishes positional generic impl parents with
+separate method parameters for supported moves. The installed test
+`cargo_native_generic_impl_keeps_parent_and_method_substitutions_distinct`
+checks native and pinned Rust readers, edits and repair. Full policy
+publication, macro execution and whole-program verification remain open.
+The [SDK loader measurements](evidence/native-verification-20261231/sdk-loader.md)
+have a separate scope from compiler performance qualification.
+
 ## Execution queue
+
+The [next installed run](evidence/native-verification-20261231/installed-3fe85215.json)
+at `3fe85215` exercised 148 passes. One macro consumer returned early
+and the same ten cases failed. The first attempt exhausted temporary
+storage. The record uses the full rerun on the build volume. blueFe
+`d69e7264` independently checked the retained generation and restored
+and ran the executable. The policy library still failed publication.
+The macro consumer now runs Cargo even without a packaged expansion
+worker. That run failed at host macro production on this package.
+
+Associated generic functions now share the original checked transfer
+and the enclosing impl inventory with ordinary methods. The installed
+tests use two owners with the same function name, a free function of
+that name, a module, an imported alias and a second impl. They
+exercise local calls, provider edits, both metadata readers and rejection
+of missing owners and incompatible types. The proof scope is limited to
+checked linear moves. It excludes general effects and backend correctness.
+
+December 31, native-only Linux builds. The [installed run](evidence/native-verification-20261231/installed-c93b06f5.json)
+at `c93b06f5` exercised 147 passing cases. The host macro consumer returned
+early and ten cases failed. Four need procedural macros, two need async
+provider metadata, and the others stop at a C string, target features,
+freestanding linking or static library admission. The original policy library
+passed 24 harness tests. Check and build still refuse its full declaration
+inventory. The [timings](../../README.md#numbers) distinguish shared programs
+from the slower verified two-crate Cargo build. blueFe `8edc8474` replayed,
+retained, restored and executed the verified workspace with this package.
+
+[Publication controls](evidence/native-verification-20261231/publication-0dc090ac.json)
+at `0dc090ac` exercised definite failure and restart boundaries on Linux and
+macOS. They do not establish physical power-loss safety or proof authorization
+after restart. [Host tests](evidence/native-verification-20261231/host-tests-5cadcf02.json)
+at `5cadcf02` cover the integrated Darwin repair and in-process GNU archive
+writer. The latter borrows object bytes and matches the pinned LLVM oracle
+without starting an archiver in the compiler. At `293b026b`, the checked
+enum inventory passes tuple and named payloads to both metadata readers.
+The installed test exercises invalid clients, field and variant reordering,
+constructor reification, constant evaluation and repair. Arbitrary generics,
+borrowed payloads, derives and custom discriminants remain open.
+
+December 31 construction follow-up to the Darwin adapter checkpoint isolates
+only typed native identity, host-cfg and wasm-cfg queries from Cargo wrapper
+environment. Real compilation retains admission, exact compiler flags and SDK
+receipt checks; the product helpers still reject delegated compiler contexts.
+A real-helper regression checks both boundaries and parent environment retention.
+The constructor now includes the query adapter in its clean-source check.
+
+December 31 Darwin metadata adapter follow-up starts at `4c9f24e0`.
+The [focused artifact checkpoint](evidence/darwin-artifact-adapters-20261231/qualification.json)
+records an authenticated pinned Darwin core/builtins receipt, target-aware
+metadata identity and explicit-deployment-target Mach-O wrappers. The original
+Rust reader accepts the wrapper and the source-owned declaration fixture; a
+Rust consumer links and runs with preserved original code members. Linux
+serialization matches the parent byte for byte on the recorded fixture, and
+the legacy Linux wrapper is unchanged. The separate Omni guard patch is a local
+commit from its clean head, with typed embedding and read-only root-listing
+handling; the installed guard and held source remain unchanged. Sixty-five
+guard tests, sixteen encoder tests, three doc tests and seventeen receipt
+controls pass. Public Darwin Cargo admission remains closed pending native
+Mach-O body objects, relocation/rebinding, standard SDK closure and complete
+request/deployment/installation context. These bounded adapters do not qualify
+a complete compiler or package release.
+
+December 31 integrated Darwin follow-up uses PR #37 `3c6795e6`, including
+`5cadcf02` and the original-application regression. Explicitly declared
+construction wrappers preserve host admission (`14c06c4f`); the constructor's
+four build-policy and fifteen existing constructor controls, plus five wrapper
+controls, pass. The [integrated checkpoint](evidence/integrated-darwin-boundary-20261231/qualification.json)
+records the actual package attempt: the existing worker guard refuses pinned
+Cargo's `-Z embed-metadata=no` before the first dependency compile. No guard or
+Cargo flag was disabled. Package qualification remains blocked there.
+The independent startup-cleanup fixture now uses a representable unowned entry
+only when Darwin rejects opaque filename bytes with EILSEQ. Two focused checks
+exercise the unchanged native ownership parser and sweep, including opaque-byte
+refusal and real stale/live/symlink preservation. The installed retained-graph
+contract still requires the admitted package. Darwin Cargo metadata/emission
+still needs its authenticated SDK closure and target/object adapters; GNU
+archive assembly alone does not supply them. Preserve the Linux target and
+SDK checks until that implementation is qualified.
+
+December 31 native abort diagnosis at local `b30b0b6b`, compared with
+reviewed PR #37 `894caf11`. The [focused checkpoint](evidence/darwin-native-root-20261231/qualification.json)
+identifies Mach-O link-edit bytes exposed as zero-initialized runtime storage.
+The reviewed TinyCC corrections already own the product repair; they are not
+duplicated in this local lane. Linking the same 26 unmodified C units and ELF
+objects changes the application from SIGABRT to the exact SDK result. Rebuilding
+the unchanged native compiler with that dependency also passes the original
+application, the single-execution test contract and all four cold/retained
+main-return histories. `tools/qualify-native-application.py` retains a normal
+native build and exact exit/stdout/stderr comparison for the original program.
+The final integrated package, Darwin Cargo artifact support and broader gates
+still require qualification; previous failed evidence remains historical.
+
+December 31 local qualification of PR #37 at `9ec000d2`, with host
+corrections `8aa6560c` and `e01c2e56`. The source-identified Darwin debug
+compiler now constructs successfully. The [checkpoint](evidence/darwin-qualification-20261231/results.json)
+records 37 host/protocol checks, seven source-guard mutation checks, 104 public
+all-target checks and 76 entry controls with the real daemon required. All four
+sanitizer capability faults are observed. The unchanged logscan's 26 emitted C
+units pass strict sanitizers and match the declared SDK output, but its normal
+native executable aborts. Seven of 21 installed contracts pass; fourteen fail.
+Two of four retained main-return histories pass. Full native-core completion,
+Darwin metadata/emission, application and release qualification remain open.
+These are local source-bound results, not a published integration or release.
+
+December 30, `2ea632fb`. P2/P3 now include requested BLAKE3 source
+checksums in Cargo dep-info. The retained checker includes inherited
+unsafe-code restrictions in the function identity. Previously an edit
+adding a crate prohibition could reuse a passing body with zero checks.
+The [installed suite](evidence/native-verification-20261230/installed-2ea632fb.json)
+covers the original allowed dereference, the rejected edit and recovery.
+All 157 installed contracts passed with the source-built Linux debug
+package. The suite exercises the installed driver component where applicable.
+The native edit and checksum cases explicitly deny driver delegation.
 
 December 29, `ba57db88` through `f720ed84`. P1/P2 use one field type
 definition for native declarations and Rust metadata. [Both readers](evidence/native-verification-20261229/arrays-ba57db88.json)
@@ -492,6 +643,27 @@ under its applicable review/checks before that product milestone; its merge
 does not close the compiler task or disable continuation.
 
 ### Coordinator and resume record
+
+December 31 local source `e01c2e56`: preserve the failed normal-native
+logscan and retained main-return results. The generated-C sanitizer result is
+not a substitute for the required normal compiler path. Correct that backend
+boundary and qualify the unchanged application before claiming application
+support. Keep all fourteen failed installed controls and the incomplete native
+core gate visible. BlueFe's separately advanced `3ecd4c35` still pins Lustr
+`99110977`; direct qualification here does not qualify that older pairing.
+The [checkpoint](evidence/darwin-qualification-20261231/results.json) retains the
+bounded passing scope and remaining gates. No release or timing admission.
+
+December 30, `2ea632fb`. The regressions from `dd8646c6` included
+obsolete mixed-driver expectations, a missing native checksum option and
+a negative probe for a now supported scalar pointer read. The new probe
+requires L0404 under an explicit prohibition. Direct metadata reads,
+retained owner identity, changed-body checks, transitive dependency
+invalidation and source-level debug records are checked independently.
+For a spaced include path the native compiler supplies an extra checksum
+verified against the same SDK input bytes. The local Apple Silicon tests
+cover planning and prerequisites. Hosted sanitizer checks and matched
+performance qualification remain separate gates.
 
 December 29, `2a0414d3`. The [installed run](evidence/native-verification-20261229/installed-2a0414d3.json)
 exercised 102 passing tests. The 21 failures and one early macro return

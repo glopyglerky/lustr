@@ -6,6 +6,110 @@ pub const SDK_RECEIPT: &str = "4e400b263bf9923616dea44ead2d77213703177d3bfaf6bec
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 pub const SDK_RECEIPT_PATH: &str = "lib/lustr-metadata/sdk-receipt.json";
 
+// Copyright the Rust Project Developers. Licensed under MIT OR Apache-2.0.
+// rust-lang/rust@5b7b37aefcb5b2fba3c2392bc9065b9e4602d494
+// compiler/rustc_target/src/target_features.rs, X86_FEATURES (stable rows)
+// SHA-256 7853e606403f95dbc7ee4481ba96a109d04c109c664cd381f1683c1a57956e7a
+// Discovery and compilation share these implications. The native backend
+// emits baseline scalar instructions even when additional features are
+// permitted. Flags removing required ABI features are never admitted.
+pub(crate) const X86_FEATURES: &[(&str, &[&str])] = &[
+    ("adx", &[]),
+    ("aes", &["sse2"]),
+    ("avx", &["sse4.2"]),
+    ("avx2", &["avx"]),
+    ("avx512bf16", &["avx512bw"]),
+    ("avx512bitalg", &["avx512bw"]),
+    ("avx512bw", &["avx512f"]),
+    ("avx512cd", &["avx512f"]),
+    ("avx512dq", &["avx512f"]),
+    ("avx512f", &["avx2", "fma", "f16c"]),
+    ("avx512fp16", &["avx512bw"]),
+    ("avx512ifma", &["avx512f"]),
+    ("avx512vbmi", &["avx512bw"]),
+    ("avx512vbmi2", &["avx512bw"]),
+    ("avx512vl", &["avx512f"]),
+    ("avx512vnni", &["avx512f"]),
+    ("avx512vp2intersect", &["avx512f"]),
+    ("avx512vpopcntdq", &["avx512f"]),
+    ("avxifma", &["avx2"]),
+    ("avxneconvert", &["avx2"]),
+    ("avxvnni", &["avx2"]),
+    ("avxvnniint16", &["avx2"]),
+    ("avxvnniint8", &["avx2"]),
+    ("bmi1", &[]),
+    ("bmi2", &[]),
+    ("cmpxchg16b", &[]),
+    ("f16c", &["avx"]),
+    ("fma", &["avx"]),
+    ("fxsr", &[]),
+    ("gfni", &["sse2"]),
+    ("kl", &["sse2"]),
+    ("lzcnt", &[]),
+    ("movbe", &[]),
+    ("pclmulqdq", &["sse2"]),
+    ("popcnt", &[]),
+    ("rdrand", &[]),
+    ("rdseed", &[]),
+    ("sha", &["sse2"]),
+    ("sha512", &["avx2"]),
+    ("sm3", &["avx"]),
+    ("sm4", &["avx2"]),
+    ("sse", &[]),
+    ("sse2", &["sse"]),
+    ("sse3", &["sse2"]),
+    ("sse4.1", &["ssse3"]),
+    ("sse4.2", &["sse4.1"]),
+    ("sse4a", &["sse3"]),
+    ("ssse3", &["sse3"]),
+    ("tbm", &[]),
+    ("vaes", &["avx2", "aes"]),
+    ("vpclmulqdq", &["avx", "pclmulqdq"]),
+    ("widekl", &["kl"]),
+    ("xsave", &[]),
+    ("xsavec", &["xsave"]),
+    ("xsaveopt", &["xsave"]),
+    ("xsaves", &["xsave"]),
+];
+
+/// Canonical optional features beyond the installed GNU x86-64 baseline.
+/// The order of switches matters. Disabling a prerequisite also disables
+/// every feature that requires it, but leaves unrelated flags intact.
+pub fn host_target_features<'a>(options: impl IntoIterator<Item = &'a str>) -> Option<Vec<String>> {
+    let mut enabled = std::collections::BTreeSet::new();
+    let baseline = |s: &str| matches!(s, "fxsr" | "sse" | "sse2");
+    let mut work = Vec::new();
+    for spec in options {
+        if !supported_host() { return None; }
+        for flag in spec.split(',') {
+            let name = flag.get(1..)?;
+            let index = X86_FEATURES.binary_search_by_key(&name, |row| row.0).ok()?;
+            work.push(X86_FEATURES[index].0);
+            match flag.as_bytes()[0] {
+                b'+' => while let Some(next) = work.pop() {
+                    if baseline(next) || !enabled.insert(next) { continue; }
+                    let at = X86_FEATURES.binary_search_by_key(&next, |row| row.0).ok()?;
+                    work.extend_from_slice(X86_FEATURES[at].1);
+                },
+                b'-' if !baseline(name) => while let Some(next) = work.pop() {
+                    if !enabled.remove(next) { continue; }
+                    work.extend(X86_FEATURES.iter().filter_map(|&(feature, requires)|
+                        requires.contains(&next).then_some(feature)));
+                },
+                _ => return None,
+            }
+        }
+    }
+    Some(enabled.into_iter().map(str::to_owned).collect())
+}
+
+fn canonical_target_features(values: &[String]) -> bool {
+    if values.is_empty() { return true; }
+    if values.len() > X86_FEATURES.len() || values.iter().any(|s| s.len() > 32) { return false; }
+    let flags = values.iter().map(|name| format!("+{name}")).collect::<Vec<_>>();
+    host_target_features(flags.iter().map(String::as_str)).as_deref() == Some(values)
+}
+
 /// A quoted Cargo feature name that can be passed back to Cargo as one
 /// unqualified feature, with no decoding or reinterpretation.
 pub(crate) fn cargo_feature_name(literal: &str) -> Option<&str> {
@@ -63,6 +167,8 @@ pub const fn supported_host()->bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LibraryOptions {
     pub verify_pure: bool,
+    /// Per-publication Cargo dep-info, independent of semantic state.
+    pub checksum_blake3: bool,
     pub embed_metadata: Option<bool>,
     /// Direct --emit=metadata,link also publishes a separate .rmeta.
     pub metadata_sidecar: bool,
@@ -296,12 +402,15 @@ pub struct LibraryKey {
     pub edition: Edition,
     /// Assemble a standalone bin's native codegen units as a relocatable object.
     pub emit_object: bool,
+    /// Link a final Cargo library unit with no program entry point.
+    pub static_library: bool,
     pub crate_name: String,
     pub metadata: String,
     pub extra_filename: String,
     pub source_path: PathBuf,
     pub working_directory: PathBuf,
     pub cfg: Vec<String>,
+    pub target_features: Vec<String>,
     pub check_cfg: Vec<String>,
     pub search_paths: Vec<PathBuf>,
     pub external: Vec<ExternMetadata>,
@@ -327,6 +436,7 @@ impl LibraryKey {
             && self.source_path.to_str().is_some_and(|s| !s.contains(['\0','\n','\r']))
             && self.working_directory.to_str().is_some_and(|s| !s.contains(['\0','\n','\r']))
             && self.cfg.len() <= 4096
+            && canonical_target_features(&self.target_features)
             && self.check_cfg.len() <= 4096
             && self.check_cfg.iter().all(|s| cargo_check_cfg(s))
             && self.search_paths.iter().all(|p| p.is_absolute())
@@ -342,6 +452,8 @@ impl LibraryKey {
             // hygiene. Keep both outside the 2021 binary session for now.
             && (self.edition == Edition::Rust2024 || self.executable_dependencies.as_ref().is_some_and(Vec::is_empty))
             && (!self.emit_object || (self.standalone && self.executable_dependencies.as_ref().is_some_and(Vec::is_empty)))
+            && (!self.static_library || (self.executable_dependencies.as_ref().is_some_and(Vec::is_empty)
+                && !self.standalone && !self.custom_test && !self.emit_object && !self.thin_lto))
             && (!self.custom_test || self.is_executable())
             && (!self.standalone || !self.custom_test)
             && (!self.single_codegen_unit || (self.standalone && self.is_executable() && self.optimization == OptLevel::None))
@@ -355,8 +467,12 @@ impl LibraryKey {
     pub fn archive_name(&self) -> String { format!("lib{}{}.rlib", self.crate_name, self.extra_filename) }
     pub fn metadata_name(&self) -> String { format!("lib{}{}.rmeta", self.crate_name, self.extra_filename) }
     pub fn dep_info_name(&self) -> String { format!("{}{}.d", self.crate_name, self.extra_filename) }
-    pub fn binary_name(&self) -> String { format!("{}{}", self.crate_name, self.extra_filename) }
-    pub fn is_executable(&self) -> bool { self.executable_dependencies.is_some() }
+    pub fn binary_name(&self) -> String {
+        if self.static_library { format!("lib{}{}.a", self.crate_name, self.extra_filename) }
+        else { format!("{}{}", self.crate_name, self.extra_filename) }
+    }
+    pub fn links_code(&self) -> bool { self.executable_dependencies.is_some() }
+    pub fn is_executable(&self) -> bool { self.links_code() && !self.static_library }
     pub fn target_kind(&self) -> &'static str { if self.is_executable() { "bin" } else { "lib" } }
 
     pub fn matches_target_name(&self, target: &str) -> bool {
@@ -400,6 +516,7 @@ impl LibraryKey {
             || options.create_out_dir && !self.standalone {
             return false;
         }
+        if self.static_library && (options.verify_pure || options.debug.strip == Strip::Symbols) { return false; }
         if self.emit_object && (check || options.debug.strip != Strip::None) {
             return false;
         }

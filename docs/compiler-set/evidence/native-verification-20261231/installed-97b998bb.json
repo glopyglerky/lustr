@@ -1,0 +1,55 @@
+{
+  "package": {
+    "schema": "lustr-build-v1",
+    "source_commit": "97b998bbaccde4080f5143c2b51ceadf7f5c9881",
+    "source_tree": "d2462eb126f358ea4d7c4c889b3d5438138ff723",
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "rust_driver": false,
+    "compiler_wrapper_sha256": null,
+    "sha256": {
+      "bin/lustr": "0abee31487f7948c545af254adee330f271aa0bd63aecdc9377bef87ab29d149",
+      "bin/lust": "dc74e63b26c11336a0d54bdb8af161a7230220be75a5da8d62b3bde53c2e7577",
+      "bin/lust-core": "349648fe2d9b7a2ceae464451a41c9d891fd9bdf7c802b853d36e6356188e7d3",
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "lib/liblustr_native_core.so": "780732d319dc6ebd3041fb8c05889ed9b359cf90ee9b28f387f801fb95a75e0e"
+    }
+  },
+  "command": "compiler_contract --ignored --test-threads=4",
+  "harness_sha256": "5ee3f0bc0ef3bbff67967b8347808b5bf7d8565a4f6cbfe7eaf1f22999bdb4bb",
+  "reported_passed": 160,
+  "exercised_passed": 160,
+  "early_return": [],
+  "failed": [
+    "cargo_builds_a_host_proc_macro_with_the_pinned_compiler",
+    "cargo_compiles_foreign_functions_attributes_strings_and_callbacks",
+    "cargo_freestanding_executable_combines_native_objects_and_rust",
+    "cargo_native_consumer_tracks_a_host_proc_macro",
+    "cargo_runs_proc_macro_unit_tests_with_the_matching_rust_runtime",
+    "cargo_static_library_combines_native_objects_with_rust_async_code",
+    "ordinary_cargo_resolves_transitive_rust_metadata",
+    "ordinary_cargo_runs_mixed_procedural_macros_once",
+    "ordinary_cargo_uses_the_rust_context_for_unrepresented_dependencies",
+    "rust_attribute_named_test_can_change_the_mixed_crate_namespace"
+  ],
+  "filtered": 31,
+  "unchanged_policy": {
+    "commit": "498a1fea9aaaf87602d4383ff5181ec4380c820d",
+    "tree": "3b98bd7d7d9e8f2f266b972ecbbbb642c804c35b",
+    "driver_disabled": true,
+    "check": "UnintegratedInventory",
+    "build": "UnintegratedInventory",
+    "test_passed": 24
+  },
+  "bluefe": {
+    "revision": "3eb61b422d8fcb23333601f2feba26a948727a82",
+    "admission_sha256": "d357a1b2a55b968344afb41688d6446ba6a7592eeeb016b3586228b8c3ed2d46",
+    "pairing": 39,
+    "project": 4,
+    "verification": 46,
+    "solver_isolation": 7,
+    "clean_checkout_replay": true,
+    "artifact_restore_and_execution": true,
+    "independent_theorem_proof": false
+  },
+  "release_qualified": false
+}

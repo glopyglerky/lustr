@@ -7,21 +7,26 @@ use self::alloc::{boxed::Box, vec::Vec};
 /// The binder of a borrowed argument is local to one signature. Each
 /// elided Rust input lifetime is a distinct universal in parameter order.
 /// An explicit, shared or escaping lifetime needs additional region facts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputType<T> {
     Value(T),
     Borrow { referent: T, mutable: bool },
+    /// Safe, non-variadic function pointer with no bound regions.
+    Function { extern_c: bool, inputs: Box<[T]>, output: T },
 }
 
-impl<T> InputType<T> {
+impl<T: Copy> InputType<T> {
     pub fn borrowed(&self) -> bool { matches!(self, Self::Borrow { .. }) }
-    pub fn scalar(self) -> T {
-        match self { Self::Value(t) | Self::Borrow { referent: t, .. } => t }
+    pub fn scalar(&self) -> Option<T> {
+        match *self { Self::Value(t) | Self::Borrow { referent: t, .. } => Some(t), Self::Function { .. } => None }
     }
-    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> InputType<U> {
-        match self {
+    pub fn map<U>(&self, mut f: impl FnMut(T) -> U) -> InputType<U> {
+        match *self {
             Self::Value(t) => InputType::Value(f(t)),
             Self::Borrow { referent, mutable } => InputType::Borrow { referent: f(referent), mutable },
+            Self::Function { extern_c, ref inputs, output } => InputType::Function {
+                extern_c, inputs: inputs.iter().copied().map(&mut f).collect(), output: f(output),
+            },
         }
     }
 }
@@ -59,6 +64,16 @@ pub enum FieldType {
     Record(u32, Vec<FieldType>),
 }
 
+/// Shared by borrowed metadata views and the retained native environment.
+/// Enum fields inherit the variant's visibility. Shape distinguishes unit,
+/// zero-field tuple and zero-field struct variants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantDefinition<N> {
+    pub name: N,
+    pub constructor: Option<StructCtor>,
+    pub fields: Vec<(N, FieldType)>,
+}
+
 /// Validate a move from each argument into exactly one destination.
 /// The inverse stores destination + 1 so zero means unassigned.
 pub fn linear_transfer(moves: &[u32], arity: usize) -> bool
@@ -90,3 +105,8 @@ pub fn linear_transfer(moves: &[u32], arity: usize) -> bool
     }
     true
 }
+
+/// Shared by declaration completion, the v12 reader and native imports.
+/// C union fields overlap. Struct fields have independent storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordLayout { Rust, C, CUnion }

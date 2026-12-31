@@ -47,6 +47,42 @@ unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
+#[cfg(target_os = "macos")]
+pub const READ_ADVICE_COMMAND: i32 = 44;
+#[cfg(target_os = "macos")]
+#[repr(C)]
+pub struct ReadAdvice {
+    pub offset: i64,
+    pub count: i32,
+}
+
+pub fn advise_source_read(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+        }
+        let status = unsafe { posix_fadvise(file.as_raw_fd(), 0, 0, 3) };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn fcntl(fd: i32, command: i32, ...) -> i32;
+        }
+        let advice = ReadAdvice {
+            offset: 0,
+            count: file.metadata()?.len().min(i32::MAX as u64) as i32,
+        };
+        if unsafe { fcntl(file.as_raw_fd(), READ_ADVICE_COMMAND, &advice as *const ReadAdvice) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Only ESRCH proves a positive process ID gone. EPERM and unknown errors keep
 /// an owner's files; a cache sweep must never delete a live daemon's library.
 pub fn process_exists(pid: u32) -> bool {
@@ -121,7 +157,11 @@ fn private_directory(root: &Path) -> io::Result<()> {
 fn private_socket_path(requested: &Path, root: &Path) -> io::Result<PathBuf> {
     let parent = requested.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let name = requested.file_name().ok_or_else(|| io::Error::other("socket needs a file name"))?;
-    let canonical = parent.canonicalize()?.join(name);
+    let parent = parent.canonicalize()?;
+    if !parent.metadata()?.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotADirectory, "socket parent is not a directory"));
+    }
+    let canonical = parent.join(name);
     // Two independently seeded stable lanes; this is a namespace key, not an
     // authentication boundary. The private directory enforces that boundary.
     let mut a = 0xcbf2_9ce4_8422_2325u64;
@@ -192,6 +232,16 @@ mod tests {
         let link = temp.0.join("link");
         symlink(&root, &link).unwrap();
         assert_eq!(private_socket_path(&temp.0.join("daemon.sock"), &link).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn private_socket_rejects_a_non_directory_parent() {
+        let temp = Temporary::new("file-parent");
+        let parent = temp.0.join("not-a-directory");
+        std::fs::write(&parent, b"unchanged sentinel").unwrap();
+        let error = private_socket_path(&parent.join("daemon.sock"), &temp.0.join("run")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+        assert_eq!(std::fs::read(parent).unwrap(), b"unchanged sentinel");
     }
 
     #[test]

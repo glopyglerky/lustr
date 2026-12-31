@@ -56,6 +56,18 @@
     },
     {
       "destination": "src/upstream/schema.rs",
+      "source": "compiler/rustc_attr_ir/src/data_structures.rs",
+      "source_sha256": "6b61fd75a4a88bb80dfdcc71bdb5325c9083bfa99f5bf03baa9c19250a0852ba",
+      "sections": [
+        "AttributeKind::DocComment",
+        "AttributeKind::MustUse"
+      ],
+      "adaptation": "Only the two pinned enum indices and their serialized field order are used.",
+      "semantic_owner": "required metadata attribute layout",
+      "necessity": "encode::Context::attributes and extern_metadata::read_attributes exchange checked nominal attributes with independent v12 consumers."
+    },
+    {
+      "destination": "src/upstream/schema.rs",
       "source": "compiler/rustc_metadata/src/rmeta/mod.rs",
       "source_sha256": "d6d5d627a4876ddd5d371c2260f0d68303f1e483a5209fcace3893765bfd5948",
       "sections": [
@@ -201,9 +213,11 @@
       "sections": [
         "TyKind",
         "FnSig",
+        "FnSigTys",
+        "FnHeader",
         "FnSigKind"
       ],
-      "adaptation": "Use original Uint(U64)/FnDef discriminants and safe Rust packed signature fields from native primitive signatures. No fake TypeckResults or typed bodies are constructed.",
+      "adaptation": "Use original integer, FnDef and FnPtr discriminants and packed safe C and Rust signatures, including bound-variable counts and pointer headers. No fake TypeckResults or typed bodies are constructed.",
       "semantic_owner": "required scalar type encoding",
       "necessity": "Required for encoding completed native scalar-library facts consumed by the shared retained native artifact service and separate research qualifier. See README.md for the admitted record scope and excluded closures."
     },
@@ -226,7 +240,7 @@
         "abi_impls",
         "ExternAbi::as_packed"
       ],
-      "adaptation": "Preserve original packed Rust ABI value in FnSigKind; actual artifact convention requires downstream runtime qualification.",
+      "adaptation": "Preserve packed safe Rust (2) and non-unwinding C (0) conventions in FnSigKind. Only direct integer C signatures are admitted.",
       "semantic_owner": "required scalar ABI representation",
       "necessity": "Required for encoding completed native scalar-library facts consumed by the shared retained native artifact service and separate research qualifier. See README.md for the admitted record scope and excluded closures."
     },
@@ -251,7 +265,7 @@
         "CodegenFnAttrs::new",
         "SanitizerFnAttrs::default"
       ],
-      "adaptation": "Original attribute field order/defaults apply only because native completion establishes no attributes and requested profile admits no overriding mode.",
+      "adaptation": "Original field order, selected inline mode and checked symbol_name. Unrepresented overrides are refused.",
       "semantic_owner": "required declaration encoding",
       "necessity": "Required for encoding completed native scalar-library facts consumed by the shared retained native artifact service and separate research qualifier. See README.md for the admitted record scope and excluded closures."
     },
@@ -452,7 +466,7 @@
       "sections": [
         "add_target_modifiers"
       ],
-      "adaptation": "Always encode the synthetic TargetFeatures record. For the actual fixed hard-float x86_64 Linux request, no target-CPU/feature override exists and no ABI-modifier feature is enabled; encode an explicit empty value, not an absent record.",
+      "adaptation": "Always encode the synthetic TargetFeatures record. The qualified default hard-float Linux x86-64 and Darwin aarch64 contexts carry no target-CPU, feature or ABI override. Encode the explicit empty value. TargetTuple and the source-owned metadata hash use the authenticated SDK target. Original readers and a Darwin metadata consumer validate this cut; other modifier contexts remain unavailable.",
       "necessity": "Original Rust consumer checks actual target/ABI modifiers even when no modifier CLI option was specified. The first genuine caller failed on the missing synthetic record.",
       "semantic_owner": "shared target ABI metadata"
     },
@@ -859,6 +873,41 @@
       "adaptation": "Only successful primitive CTFE with no interior mutability or drop obligations has the represented qualification.",
       "semantic_owner": "Checked native constant with pinned Rust qualification metadata",
       "necessity": "An independent reader queries const qualifications for runtime expressions, including through a public alias."
+    },
+    {
+      "destination": "src/encode_projection.rs",
+      "source": "compiler/rustc_abi/src/lib.rs",
+      "source_sha256": "69f42894e5faa128c0138cf3e35a91c5569d89b4c81755cdeb82c30833f26ebc",
+      "sections": [
+        "ReprOptions",
+        "ReprFlags::IS_C"
+      ],
+      "adaptation": "Pinned inline ADT flags and representation field order only.",
+      "semantic_owner": "required metadata layout",
+      "necessity": "record_header and record_repr encode ordinary and overlapping C field layouts for native and independent v12 consumers."
+    },
+    {
+      "destination": "src/encode_projection.rs",
+      "source": "compiler/rustc_middle/src/ty/adt.rs",
+      "source_sha256": "5d046aba4c7395e777dcce1570f72998a0c5d06d06186af4a0c11a5ed9a51437",
+      "sections": [
+        "AdtFlags::IS_UNION",
+        "AdtFlags::IS_STRUCT"
+      ],
+      "adaptation": "Pinned inline ADT flags and representation field order only.",
+      "semantic_owner": "required metadata layout",
+      "necessity": "record_header and record_repr encode ordinary and overlapping C field layouts for native and independent v12 consumers."
+    },
+    {
+      "destination": "src/encode.rs",
+      "source": "compiler/rustc_codegen_ssa/src/codegen_attrs.rs",
+      "source_sha256": "dac0a47db7004d84f3a3bfab832df32af37b690394d0ac9fea5f11a067e00f2a",
+      "sections": [
+        "AttributeKind::NoMangle"
+      ],
+      "adaptation": "Set symbol_name to the checked item name only for a validated no_mangle export.",
+      "semantic_owner": "required scalar export attribute",
+      "necessity": "The archive symbol, CodegenFnAttrs and downstream link name must agree."
     }
   ],
   "dependencies": [
@@ -1128,12 +1177,12 @@
     "production_source_authored": true
   },
   "adapted_sources_sha256": {
-    "src/encode.rs": "73bb31bd8339cde802de8a2e7fa982511b34345759e44392af9121e72ea307a2",
-    "src/encode_projection.rs": "20bbd7939cf6672b9f83f4345604994b88f89ac5e7ca754086e4fc6768f84d4c",
-    "src/extern_metadata.rs": "2b0f6aec8223f19088f834839d3d5cc240cf5cba74965fc0879c0e861a35cb59",
+    "src/encode.rs": "3cddc66d295a91309f04cf4315cc32f9a4b6e3ca4bb429f1fe533e0243a30ecf",
+    "src/encode_projection.rs": "4765435ff71748cf9c7ce334410a039001420a93cf74e2c37f4a7e1a947399c4",
+    "src/extern_metadata.rs": "31cd43fe8c5f7fd6b3a3aada992663ba2768a4620321f83cb52a50b6728e2c9e",
     "src/identity.rs": "386e9ad87275b5fbc2d13a08175f1cd0b062d5bde9e5b704ec01a6a096993de3",
-    "src/lib.rs": "4bbbe9118c47cfe726e24f51b17dc084f98d8a1b2e3158b72981ed9158b7cae7",
-    "src/sdk.rs": "5e78be88b4fa24a8d7c7f7c2129bbaa515d42aedc7a69dac95d15692c454c4ae",
+    "src/lib.rs": "88d7c3322ec662f4cfd9f7bd6d824e81b4338ea0f39c4538088a0bac015bf5fb",
+    "src/sdk.rs": "de30a25420d16283f85a76380e226a2494da2799acc0c002d025507bb25243c8",
     "src/table.rs": "5ad2fa46decc550bfd5f7d23cc051c7087d4ef1f5b361b154630c122097c92bb",
     "src/upstream/codec.rs": "916922c930d3dc46c7003d65d920b6c84efa780ac5b0c06eec1586ead0216a7a",
     "src/upstream/int_overflow.rs": "bf1667be8b077b770ecc1850c3bc141dc685f4b3f2470009dc2e062ef08ca0ae",
@@ -1144,10 +1193,18 @@
     "src/upstream/odht_groups/sse2.rs": "fefdd6206bf34baa386e96f266d2563b2f510ec5b19f7094bd15170c7dca58b4",
     "src/upstream/odht_writer.rs": "5c1576ded925774ed16ad941220b20bffc728a3317560802541ca1f352a285b9",
     "src/upstream/predefined_symbols.rs": "ed7963c315a7e9ac5a51a206cc68a78e4a741291d344c74bab1dbf1fde7cf645",
-    "src/upstream/schema.rs": "e39619e06eec3bc83a7742ca7b98b4c47b33c715e0831e2875656ea14fc3acba",
+    "src/upstream/schema.rs": "8db4dae2e5ecf3cbbcdc0af84f5429da119965fbf0d19b66c5e308e578c6af8e",
     "src/upstream/stable_hash/int_overflow.rs": "51262ddb4bc75d68e9c5ed8410a6fd7e33aa01f1b38e7eeff2ae5ece429eac46",
     "src/upstream/stable_hash/mod.rs": "24ea97cebdc3ef18601f980bd636b37b26bc43fd23c0c1c0fb384a2fbddb927b",
     "src/upstream/stable_hash/sip128.rs": "b49461f4c6dc199916dc63b7ba5e79878cfef16010b6ba5db3c2fd33fdb9ffc6",
     "src/upstream/stable_hash/stable_hasher.rs": "7f4a8bdfa52ddc4dc943442cc9500db1577d81244dfc86f1637539d219dd0684"
+  },
+  "target_adapter_scope": {
+    "linux_default_unchanged": true,
+    "darwin": "aarch64-apple-darwin authenticated SDK and metadata-only declaration/container interfaces",
+    "unqualified": [
+      "native Darwin body objects and relocation/rebinding",
+      "Darwin standard-library SDK closure and installed Cargo route"
+    ]
   }
 }

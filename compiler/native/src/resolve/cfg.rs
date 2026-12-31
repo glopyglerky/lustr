@@ -209,7 +209,11 @@ impl CfgEnv {
         if triple == "x86_64-unknown-linux-gnu" {
             env.pair("target_feature", "x87");
             env.pair("target_object_format", "elf");
-            env.flags.insert("target_has_threads".into());
+            for flag in ["target_has_threads", "target_has_atomic", "target_has_atomic_load_store",
+                "target_has_reliable_f16", "target_has_reliable_f16_math",
+                "target_has_reliable_f128", "target_has_reliable_f128_math"] {
+                env.flags.insert(flag.into());
+            }
             for width in ["8", "16", "32", "64", "ptr"] {
                 env.pair("target_has_atomic_load_store", width);
             }

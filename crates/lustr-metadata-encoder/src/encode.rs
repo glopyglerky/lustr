@@ -52,8 +52,8 @@ impl Context {
         self.opaque.emit_raw_bytes(&[0; 32]); // root, unhashed root, SVH; filled after encoding.
         self.opaque.emit_str(&format!("rustc {}", sdk.cfg_version));
     }
-    fn crate_header(&mut self, name: &str, is_stub: bool) {
-        self.opaque.emit_u8(0); self.opaque.emit_str(crate::TARGET); // TargetTuple
+    fn crate_header(&mut self, name: &str, is_stub: bool, target: crate::MetadataTarget) {
+        self.opaque.emit_u8(0); self.opaque.emit_str(target.triple()); // TargetTuple
         self.symbol(name); self.opaque.emit_bool(false); self.opaque.emit_bool(is_stub);
     }
     fn table(&mut self, field: &str) -> &mut TableBuilder {
@@ -137,11 +137,28 @@ impl Context {
         }
     }
     fn doc_comments(&mut self, index: usize, docs: &[crate::DocComment]) {
-        self.array_fact("attributes", index, docs, |cx, doc| {
-            cx.opaque.emit_raw_bytes(&[0, DOC_COMMENT, 0, 0, u8::from(doc.block)]);
-            cx.span(doc.span);
-            cx.symbol(&doc.text);
+        self.attributes(index, docs, None);
+    }
+    fn attributes(&mut self, index: usize, docs: &[crate::DocComment], must_use: Option<Span>) {
+        let position = self.node(|cx| {
+            let write_mark = |cx: &mut Self, span| {
+                cx.opaque.emit_raw_bytes(&[0, crate::upstream::schema::MUST_USE]);
+                cx.span(span);
+                cx.opaque.emit_u8(0); // No custom reason.
+            };
+            let mut pending = must_use;
+            for doc in docs {
+                if let Some(mark) = pending && mark.lo < doc.span.lo {
+                    write_mark(cx, mark);
+                    pending = None;
+                }
+                cx.opaque.emit_raw_bytes(&[0, DOC_COMMENT, 0, 0, u8::from(doc.block)]);
+                cx.span(doc.span);
+                cx.symbol(&doc.text);
+            }
+            if let Some(mark) = pending { write_mark(cx, mark); }
         });
+        self.table("attributes").set_array(index, position, docs.len() + usize::from(must_use.is_some()));
     }
     fn local_def(&mut self, index: u32) { self.opaque.emit_u32(index); }
     fn def(&mut self, index: u32) { self.opaque.emit_u32(0); self.local_def(index); }
@@ -175,7 +192,7 @@ pub(crate) fn encode(
     let mut templates = Vec::with_capacity(input.templates.len());
     for t in input.templates {
         templates.push((t, next_id));
-        next_id += 1 + t.parameters.len() as u32;
+        next_id += 1 + (t.parameters.len() - t.inherited) as u32;
     }
     let first_alias = next_id;
     next_id += input.aliases.len() as u32;
@@ -198,6 +215,33 @@ pub(crate) fn encode(
         }
     }
     let mut owner_impls = BTreeMap::<u32, Vec<u32>>::new();
+    // A single source-ordered impl inventory covers both emitted methods
+    // and generic bodies. Definitions cannot be grouped by codegen class:
+    // mixed impls must have a single DefKey and a single list of items.
+    let mut groups = BTreeMap::new();
+    for ((name, span), lo, index, parameters) in input.functions.iter().enumerate().filter_map(|(i, f)|
+        Some((f.receiver.as_ref()?, f.span.lo, first_function + i as u32, &[][..])))
+        .chain(templates.iter().filter_map(|(t, id)| Some((t.implementation.as_ref()?, t.definition.span.lo, *id, &t.parameters[..t.inherited])))) {
+        if trait_impls.contains_key(span) { continue; }
+        let group = groups.entry((span.file, span.lo)).or_insert((name, *span, parameters, Vec::new()));
+        if group.0 != name || group.1 != *span || group.2 != parameters {
+            return Err("conflicting inherent impl owners or substitutions".into());
+        }
+        group.3.push((lo, index));
+    }
+    for (key, (name, span, parameters, mut methods)) in groups {
+        let &(owner, record) = owners.get(&(span.file, name)).ok_or("missing inherent impl record")?;
+        let scope = span.file.checked_sub(1).map_or(stable_id, |slot|
+            crate::identity::type_path_hash(stable_id, &input.modules[slot as usize].definition.name));
+        let ordinal = impl_counts[span.file as usize];
+        impl_counts[span.file as usize] += 1;
+        let id = next_id;
+        next_id += 1 + parameters.len() as u32;
+        owner_impls.entry(owner).or_default().push(id);
+        methods.sort_unstable();
+        inherent.insert(key, projection::Inherent { id, owner, ordinal, scope, record, span, parameters,
+            methods: methods.into_iter().map(|(_, id)| id).collect() });
+    }
     let mut children = Vec::new();
     let mut members = alloc::vec![Vec::new(); input.modules.len()];
     // File modules have a type namespace DefKey. Both the function's
@@ -220,15 +264,7 @@ pub(crate) fn encode(
             }
             impl_path_hash(scope, imp.ordinal)
         } else if let Some((name, span)) = &function.receiver {
-            let &(owner, record) = owners.get(&(span.file, name)).ok_or("missing inherent impl record")?;
-            let id = next_id + inherent.len() as u32;
-            let implementation = inherent.entry((span.file, span.lo)).or_insert_with(|| {
-                let ordinal = impl_counts[span.file as usize];
-                impl_counts[span.file as usize] += 1;
-                owner_impls.entry(owner).or_default().push(id);
-                projection::Inherent { id, owner, ordinal, scope, record, span: *span, methods: Vec::new() }
-            });
-            implementation.methods.push(index);
+            let implementation = &inherent[&(span.file, span.lo)];
             receiver = Some((name.as_str(), implementation.ordinal));
             impl_path_hash(scope, implementation.ordinal)
         } else {
@@ -242,13 +278,13 @@ pub(crate) fn encode(
         }
         definitions.push((index, hash));
         if link {
-            mappings.push(SymbolMapping { definition: function.definition, rust_def_index: index,
+            mappings.push(SymbolMapping { no_mangle: function.no_mangle, definition: function.definition, rust_def_index: index,
                 rust_def_path_hash: hash, native_symbol: emitted[&function.definition].clone(),
-                rust_symbol: trait_symbol.unwrap_or_else(|| crate::identity::nested_value_symbol(&function.name, input.crate_name, stable_id, receiver, module)), public: function.public });
+                rust_symbol: if function.no_mangle { function.name.clone() } else { trait_symbol.unwrap_or_else(|| crate::identity::nested_value_symbol(&function.name, input.crate_name, stable_id, receiver, module)) }, public: function.public });
         }
     }
 
-    let first_module = next_id + (inherent.len() + input.constants.len() + input.reexports.len()) as u32;
+    let first_module = next_id + (input.constants.len() + input.reexports.len()) as u32;
     let sources = core::iter::once((input.source_path, input.source))
         .chain(input.modules.iter().map(|module| (module.path, module.source)));
     let (files, normalized_positions): (Vec<_>, Vec<_>) = sources.map(|(path, source)| {
@@ -300,14 +336,14 @@ pub(crate) fn encode(
         cx.array_fact("inherent_impls", owner as usize, &ids, |cx, id| cx.local_def(*id));
     }
     for implementation in inherent.values() {
-        implementation.write(&mut cx, stable_id, first_module, &mut path_map)?;
+        implementation.write(&mut cx, sdk, stable_id, first_module, &mut path_map)?;
     }
     let (traits, impls) = if let Some(family) = family {
         projection::encode_family(&mut cx, sdk, stable_id, &mut path_map, &mut children, family)?
     } else if !input.records.is_empty() || !templates.is_empty() || !input.traits.is_empty() {
         projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children,
             first_record, input.records, sdk, first_module, input.modules, &mut members, &templates,
-            &traits, &trait_impls)?
+            &traits, &trait_impls, &inherent)?
     } else {
         (Array::EMPTY, Array::EMPTY)
     };
@@ -339,7 +375,7 @@ pub(crate) fn encode(
     // Constants use the original value namespace and a zero-argument
     // CTFE body. They have no runtime symbol, codegen unit or archive member.
     for (ordinal, constant) in input.constants.iter().enumerate() {
-        let index = next_id + inherent.len() as u32 + ordinal as u32;
+        let index = next_id + ordinal as u32;
         let item = &constant.definition;
         let (parent, owner) = match item.span.file.checked_sub(1) {
             Some(slot) => {
@@ -404,8 +440,8 @@ pub(crate) fn encode(
         let public: BTreeMap<_, _> = input.functions.iter().zip(&definitions)
             .filter(|(f, _)| f.public && f.receiver.is_none())
             .map(|(f, &(index, _))| (f.definition, index))
-            .chain(templates.iter().map(|&(t, index)| (t.id, index))).collect();
-        let first_const = next_id + inherent.len() as u32;
+            .chain(templates.iter().filter(|(t, _)| t.implementation.is_none()).map(|&(t, index)| (t.id, index))).collect();
+        let first_const = next_id;
         let first_use = first_const + input.constants.len() as u32;
         let mut exports = Vec::with_capacity(input.reexports.len());
         for (ordinal, reexport) in input.reexports.iter().enumerate() {
@@ -513,7 +549,7 @@ pub(crate) fn encode(
             cx.opaque.emit_u8(if function.public { 0 } else { 1 });
             if !function.public { cx.local_def(function.module.map_or(0, |slot| first_module + slot)); }
         });
-        cx.fact("codegen_fn_attrs", index, |cx| codegen_attrs(cx, function.inline_never));
+        cx.fact("codegen_fn_attrs", index, |cx| codegen_attrs(cx, function.inline_never, function.no_mangle.then_some(function.name.as_str())));
         cx.array_fact::<()>("variances_of", index, &[], |_, _| unreachable!());
         let binders = function.parameters.iter().filter(|p| p.ty.borrowed()).count();
         // The same binder wraps FnSig and FnDef in the pinned type IR.
@@ -542,14 +578,25 @@ pub(crate) fn encode(
                     let (owner, _) = owners[&(0, &record.definition.name)];
                     projection::root_record_type(cx, stable_id, owner, record);
                 } else {
-                    cx.opaque.emit_raw_bytes(param.ty.scalar().metadata_tags());
+                    if let crate::InputType::Function { extern_c, inputs, output } = &param.ty {
+                        // TyKind::FnPtr(Binder<FnSigTys>, FnHeader).
+                        cx.opaque.emit_raw_bytes(&[14, 0]);
+                        cx.opaque.emit_usize(inputs.len() + 1);
+                        for input in inputs { cx.opaque.emit_raw_bytes(input.metadata_tags()); }
+                        cx.opaque.emit_raw_bytes(output.metadata_tags());
+                        cx.opaque.emit_raw_bytes(&[if *extern_c { 64 } else { 66 }, 255]);
+                    } else {
+                        cx.opaque.emit_raw_bytes(param.ty.scalar().expect("checked scalar input").metadata_tags());
+                    }
                 }
                 if let crate::InputType::Borrow { mutable, .. } = param.ty {
                     cx.opaque.emit_bool(mutable);
                 }
             }
             cx.opaque.emit_raw_bytes(function.result.metadata_tags());
-            cx.opaque.emit_u8(2 | (1 << 6)); // Rust packed ABI + safe.
+            // rustc_abi::ExternAbi::as_packed in the pinned SDK. The low
+            // six bits carry C (0) or Rust (2), bit 6 carries safety.
+            cx.opaque.emit_u8(if function.extern_c { 64 } else { 66 });
             cx.opaque.emit_u8(u8::MAX); // No splatted argument.
         });
         cx.fact("generics_of", index, |cx| {
@@ -602,7 +649,7 @@ pub(crate) fn encode(
     let exports = cx.array(&non_generic, |cx, mapping| {
         cx.opaque.emit_u8(0); // ExportedSymbol::NonGeneric
         cx.def(mapping.rust_def_index);
-        cx.opaque.emit_u8(1); // SymbolExportLevel::Rust
+        cx.opaque.emit_u8(u8::from(!mapping.no_mangle)); // C = 0, Rust = 1
         cx.opaque.emit_u8(0); // SymbolExportKind::Text
         cx.opaque.emit_bool(false); cx.opaque.emit_bool(false);
     });
@@ -683,7 +730,7 @@ pub(crate) fn encode(
         let mut field = |name: &str, f: &mut dyn FnMut(&mut Context)| {
             assert_eq!(ROOT_FIELDS[field_index], name); field_index += 1; f(cx);
         };
-        field("header", &mut |cx| cx.crate_header(input.crate_name, false));
+        field("header", &mut |cx| cx.crate_header(input.crate_name, false, sdk.target));
         field("stable_crate_id", &mut |cx| cx.opaque.emit_raw_bytes(&stable_id.to_le_bytes()));
         field("required_panic_strategy", &mut |cx| {
             cx.opaque.emit_bool(input.profile.panic_abort);
@@ -758,7 +805,7 @@ pub(crate) fn encode(
         // and the already computed full metadata SVH. No second analysis/hash.
         let mut stub = Context::empty();
         stub.metadata_header(sdk);
-        let root = stub.node(|cx| cx.crate_header(input.crate_name, true));
+        let root = stub.node(|cx| cx.crate_header(input.crate_name, true, sdk.target));
         stub.opaque.emit_raw_bytes(b"rust-end-file");
         let mut bytes = stub.opaque.finish();
         bytes[8..16].copy_from_slice(&(root as u64).to_le_bytes());
@@ -768,13 +815,14 @@ pub(crate) fn encode(
     Ok(Encoded { metadata, metadata_stub, stable_crate_id: stable_id, crate_hash, symbols: mappings })
 }
 
-fn codegen_attrs(cx: &mut Context, inline_never: bool) {
+fn codegen_attrs(cx: &mut Context, inline_never: bool, symbol_name: Option<&str>) {
     // Original CodegenFnAttrs::new for the admitted ordinary function/profile:
     // every field follows the original struct's derived serialization order.
     cx.opaque.emit_u32(0); // flags
     cx.opaque.emit_u8(if inline_never { 3 } else { 0 }); // InlineAttr::Never or None.
     cx.opaque.emit_u8(0); // optimize Default
-    cx.opaque.emit_u8(0); // symbol_name None: preserve original v0 mangling
+    cx.opaque.emit_bool(symbol_name.is_some());
+    if let Some(name) = symbol_name { cx.symbol(name); }
     cx.opaque.emit_usize(0); // foreign_item_symbol_aliases
     cx.opaque.emit_u8(0); // link_ordinal
     cx.opaque.emit_usize(0); // target_features
@@ -910,7 +958,7 @@ fn semantic_fingerprint(input: &Input<'_>, sdk: &Sdk, link: bool) -> [u8; 16] {
     }
     let mut digest = StableSipHasher128::new();
     for part in [b"lustr-completed-scalar-metadata-v2".as_slice(), input.source.as_bytes(),
-        input.crate_name.as_bytes(), input.metadata.as_bytes(), crate::TARGET.as_bytes(),
+        input.crate_name.as_bytes(), input.metadata.as_bytes(), sdk.target.triple().as_bytes(),
         sdk.receipt_hash.as_slice()] {
         digest.write_u64(part.len() as u64); digest.write(part);
     }
@@ -1110,7 +1158,7 @@ fn const_body(cx: &mut Context, def: u32, item: Span, params: &[crate::Parameter
         location(cx, span);
     };
     local(cx, true, result, ret);
-    for p in params { local(cx, false, p.ty.scalar(), p.span); }
+    for p in params { local(cx, false, p.ty.scalar().expect("validated scalar CTFE input"), p.span); }
     for op in ops.iter().take(ops.len().saturating_sub(1)) { local(cx, true, op.result(), value); }
     cx.opaque.emit_usize(0); // canonical user annotations
     cx.opaque.emit_usize(params.len());

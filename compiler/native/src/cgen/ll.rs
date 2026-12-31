@@ -27,7 +27,7 @@ use super::*;
 /// release backend. The driver selects release names and table unwinding
 /// (or abort) for this case before any body is generated.
 pub(crate) fn on(p: &Program) -> bool {
-    if p.import_llvm {
+    if p.import_llvm || p.static_library {
         return names::release() && (!p.unwind || p.unwind_tables);
     }
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -417,6 +417,10 @@ impl FnGen<'_, '_> {
     /// the value name when it has one.
     fn ll_call(&self, ll: &mut Ll, callee: &(String, String, String), unwind: Option<u32>) -> Option<String> {
         let (name, ret, args) = callee;
+        self.ll_emit_call(ll, &format_args!("@{name}"), ret, args, unwind)
+    }
+
+    fn ll_emit_call(&self, ll: &mut Ll, target: &dyn std::fmt::Display, ret: &str, args: &str, unwind: Option<u32>) -> Option<String> {
         let v = if ret == "void" {
             None
         } else {
@@ -429,10 +433,10 @@ impl FnGen<'_, '_> {
                 ll.conts += 1;
                 let cont = format!("c{}", ll.conts);
                 ll.pads.insert(u);
-                let _ = writeln!(ll.body, "  {assign}invoke {ret} @{name}({args}) to label %{cont} unwind label %lp{u}\n{cont}:");
+                let _ = writeln!(ll.body, "  {assign}invoke {ret} {target}({args}) to label %{cont} unwind label %lp{u}\n{cont}:");
             }
             None => {
-                let _ = writeln!(ll.body, "  {assign}call {ret} @{name}({args})");
+                let _ = writeln!(ll.body, "  {assign}call {ret} {target}({args})");
             }
         }
         v
@@ -676,6 +680,13 @@ impl FnGen<'_, '_> {
             #[cfg(feature = "exclusive-native")]
             Terminator::Call { target: CallTarget::NativeFn(def), args, dest, next, unwind: call_unwind }
                 if native_on() && self.ll_imported_scalar_call(ll, *def, args, dest,
+                    if cleanup || !self.unwind { None } else { call_unwind.map(|u| u.0) }) =>
+            {
+                let _ = writeln!(ll.body, "  br label %bb{}", next.0);
+            }
+            #[cfg(feature = "exclusive-native")]
+            Terminator::Call { target: CallTarget::Indirect(local), args, dest, next, unwind: call_unwind }
+                if ll.scalar_export && self.ll_scalar_callback(ll, *local, args, dest,
                     if cleanup || !self.unwind { None } else { call_unwind.map(|u| u.0) }) =>
             {
                 let _ = writeln!(ll.body, "  br label %bb{}", next.0);
@@ -2081,6 +2092,33 @@ impl FnGen<'_, '_> {
         ll.conts += 1;
         let byte = format!("%byte{}", ll.conts);
         let _ = writeln!(ll.body, "  {byte} = zext i1 {value} to i8\n  store i8 {byte}, ptr {address}, align {align}");
+    }
+
+    /// Completion checked the callee's origin, ABI and signature. C and Rust
+    /// both pass these wide integers without extensions. Retain the normal
+    /// unwind edge for a Rust callback, and use no C helper or wrapper.
+    #[cfg(feature = "exclusive-native")]
+    fn ll_scalar_callback(&mut self, ll: &mut Ll, local: Local, args: &[Operand], dest: &Place, unwind: Option<u32>) -> bool {
+        let callee = Operand::Copy(Place::local(local));
+        let Some((CTy::FnPtr(inputs, output), _)) = self.ll_scalar_ok(ll, &callee) else { return false };
+        let Some(dp) = self.ll_plan(ll, dest) else { return false };
+        let wide = |t: &CTy| match t {
+            CTy::Int(k) if k.bits() == 32 => Some("i32"),
+            CTy::Int(k) if k.bits() == 64 => Some("i64"),
+            _ => None,
+        };
+        let Some(ret) = wide(&output) else { return false };
+        if dp.ty != *output || inputs.len() != args.len() || args.iter().zip(&inputs).any(|(arg, ty)| {
+            wide(ty).is_none() || self.ll_scalar_ok(ll, arg).is_none_or(|(actual, _)| actual != *ty)
+        }) { return false; }
+        let pointer = self.ll_scalar(ll, &callee);
+        let values = args.iter().zip(&inputs).map(|(arg, ty)| {
+            format!("{} {}", wide(ty).unwrap(), self.ll_scalar_operand_value(ll, arg))
+        }).collect::<Vec<_>>().join(", ");
+        let value = self.ll_emit_call(ll, &pointer, ret, &values, unwind).expect("integer result");
+        let (address, align) = self.ll_addr(ll, &dp);
+        let _ = writeln!(ll.body, "  store {ret} {value}, ptr {address}, align {align}");
+        true
     }
 
     /// An independently checked Rust scalar signature has the already

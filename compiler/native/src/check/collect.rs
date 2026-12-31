@@ -464,6 +464,8 @@ pub struct Program {
     pub import_llvm: bool,
     /// Native providers publish their verified linear templates as MIR.
     pub native_provider: bool,
+    /// This final unit has an exported ABI, no Rust metadata interface.
+    pub static_library: bool,
     /// Region signatures for the borrow checker (W-BORROW, ARCH 5): the
     /// signatures with their lifetimes kept, beside the erased ones above.
     pub regions: crate::borrowck::RegionTables,
@@ -572,7 +574,7 @@ impl Program {
         if def.krate == self.krate { return None; }
         let data = self.defs.get(def)?;
         let transfer = data.transfer.as_deref()?;
-        if data.kind != DefsKind::ForeignFn || data.native_linkage.is_some() { return None; }
+        if !matches!(data.kind, DefsKind::ForeignFn | DefsKind::Method) || data.native_linkage.is_some() { return None; }
         match &data.sig {
             SigData::Fn { params, ret } => Some((params, *ret, &data.generics, transfer)),
             _ => None,
@@ -1449,6 +1451,16 @@ pub(crate) fn std_path_shadowed(interner: &Interner, name: Sym, span: Span) -> D
     not_yet("L0505", span, &format!("the std path to `{n}` where a user type has the same name"))
 }
 
+/// Only expose signatures that use the same direct integer ABI at every
+/// boundary. Other C parameter classes require their own lowering rules.
+pub(super) fn check_c_signature(tys: &impl TyIntern, inputs: &[Ty], ret: Ty, span: Span) -> Result<(), Diag> {
+    if inputs.iter().chain([&ret]).all(|&t| matches!(tys.kind(t), TyKind::Int(k) if matches!(k.bits(), 32 | 64))) {
+        Ok(())
+    } else {
+        Err(not_yet("L0810", span, "C signatures outside the direct 32/64-bit integer ABI"))
+    }
+}
+
 /// Resolves a written type. `self_ty` is the type that `Self` means, inside an impl.
 pub fn resolve_ty(
     ast: &Ast,
@@ -1763,7 +1775,7 @@ pub fn resolve_ty(
         }
         TyExpr::Paren(inner) => resolve_ty(ast, interner, known, type_names, aliases, tys, *inner, self_ty),
         TyExpr::FnPtr { qual, inputs, variadic, ret, .. } => {
-            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || qual.abi.is_some() {
+            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || (qual.abi.is_some() && !cfg!(feature = "exclusive-native")) {
                 return Err(not_yet("L0602", span, "qualified or variadic function pointer types"));
             }
             // W-BORROW3: this resolver erases every region, but a fn pointer
@@ -1787,7 +1799,8 @@ pub fn resolve_ty(
                 return Err(not_yet("L0602", span, "a fn pointer type with a borrowed input here (it needs the scoped resolver)"));
             }
             let inputs = tys.intern_tys(&ins);
-            let sig = tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig::plain(inputs, out)));
+            if qual.abi.is_some() { check_c_signature(tys, &ins, out, span)?; }
+            let sig = tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig { extern_c: qual.abi.is_some(), ..crate::ty::FnSig::plain(inputs, out) }));
             Ok(tys.intern(TyKind::FnPtr(sig)))
         }
         _ => Err(not_yet("L0602", span, "this type form")),
@@ -3621,6 +3634,7 @@ fn collect_with_definitions_inner(
         unwind_tables: false,
         import_llvm: false,
         native_provider: false,
+        static_library: false,
         regions: Default::default(),
         fp_memo: Default::default(),
         const_goals: Vec::new(),
@@ -4299,7 +4313,9 @@ fn collect_with_definitions_inner(
             p.gx.adt_lifetimes.insert(def, lifetimes);
         }
         p.tys.register_adt(def, id);
-        let kind = if is_enum { DefsKind::Enum } else { DefsKind::Struct };
+        let kind = if is_enum { DefsKind::Enum }
+            else if matches!(&item.kind, ItemKind::Struct(s) if s.is_union) { DefsKind::Union }
+            else { DefsKind::Struct };
         let parent = stmt_idx.and_then(|si| stmt_parent_hashes[si]).map(|hash| DefId { krate: p.krate, hash });
         p.defs.insert_adt(def, id, DefData::skeleton(kind, parent, name, Vis::Priv, span));
         p.tys.intern(TyKind::Adt(def, EMPTY_ARGS));
@@ -4614,7 +4630,9 @@ fn collect_with_definitions_inner(
             let name = p.adts[id.0 as usize].name;
             let is_enum_now = p.adts[id.0 as usize].is_enum;
             let mut data = DefData::skeleton(
-                if is_enum_now { DefsKind::Enum } else { DefsKind::Struct },
+                if is_enum_now { DefsKind::Enum }
+                else if matches!(&item.kind, ItemKind::Struct(s) if s.is_union) { DefsKind::Union }
+                else { DefsKind::Struct },
                 // Pass 1 recorded the parent (the enclosing fn of a
                 // type item inside a function body); keep it.
                 p.defs.get(def).and_then(|d| d.parent),
@@ -4883,6 +4901,19 @@ fn collect_with_definitions_inner(
         adt.derives = d;
         adt.non_exhaustive = has_non_exhaustive(interner, &item.attrs);
         match parse_repr(interner, &item.attrs) {
+            Ok(r) if matches!(&item.kind, ItemKind::Struct(s) if s.is_union) => {
+                use crate::ty::layout::{Repr, ReprKind};
+                if r != (Repr { kind: ReprKind::C, ..Default::default() })
+                    || adt.variants[0].fields.is_empty() || adt.non_exhaustive {
+                    errs.push(crate::diag::not_yet("L0602", item.span, "unions outside the represented C layout"));
+                }
+                adt.repr = Repr { kind: ReprKind::CUnion, ..Default::default() };
+                let invalid = p.adt(id).variants[0].fields.iter().any(|f| !is_copy(&p, &p.tys, f.ty));
+                if invalid {
+                    errs.push(Diag::new("L0110", item.span, "a union field must implement Copy or be wrapped in ManuallyDrop",
+                        "Only Copy fields are currently supported in native C unions."));
+                }
+            }
             Ok(r) => adt.repr = r,
             Err(dg) => errs.push(dg),
         }
@@ -6022,6 +6053,9 @@ pub(crate) fn fn_record(
         let owner = DefId { krate: p.krate, hash };
         generics::resolve_fn_sig(ast, interner, known, &mut p.tys, &cx, def, generics, &scope, self_ty, Some(owner), errs)
     };
+    if def.qual.abi.is_some() && let Err(err) = check_c_signature(&p.tys, &params, ret, def.name_span) {
+        errs.push(err);
+    }
     let mut outlives = None;
     {
         let cx = p.gx.resolve_cx_in(&p.type_names, &p.aliases, std);

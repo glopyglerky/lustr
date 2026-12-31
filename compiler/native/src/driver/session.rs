@@ -271,6 +271,7 @@ pub(crate) struct Chunk {
 /// Per-slot results and build state.
 pub(crate) struct Caches {
     pub(crate) purity: super::purity::Checked,
+    pub(crate) static_exports: Vec<String>,
     /// The last check of this function passed.
     pub(crate) ok: Vec<bool>,
     pub(crate) out: Vec<FnOut>,
@@ -490,7 +491,7 @@ impl Session {
         interner.rust_2021 = key.library.as_ref().is_some_and(|k| k.edition == crate::protocol::Edition::Rust2021);
         let known = Known::new(&interner);
         let artifact_mode = key.library.is_some();
-        let library_mode = key.library.as_ref().is_some_and(|key| !key.is_executable());
+        let library_mode = key.library.as_ref().is_some_and(|key| !key.links_code());
         Session {
             key,
             front: Front {
@@ -553,6 +554,7 @@ impl Session {
             },
             caches: Caches {
                 purity: Default::default(),
+                static_exports: Vec::new(),
                 ok: Vec::new(),
                 out: Vec::new(),
                 has_out: Vec::new(),

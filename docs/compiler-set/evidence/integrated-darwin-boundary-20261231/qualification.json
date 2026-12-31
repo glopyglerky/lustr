@@ -1,0 +1,66 @@
+{
+  "schema": "lustr-integrated-darwin-boundary-v1",
+  "integrated_pr_head": "3c6795e6e55ff2bfa8afbc76d64e9a5b180a8be6",
+  "construction_source_commit": "14c06c4f36953cf271bf9ac43d801d67fab1d5bf",
+  "host": "aarch64-apple-darwin",
+  "source_sha256": {
+    "request_host": "a294f808c36f70cee8d17f239a281d9355aef7ed3dfde49c2bab3285fe40afdd",
+    "request_adapter": "10b8b9f26e48e37a8e5aae875899e9840e9ee466c185890c9c3da915b32ca852",
+    "metadata_target": "9f58e7a47c2d765a5550ac66870cd1e858cacc3c5875f2782a3df88725de4817",
+    "metadata_receipt": "4e400b263bf9923616dea44ead2d77213703177d3bfaf6becd6a19a4c5a657a7",
+    "metadata_wrapper": "f1d0924bb27765bb3da42a3698a5728e0ac6277aeaa86614a0f61e00651a1352",
+    "object_validation": "482d57fbf2fc281fad815b496928f1874237e77117876d55eaa1daa8a4b6e463",
+    "package_install": "790c57bb0ad1c46f52c2d0f5d445e4f54327525c9022436478e3545998719d49"
+  },
+  "source_paths": {
+    "request_host": "src/library_contract.rs",
+    "request_adapter": "src/library_request.rs",
+    "metadata_target": "crates/lustr-metadata-encoder/src/lib.rs",
+    "metadata_receipt": "docs/compiler-set/evidence/metadata-sdk-receipt-20261120/receipt.json",
+    "metadata_wrapper": "crates/lustr-native-core/src/metadata_archive.rs",
+    "object_validation": "crates/lustr-native-core/src/unit_object.rs",
+    "package_install": "tools/build-native-toolchain.rs"
+  },
+  "current_artifact_target": "x86_64-unknown-linux-gnu",
+  "bound_sdk_receipt_sha256": "4e400b263bf9923616dea44ead2d77213703177d3bfaf6becd6a19a4c5a657a7",
+  "diagnosis": [
+    "public artifact request admission requires Linux GNU x86-64",
+    "encoder and original SDK receipt bind the Linux target and its actual metadata dependencies",
+    "metadata wrapper is ELF x86-64 and native object validation requires ELF machine 62",
+    "constructor installs this authenticated metadata closure only for that Linux host",
+    "the in-process GNU archive writer does not supply Darwin target or Mach-O object semantics"
+  ],
+  "required_darwin_implementation": [
+    "authenticated original-reader-qualified core/builtins and standard SDK receipts for the pinned Darwin SDK",
+    "target-bound metadata encoding and original Mach-O metadata wrapper branches",
+    "actual Darwin object emission, symbol/rebinding and relocation validation, archive kind and Rust reader/linker interoperability",
+    "public host request, installation and dependency closure admission only after those mechanisms are implemented and qualified"
+  ],
+  "worker_admission_blocker": {
+    "guard_sha256": "d7c7de8a5d8dac2c39c602d7af427579cad0a5317995ecd48a10d73c134ea0c3",
+    "pinned_cargo_source": "c07ac2c4d12237effc4b94f4543769b421790045",
+    "refused_flag": [
+      "-Z",
+      "embed-metadata=no"
+    ],
+    "message": "unstable compiler mode has no admitted output mapping",
+    "affected_first_dependencies": [
+      "shlex 2.0.1",
+      "find-msvc-tools 0.1.14"
+    ],
+    "guard_retained": true,
+    "flags_not_changed": true,
+    "package_built": false
+  },
+  "independent_cleanup_contract": {
+    "passed": true,
+    "original_parser_and_sweep_unchanged": true,
+    "tests": 2,
+    "opaque_filename_stored_on_this_filesystem": false,
+    "opaque_byte_parser_refusal_tested": true,
+    "actual_stale_cleanup_and_preservation_tested": true,
+    "installed_retained_graph_contract_qualified": false
+  },
+  "metadata_contracts_qualified": false,
+  "release_admitted": false
+}

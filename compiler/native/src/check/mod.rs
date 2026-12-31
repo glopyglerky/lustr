@@ -2750,6 +2750,19 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode, 
     // A template body keeps its `Param` types: the store answers
     // the structural trait queries on them from the env (`Tys::env`).
     cx.tys.env = p.gx.fn_scopes.get(fid.0 as usize).map_or(&[], |fs| fs.env.as_slice());
+    if def.attrs.iter().any(|a| a.path.len() == 1 && p.interner.get(a.path[0].name) == "no_mangle") {
+        if cx.unsafe_denied() {
+            cx.errs.push(crate::parser::unsafe_lint(def.name_span, "declaration of a no_mangle function"));
+        } else if p.static_library {
+            if def.qual.abi.is_none() || !matches!(def.vis, crate::ast::Vis::Public)
+                || def.attrs.iter().filter(|a| a.path.len() == 1 && p.interner.get(a.path[0].name) == "no_mangle").count() != 1
+                || !matches!(p.fn_info(fid).loc, crate::check::collect::FnLoc::Item(_)) {
+                cx.errs.push(not_yet("L0522", def.name_span, "static exports require a public C function"));
+            }
+        } else if !p.native_provider {
+            cx.errs.push(not_yet("L0522", def.name_span, "unmangled exports outside a native library"));
+        }
+    }
     if def.qual.is_unsafe && cx.unsafe_denied() {
         cx.errs.push(crate::parser::unsafe_lint(def.name_span, "declaration of an unsafe function"));
     }
@@ -3245,15 +3258,8 @@ impl<'p> Ctx<'p> {
     fn unsafe_denied(&self) -> bool {
         let def = self.f.def(&self.p.ast);
         let denied = |attrs: &[ast::Attr]| crate::parser::denies_unsafe(attrs, &self.p.interner);
-        if let Some(tables) = &self.p.resolved {
-            let mut current = Some(self.module);
-            while let Some(id) = current {
-                let module = &tables.modules[id.0 as usize];
-                if module.deny_unsafe { return true; }
-                current = module.parent;
-            }
-        }
-        denied(&self.p.ast.inner_attrs) || denied(&def.attrs)
+        self.p.resolved.as_ref().is_some_and(|tables| tables.denies_unsafe(self.module))
+            || denied(&self.p.ast.inner_attrs) || denied(&def.attrs)
             || def.body.is_some_and(|b| denied(&self.p.ast.block(b).inner_attrs))
     }
 
@@ -3753,6 +3759,10 @@ impl<'p> Ctx<'p> {
     /// visibility (driver/graph.rs `hash_vis_facts`), so the dirty walk
     /// rechecks this body when a visibility it asked about changes.
     fn check_field_vis(&mut self, a: AdtId, field: Sym, span: Span) {
+        if self.p.adt(a).repr.kind == crate::ty::layout::ReprKind::CUnion {
+            self.errs.push(not_yet("L0602", span, "union field access"));
+            return;
+        }
         let p = self.p;
         // std's own bodies (`Result::map` calling a user constructor
         // passed as a value) reach user items only through generics,
@@ -3975,9 +3985,30 @@ impl<'p> Ctx<'p> {
 
     /// The `fn(params) -> ret` pointer type for a signature.
     fn fn_ptr_ty(&mut self, params: &[Ty], ret: Ty) -> Ty {
+        self.fn_ptr_abi(params, ret, false)
+    }
+
+    // Function item reification, joins and explicit casts must retain the
+    // ABI. Equal input/output types alone do not make pointers compatible.
+    fn callable_is_c(&self, ty: Ty) -> bool {
+        match self.kind(ty) {
+            TyKind::FnPtr(sig) => self.tys.sig(sig).value.extern_c,
+            TyKind::FnDef(def, _) => {
+                if let Some(local) = self.p.local_def(def.hash).filter(|&l| self.p.def_id(l) == def) {
+                    self.p.fn_def(local).qual.abi.is_some()
+                } else {
+                    self.p.native_fn(def).is_some_and(|(_, _, link)| link.extern_c)
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn fn_ptr_abi(&mut self, params: &[Ty], ret: Ty, extern_c: bool) -> Ty {
         let inputs = self.tys.intern_tys(params);
-        let sig =
-            self.tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig::plain(inputs, ret)));
+        let sig = self.tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig {
+            extern_c, ..crate::ty::FnSig::plain(inputs, ret)
+        }));
         self.tys.intern(TyKind::FnPtr(sig))
     }
 
@@ -4777,7 +4808,7 @@ impl<'p> Ctx<'p> {
     /// rolls its bindings back.
     fn fn_item_ptr_unifies(&mut self, item: Ty, ptr: Ty) -> bool {
         let Some((params, ret)) = self.callable_sig(item) else { return false };
-        let fp = self.fn_ptr_ty(&params, ret);
+        let fp = self.fn_ptr_abi(&params, ret, self.callable_is_c(item));
         let snap = self.snapshot_vars();
         if self.unify(fp, ptr) {
             return true;
@@ -9999,6 +10030,7 @@ impl<'p> Ctx<'p> {
                             self.fn_item_ptr_unifies(t, target) && self.coerce_at(t, target, span, Some(*expr))
                         }
                     }
+                    (TyKind::FnPtr(_), TyKind::FnPtr(_)) if self.callable_is_c(t) != self.callable_is_c(target) => false,
                     (TyKind::FnPtr(_), TyKind::FnPtr(_)) => match (self.callable_sig(t), self.callable_sig(target)) {
                         (Some((pa, ra)), Some((pb, rb))) => {
                             if self.has_unbound_deep(target) {
@@ -11016,7 +11048,7 @@ impl<'p> Ctx<'p> {
                     let Some((params, ret)) = self.callable_sig(elt) else {
                         return ERROR;
                     };
-                    let fp = self.fn_ptr_ty(&params, ret);
+                    let fp = self.fn_ptr_abi(&params, ret, self.callable_is_c(elt));
                     // A fn path takes the pointer type (lowering then
                     // makes its trampoline); a constructor or builtin
                     // method item coerces.
@@ -11212,13 +11244,13 @@ impl<'p> Ctx<'p> {
         // signature join as a function pointer.
         if self.reifies(a) || self.reifies(b) || matches!(self.kind(a), TyKind::FnPtr(_)) {
             if let (Some(sa), Some(sb)) = (self.callable_sig(a), self.callable_sig(b))
-                && sa == sb
+                && sa == sb && self.callable_is_c(a) == self.callable_is_c(b)
             {
                 // rustc keeps the earlier side's signature, and the later
                 // one must be a subtype of it (`lub_out`): `if c { stat }
                 // else { tied }` is E0308, the other order joins as tied.
                 let out = self.deep(sa.1);
-                let mut fp = self.fn_ptr_ty(&sa.0, sa.1);
+                let mut fp = self.fn_ptr_abi(&sa.0, sa.1, self.callable_is_c(a));
                 if crate::check::closure::holds_region_slots(&self.p.gx.adt_lifetimes, &self.tys, out)
                     && let (Some(false), Some(true)) = (self.out_tied(a), self.out_tied(b))
                 {
@@ -11229,7 +11261,7 @@ impl<'p> Ctx<'p> {
                     && self.lub_out(a, b) == Some(false)
                     && let Some(st) = crate::check::closure::static_output(&self.p.gx.adt_lifetimes, &mut self.tys, out)
                 {
-                    fp = self.fn_ptr_ty(&sa.0, st);
+                    fp = self.fn_ptr_abi(&sa.0, st, self.callable_is_c(a));
                 }
                 if let Some(be) = be {
                     self.coerce_expr(be, b, fp);
@@ -13187,12 +13219,18 @@ impl<'p> Ctx<'p> {
         let adt = adt.or_else(|| self.local_adt_of(ty_name));
         let adt = adt.or_else(|| self.alias_adt_seg(&segs[segs.len() - 2], span).map(|(a, ..)| a));
         let Some(a) = adt else {
-            self.err(
-                "L0101",
-                span,
-                format!("cannot find type `{}`", crate::intern::source_name(self.name(ty_name))),
-                "Check the spelling.",
+            // For a two-segment value path the unresolved head may be
+            // either a module/crate or an associated item's owner. A
+            // transitive dependency alone does not introduce this name.
+            let name = crate::intern::source_name(self.name(ty_name));
+            let mut diagnostic = Diag::new(
+                "L0101", span, format!("cannot resolve path through `{name}`"),
+                "Check the spelling, imports and direct dependencies.",
             );
+            if segs.len() == 2 {
+                diagnostic.rust_error = Some("E0433");
+            }
+            self.errs.push(diagnostic);
             return None;
         };
         self.adt_assoc(a, ty_name, item, segs, span, std_ty)
@@ -14581,6 +14619,35 @@ impl<'p> Ctx<'p> {
         matches!(self.binding(Namespace::Value, name), BindingRes::Def(def) if matches!(self.p.binding_kind(def), Some(DefsKind::Const | DefsKind::Static)))
     }
 
+    // The provider binds a whole, by-value receiver in slot zero. Its
+    // nominal identity is fixed before the remaining arguments are inferred.
+    #[allow(clippy::too_many_arguments)]
+    fn native_transfer_call(
+        &mut self, e: ExprId, def: crate::def::DefId, receiver: bool, args: &[ExprId], span: Span,
+        expected: Option<Ty>, explicit: &[Option<GenericArg>], supplied: Option<usize>,
+    ) -> Ty {
+        let p = self.p;
+        let (params, ret, generics, _) = p.native_template(def).expect("checked imported transfer");
+        let params = &params[usize::from(receiver)..];
+        let inherited = if let Some(owner) = p.defs.get(def).and_then(|data| data.parent) {
+            let _ = p.sig_of(&mut self.out.reads, owner);
+            p.defs.get(owner).expect("checked transfer owner").generics.params.len()
+        } else { 0 };
+        let _ = p.sig_of(&mut self.out.reads, def);
+        self.check_turbofish_min(generics, inherited, supplied, span);
+        let actual = self.template_args(e, generics, explicit, span);
+        let mut params: Vec<_> = params.iter().map(|&ty| subst(&mut self.tys, ty, &actual)).collect();
+        let ret = subst(&mut self.tys, ret, &actual);
+        let ret = self.callee_ret(ret);
+        self.push_predicates_with(&generics.predicates, &actual, span, &[]);
+        self.normalize_params(&mut params, span);
+        self.expected_output_first(ret, expected, args);
+        self.set_res(e, Res::NativeFn(def));
+        self.check_args(&params, args, span);
+        self.check_native_const_call(Res::NativeFn(def), span);
+        self.normalize_use(ret, span)
+    }
+
     fn call(&mut self, e: ExprId, callee: ExprId, args: &[ExprId], span: Span, expected: Option<Ty>) -> Ty {
         let p = self.p;
         // A callee that names a local (or is not a path at all)
@@ -14598,25 +14665,39 @@ impl<'p> Ctx<'p> {
         // The resolver has already rewritten independent imports to their
         // actual binding. The provider installed the checked signature before
         // body checks; do not search a local function by its hash.
-        if let Expr::Path(segs) = p.ast.expr(callee)
-            && segs.len() == 1 && self.body_item_of(segs[0].name).is_none()
-            && let BindingRes::Def(def) = self.binding(Namespace::Value, segs[0].name)
-            && let Some((params, ret, generics, _)) = p.native_template(def)
-        {
-            let _ = p.sig_of(&mut self.out.reads, def);
-            let explicit = self.explicit_call_args(callee);
-            self.check_turbofish_min(generics, 0, self.path_supplied(callee), span);
-            let actual = self.template_args(e, generics, &explicit, span);
-            let mut params: Vec<_> = params.iter().map(|&ty| subst(&mut self.tys, ty, &actual)).collect();
-            let ret = subst(&mut self.tys, ret, &actual);
-            let ret = self.callee_ret(ret);
-            self.push_predicates_with(&generics.predicates, &actual, span, &[]);
-            self.normalize_params(&mut params, span);
-            self.expected_output_first(ret, expected, args);
-            self.set_res(e, Res::NativeFn(def));
-            self.check_args(&params, args, span);
-            self.check_native_const_call(Res::NativeFn(def), span);
-            return self.normalize_use(ret, span);
+        let template = match p.ast.expr(callee) {
+            Expr::Path(segs) => match segs.as_slice() {
+                [f] if self.body_item_of(f.name).is_none() => match self.binding(Namespace::Value, f.name) {
+                    BindingRes::Def(id) => Some(id),
+                    _ => None,
+                },
+                [ty, member] if !p.imported_methods.is_empty()
+                    && self.body_item_of(ty.name).is_none() => match self.binding(Namespace::Type, ty.name) {
+                    BindingRes::Def(owner) => p.imported_methods.get(&(owner, member.name)).copied(),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(def) = template && p.native_template(def).is_some() {
+            let mut explicit = Vec::new();
+            if let Some(owner) = p.defs.get(def).and_then(|data| data.parent)
+                && let Expr::Path(segs) = p.ast.expr(callee)
+                && let [head, _] = segs.as_slice()
+            {
+                let parent = &p.defs.get(owner).expect("checked transfer owner").generics;
+                if head.has_args() {
+                    explicit = self.explicit_seg_args(head);
+                    if explicit.len() != parent.params.len() {
+                        self.err("L0107", span, "incorrect number of type arguments for the owner",
+                            "Supply the owner's type parameters separately from the function's.");
+                    }
+                }
+                explicit.resize(parent.params.len(), None);
+            }
+            explicit.extend(self.explicit_call_args(callee));
+            return self.native_transfer_call(e, def, false, args, span, expected, &explicit, self.path_supplied(callee));
         }
         if let Expr::Path(segs) = p.ast.expr(callee)
             && segs.len() == 1 && self.body_item_of(segs[0].name).is_none()
@@ -16928,6 +17009,20 @@ impl<'p> Ctx<'p> {
                 _ => None,
             })
             .collect();
+        if !p.imported_methods.is_empty()
+            && let TyKind::Adt(owner, substitutions) = self.tys.kind(rt)
+            && let Some(&def) = p.imported_methods.get(&(owner, name))
+            && p.defs.get(def).is_some_and(|item| item.kind == DefsKind::Method)
+            && let Some(([this, ..], _, _, _)) = p.native_template(def)
+            && matches!(p.tys.kind(*this), TyKind::Adt(subject, _) if subject == owner)
+        {
+            // The reader admits only a positional impl head. Its type
+            // arguments come from this receiver, never the turbofish.
+            let mut aligned: Vec<_> = self.tys.args(substitutions).iter().copied().map(Some).collect();
+            aligned.extend(explicit);
+            let supplied = (!turbofish.is_empty()).then_some(turbofish.len());
+            return self.native_transfer_call(e, def, true, args, name_span, expected, &aligned, supplied);
+        }
         // A call the template check resolved through a trait keeps
         // that trait in every other check of the body (ARCH 4.1):
         // selection on this body's Self type picks the impl, and no
@@ -19757,6 +19852,10 @@ impl<'p> Ctx<'p> {
             self.err("L0102", span, "unknown struct", "Check the struct name.");
             return ERROR;
         };
+        if p.adt(a).repr.kind == crate::ty::layout::ReprKind::CUnion {
+            self.errs.push(not_yet("L0602", span, "union value initialization"));
+            return ERROR;
+        }
         self.set_res(e, Res::Variant(a, v));
         self.check_ne_lit(a, v, span);
         // A generic Adt literal instantiates its parameters from any
@@ -25393,7 +25492,7 @@ impl<'p> Ctx<'p> {
                 && matches!(self.out.expr_res.get(ei), Some(Res::Fn(f)) if *f == template)
                 && let Expr::Call { callee, args } = self.p.ast.expr(e)
                 && args.len() == 1 && matches!(self.p.ast.expr(*callee), Expr::Path(_))
-                && matches!(self.p.fn_info(template).loc, FnLoc::Item(_))
+                && matches!(self.p.fn_info(template).loc, FnLoc::Item(_) | FnLoc::Impl(..))
                 && self.p.fn_shipped_crate(template).is_none()
                 && self.p.gx.fn_templates[template.0 as usize].as_ref().is_some_and(|t|
                     matches!(t.transfer.as_deref(), Some(generics::Transfer::Argument(0))))

@@ -686,6 +686,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     let mut max_errors = 20usize;
     let mut crate_flags = CrateFlags::default();
     let (mut library_name, mut library_metadata, mut library_extra, mut library_cwd) = (None,None,None,None);
+    let mut target_features = Vec::new();
     let (mut library_cfg, mut library_check_cfg, mut library_search) = (Vec::new(),Vec::new(),Vec::new());
     let mut library_external = Vec::new();
     let mut executable_artifacts = false;
@@ -693,6 +694,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     let mut standalone_library = false;
     let mut edition = Edition::default();
     let mut emit_object = false;
+    let mut static_library = false;
     let mut single_codegen_unit = false;
     let mut thin_lto = false;
     let mut executable_test = false;
@@ -732,6 +734,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
             "--lustr-library-metadata" if library_metadata.is_none() => library_metadata = Some(it.next()?.clone()),
             "--lustr-library-extra-filename" if library_extra.is_none() => library_extra = Some(it.next()?.clone()),
             "--lustr-library-cwd" if library_cwd.is_none() => library_cwd = Some(PathBuf::from(it.next()?)),
+            "--lustr-library-target-feature" => target_features.push(it.next()?.clone()),
             "--lustr-library-cfg" => library_cfg.push(it.next()?.clone()),
             "--lustr-library-check-cfg" => library_check_cfg.push(it.next()?.clone()),
             "--lustr-library-search" => library_search.push(PathBuf::from(it.next()?)),
@@ -739,6 +742,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
             "--lustr-executable-artifacts" if !executable_artifacts => executable_artifacts = true,
             "--lustr-edition-2021" if edition == Edition::Rust2024 => edition = Edition::Rust2021,
             "--lustr-emit-object" if !emit_object => emit_object = true,
+            "--lustr-static-library" if !static_library => static_library = true,
             "--lustr-standalone-executable" if !standalone => standalone = true,
             "--lustr-standalone-library" if !standalone => {
                 standalone = true;
@@ -751,6 +755,7 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
             "--lustr-executable-test" if !executable_test && !custom_test => executable_test = true,
             "--lustr-custom-test" if !executable_test && !custom_test => custom_test = true,
             "--lustr-executable-extern" => executable_dependencies.push(ExecutableExtern::parse(it.next()?, it.next()?)?),
+            "--lustr-library-checksum-blake3" if !library_options.checksum_blake3 => library_options.checksum_blake3 = true,
             "--lustr-library-embed-metadata" if library_options.embed_metadata.is_none() => library_options.embed_metadata = Some(rustc_bool(it.next()?)?),
             "--lustr-library-force-warn-unused-crate-dependencies" if !library_options.force_warn_unused_crate_dependencies => library_options.force_warn_unused_crate_dependencies = true,
             "--lustr-library-debug-options" if !library_debug_supplied => {
@@ -803,8 +808,8 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
         return None;
     }
     let library_supplied = library_name.is_some() || library_metadata.is_some() || library_extra.is_some() || library_cwd.is_some()
-        || !library_cfg.is_empty() || !library_check_cfg.is_empty() || !library_search.is_empty() || !library_external.is_empty()
-        || edition != Edition::Rust2024 || emit_object
+        || !target_features.is_empty() || !library_cfg.is_empty() || !library_check_cfg.is_empty() || !library_search.is_empty() || !library_external.is_empty()
+        || edition != Edition::Rust2024 || emit_object || static_library
         || executable_artifacts || standalone || single_codegen_unit || thin_lto || executable_test || custom_test || !executable_dependencies.is_empty()
         || library_debug_supplied || library_opt.is_some() || library_options != LibraryOptions::default();
     if library_supplied && (rustc || release || profile.is_some()) { return None; }
@@ -913,8 +918,8 @@ pub fn parse_args(args: &[String]) -> Option<Invocation> {
     }
     if library_supplied {
         if !executable_artifacts && !executable_dependencies.is_empty() { return None; }
-        let key = LibraryKey {edition, emit_object, crate_name:library_name?, metadata:library_metadata?, extra_filename:library_extra?,
-            source_path:file.clone(), working_directory:library_cwd?, cfg:library_cfg, check_cfg:library_check_cfg, search_paths:library_search, external:library_external,
+        let key = LibraryKey {edition, emit_object, static_library, crate_name:library_name?, metadata:library_metadata?, extra_filename:library_extra?,
+            source_path:file.clone(), working_directory:library_cwd?, target_features, cfg:library_cfg, check_cfg:library_check_cfg, search_paths:library_search, external:library_external,
             executable_dependencies:executable_artifacts.then_some(executable_dependencies),
             standalone, optimization:library_opt.unwrap_or_default(), single_codegen_unit, thin_lto, custom_test,
             sdk_receipt:library_contract::SDK_RECEIPT.into()};
@@ -1059,10 +1064,18 @@ pub fn encode(r: &Request) -> Vec<u8> {
     put_field(&mut out, if s.krate.target_explicit { b"1" } else { b"0" });
     path_field(&mut out, Some(&s.krate.root));
     put_field(&mut out, s.target_triple.as_bytes());
+    // Preserve the legacy frame for baseline requests. Older daemons
+    // reject tag 8 before interpreting any extended request as a baseline.
+    if let Some(key) = &s.library && !key.target_features.is_empty() {
+        put_field(&mut out, b"8");
+        put_field(&mut out, key.target_features.len().to_string().as_bytes());
+        for feature in &key.target_features { put_field(&mut out, feature.as_bytes()); }
+    }
     put_field(&mut out, match &s.library {
         Some(library) if library.standalone && !library.is_executable() => b"7",
         Some(library) if library.standalone => b"5",
         Some(library) if library.custom_test => b"4",
+        Some(library) if library.static_library => b"9",
         Some(library) if library.is_executable() => b"3",
         Some(library) if !library.external.is_empty() => b"6",
         Some(_) => b"1",
@@ -1102,7 +1115,8 @@ pub fn encode(r: &Request) -> Vec<u8> {
             | (u8::from(r.library_options.verify_pure) << 1)
             | (u8::from(r.library_options.metadata_sidecar) << 2)
             | (u8::from(r.library_options.create_out_dir) << 3);
-        put_field(&mut out, &[b"0123456789abcdef"[flags as usize]]);
+        let encoded = [b'1', b"0123456789abcdef"[flags as usize]];
+        put_field(&mut out, if r.library_options.checksum_blake3 { &encoded } else { &encoded[1..] });
         put_field(&mut out,&r.library_options.debug.encode());
         put_field(&mut out,library.optimization.value().as_bytes());
         // Keep previous unit modes byte-for-byte. An older worker rejects
@@ -1161,9 +1175,17 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
     let root = path(get_field(r)?);
     let target_triple = text(get_field(r)?)?;
     let mut library_options = LibraryOptions::default();
-    let library = match get_field(r)?.as_slice() {
-        b"0" => None,
-        mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6" | b"7") => {
+    let mut mode = get_field(r)?;
+    let mut target_features = Vec::new();
+    if mode == b"8" {
+        let count: usize = text(get_field(r)?)?.parse().ok()?;
+        if !(1..=64).contains(&count) { return None; }
+        for _ in 0..count { target_features.push(text(get_field(r)?)?); }
+        mode = get_field(r)?;
+    }
+    let library = match mode.as_slice() {
+        b"0" if target_features.is_empty() => None,
+        mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6" | b"7" | b"9") => {
             let crate_name=text(get_field(r)?)?; let metadata=text(get_field(r)?)?;
             let extra_filename=text(get_field(r)?)?; let sdk_receipt=text(get_field(r)?)?;
             let source_path=path(get_field(r)?); let working_directory=path(get_field(r)?);
@@ -1181,7 +1203,7 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
                 (0..count).map(|_| Some(ExternMetadata { alias: text(get_field(r)?)?, artifact: path(get_field(r)?) }))
                     .collect::<Option<Vec<_>>>()?
             } else { Vec::new() };
-            let executable_dependencies = if matches!(mode, b"3" | b"4" | b"5") {
+            let executable_dependencies = if matches!(mode, b"3" | b"4" | b"5" | b"9") {
                 let count:usize = text(get_field(r)?)?.parse().ok()?;
                 if count > 4096 { return None; }
                 Some((0..count).map(|_| Some(ExecutableExtern {
@@ -1192,6 +1214,10 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
             library_options.embed_metadata=match get_field(r)?.as_slice() {b"-"=>None,b"1"=>Some(true),b"0"=>Some(false),_=>return None};
             let flags = match get_field(r)?.as_slice() {
                 &[c] => (c as char).to_digit(16)?,
+                &[b'1', c] => {
+                    library_options.checksum_blake3 = true;
+                    (c as char).to_digit(16)?
+                }
                 _ => return None,
             };
             library_options.force_warn_unused_crate_dependencies = flags & 1 != 0;
@@ -1213,7 +1239,7 @@ fn read_fields(r: &mut impl BufRead, f: &[&str]) -> Option<Request> {
             let standalone = matches!(mode, b"5" | b"7");
             if custom_test && f[5] != "1" { return None; }
             if standalone && (f[5] == "1" || !manifest.is_empty()) { return None; }
-            let library=LibraryKey{edition,emit_object,crate_name,metadata,extra_filename,source_path,working_directory,cfg,check_cfg,search_paths,external,executable_dependencies,standalone,optimization,single_codegen_unit,thin_lto,custom_test,sdk_receipt};
+            let library=LibraryKey{edition,emit_object,static_library:mode == b"9",crate_name,metadata,extra_filename,source_path,working_directory,target_features,cfg,check_cfg,search_paths,external,executable_dependencies,standalone,optimization,single_codegen_unit,thin_lto,custom_test,sdk_receipt};
             if !library.valid() || !library.valid_output(&out, f[0] == "check", library_options) || library.source_path!=file
                 || target_triple!=library_contract::TARGET || target_kind!=library.target_kind()
                 || !library.matches_target_name(&target_name) || !matches!(f[0], "build" | "check") {return None;}
@@ -2189,10 +2215,10 @@ mod tests {
     fn wire_preserves_all_library_dependencies_and_rejects_alias_collisions() {
         let mut req = compile_req(&["check", "/tmp/x/lib.rs", "-o", "/tmp/x/libconsumer-h.rmeta", "--lib"]);
         let key = LibraryKey {
-            edition: Edition::Rust2024, emit_object: false,
+            edition: Edition::Rust2024, emit_object: false, static_library: false,
             crate_name: "consumer".into(), metadata: "h".into(), extra_filename: "-h".into(),
             source_path: req.file.clone(), working_directory: PathBuf::from("/tmp/x"),
-            cfg: Vec::new(), check_cfg: Vec::new(), search_paths: Vec::new(),
+            target_features: Vec::new(), cfg: Vec::new(), check_cfg: Vec::new(), search_paths: Vec::new(),
             external: vec![ExternMetadata::parse("alpha=/tmp/x/liba-h.rmeta").unwrap(),
                            ExternMetadata::parse("zebra=/tmp/x/libz-h.rmeta").unwrap()],
             executable_dependencies: None, standalone: false, optimization: OptLevel::None,
@@ -2205,10 +2231,12 @@ mod tests {
             for warn in [false, true] {
                 req.library_options.verify_pure = verify;
                 req.library_options.force_warn_unused_crate_dependencies = warn;
-                let back = read_request(&mut std::io::Cursor::new(encode(&req))).unwrap();
-                assert_eq!(back.session, req.session);
-                assert_eq!(back.library_options.verify_pure, verify);
-                assert_eq!(back.library_options.force_warn_unused_crate_dependencies, warn);
+                for checksum in [false, true] {
+                    req.library_options.checksum_blake3 = checksum;
+                    let back = read_request(&mut std::io::Cursor::new(encode(&req))).unwrap();
+                    assert_eq!(back.session, req.session);
+                    assert_eq!(back.library_options, req.library_options);
+                }
             }
         }
         let library = req.session.library.as_mut().unwrap();

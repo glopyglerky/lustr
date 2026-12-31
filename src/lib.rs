@@ -6,6 +6,7 @@ mod library_contract;
 mod library_request;
 /// Whether this compiled host implements the bounded public library artifact path.
 pub use library_contract::supported_host as public_library_host_supported;
+pub use library_contract::host_target_features;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Native {

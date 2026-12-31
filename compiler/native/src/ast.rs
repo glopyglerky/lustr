@@ -188,6 +188,14 @@ impl Ast {
     pub fn expr(&self, id: ExprId) -> &Expr {
         &self.exprs[id.0 as usize]
     }
+    /// The reference and backing expression of a byte literal, including
+    /// its optional unsizing cast. Callers check the resolved operation.
+    pub fn byte_literal_view(&self, recv: ExprId) -> Option<(ExprId, ExprId, &ByteBlob)> {
+        let view = if let Expr::Cast { expr, .. } = self.expr(recv) { *expr } else { recv };
+        let Expr::Ref { mutable: false, raw: false, expr } = self.expr(view) else { return None };
+        let Expr::ByteStr(id) = self.expr(*expr) else { return None };
+        Some((view, *expr, self.blobs.get(*id as usize)?))
+    }
     pub fn expr_span(&self, id: ExprId) -> Span {
         self.expr_spans[id.0 as usize]
     }
@@ -467,6 +475,8 @@ pub struct FieldDef {
 #[cfg_attr(test, derive(Debug))]
 #[derive(Clone)]
 pub struct StructDef {
+    /// Named unions share field syntax, but require overlapping storage.
+    pub is_union: bool,
     pub name: Sym,
     pub name_span: Span,
     pub generics: Generics,
@@ -1377,7 +1387,8 @@ impl Shift {
         xs.iter_mut().for_each(|x| *x = self.p(*x));
     }
     fn str_id(&self, x: &mut u32) {
-        *x = x.wrapping_add(self.s);
+        // A bare extern uses a sentinel for the implicit C convention.
+        if *x != u32::MAX { *x = x.wrapping_add(self.s); }
     }
     fn trees(&self, trees: &mut [TokenTree]) {
         for tree in trees {

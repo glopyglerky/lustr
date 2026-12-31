@@ -312,7 +312,43 @@ impl DebugFn {
                     DebugVariant::builtin("Some", 1, Some(value)),
                 ]);
             }
-            TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::BoxDyn) => return self.trait_pointer(function, ty),
+            TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::BoxDyn | CTy::RcDyn) => return self.trait_pointer(function, ty),
+            TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::Rc(_) | CTy::Weak(_)) => {
+                // Each pointer addresses the reference counts, followed by
+                // the aligned payload. Reserve the pointer first for Rc<Node>.
+                let name = ty_name(function.p, &function.body.tys, ty);
+                let id = self.reserve_type(ty, &name);
+                let value = function.body.tys.adt_first_ty_arg(ty).ok_or("missing reference-counted pointee")?;
+                let word = debug_layout(function, USIZE)?;
+                let payload = debug_layout(function, value)?;
+                let record = layout::struct_layout(&[word.clone(), word.clone(), payload.clone()],
+                    Repr { kind: ReprKind::C, ..Repr::default() }).map_err(|_| "invalid count block layout")?;
+                let target = self.push(String::new());
+                let count = self.ty(function, USIZE)?;
+                let base = self.ty(function, value)?;
+                let fields = [
+                    self.field(target, "strong", count, word.size, word.align, record.field_offsets[0]),
+                    self.field(target, "weak", count, word.size, word.align, record.field_offsets[1]),
+                    self.field(target, "value", base, payload.size, payload.align, record.field_offsets[2]),
+                ];
+                self.structure(target, &format!("RcInner<{}>", self.types[&value].1), &record, &fields);
+                let size = debug_layout(function, ty)?.size * 8;
+                self.entries[id] = format!("!DIDerivedType(tag: DW_TAG_pointer_type, name: {}, baseType: !%{target}, size: {size})", quote(&name));
+                return Ok(id);
+            }
+            TyKind::Adt(..) if matches!(cty(&function.body.tys, ty), CTy::Cell(_) | CTy::RefCell(_)) => {
+                let name = ty_name(function.p, &function.body.tys, ty);
+                let value = function.body.tys.adt_first_ty_arg(ty).ok_or("missing cell payload")?;
+                let shape = debug_layout(function, ty)?;
+                if matches!(cty(&function.body.tys, ty), CTy::RefCell(_)) {
+                    return self.aggregate(function, ty, name, &[("borrow".into(), int(IntTy::Isize)), ("value".into(), value)], shape);
+                }
+                let id = self.reserve_type(ty, &name);
+                let base = self.ty(function, value)?;
+                let field = self.field(id, "value", base, shape.size, shape.align, 0);
+                self.structure(id, &name, &shape, &[field]);
+                return Ok(id);
+            }
             TyKind::Adt(..) if let CTy::Sync(kind, _) = cty(&function.body.tys, ty) => {
                 return self.sync_type(function, ty, kind);
             }

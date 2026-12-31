@@ -26,6 +26,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     let mut error_format = None;
     let mut json = None;
     let mut cfg = BTreeSet::new();
+    let mut target_options = Vec::new();
     let mut check_cfg = Vec::new();
     let mut features = BTreeSet::new();
     let mut search_paths = Vec::new();
@@ -88,6 +89,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
             let (key,value) = value.split_once('=')?;
             match key {
                 // Rust resolves -g and the explicit level in argument order.
+                "target-feature" | "target_feature" => target_options.push(value),
                 "debuginfo" => options.debug.info = DebugInfo::parse(value)?,
                 "split-debuginfo" => options.debug.split = SplitDebug::parse(value)?,
                 "strip" => options.debug.strip = Strip::parse(value)?,
@@ -96,7 +98,9 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
             }
         } else if arg == "-Z" || arg.starts_with("-Z") {
             let value = if arg == "-Z" { i += 1; args.get(i)?.to_str()? } else { &arg[2..] };
-            if value == "unstable-options" && !unstable_options {
+            if value == "checksum-hash-algorithm=blake3" {
+                options.checksum_blake3 = true;
+            } else if value == "unstable-options" && !unstable_options {
                 unstable_options = true;
             } else {
                 let setting = match value.strip_prefix("embed-metadata=")? {
@@ -138,7 +142,9 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
     let custom_test = custom_test && !test;
     let test_target = test || custom_test;
     let library = matches!(kind.as_deref(), Some("lib" | "rlib"));
-    let binary = matches!(kind.as_deref(), None | Some("bin"));
+    let static_library = kind.as_deref() == Some("staticlib");
+    if static_library && test_target { return None; }
+    let binary = static_library || matches!(kind.as_deref(), None | Some("bin"));
     if !(library || binary) || (test_target && library) || (allow_dead_code_pub_in_binary && !test_target)
         || target.as_deref().is_some_and(|v| v != TARGET) { return None; }
     let edition = match edition.as_deref()? {
@@ -160,7 +166,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         && (library || emit_object || !externs.is_empty()
             || (edition == Edition::Rust2021 && (output_file.is_some() || !emits.is_empty())) || name.is_some() || out_dir.is_some() || explicit_emit_path
             || (output_file.is_some() && emits == ["metadata"]));
-    if (unstable_options && !standalone) || ((unstable_options || options.embed_metadata.is_some())
+    if (unstable_options && !standalone) || ((unstable_options || options.checksum_blake3 || options.embed_metadata.is_some())
         && std::env::var_os("RUSTC_BOOTSTRAP").is_some_and(|value| value == "-1")) {
         return None;
     }
@@ -259,7 +265,8 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         if dependencies.windows(2).any(|pair| pair[0].alias == pair[1].alias) { return None; }
         (dependencies, None)
     };
-    let context = LibraryKey { edition, emit_object, crate_name:name, metadata, extra_filename, source_path,
+    let target_features = crate::library_contract::host_target_features(target_options)?;
+    let context = LibraryKey { target_features, edition, emit_object, static_library, crate_name:name, metadata, extra_filename, source_path,
         working_directory: std::env::current_dir().ok()?, cfg: cfg.into_iter().collect(), check_cfg, search_paths, external, executable_dependencies,
         standalone, optimization, single_codegen_unit, thin_lto, custom_test, sdk_receipt:SDK_RECEIPT.into() };
     if test && panic != "panic=unwind" { return None; }
@@ -287,6 +294,8 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         native.push(if binary { "--lustr-standalone-executable" } else { "--lustr-standalone-library" }.into());
         if options.metadata_sidecar { native.push("--lustr-metadata-sidecar".into()); }
         if options.create_out_dir { native.push("--lustr-create-out-dir".into()); }
+    } else if static_library {
+        native.extend(["--lib".into(), "--lustr-static-library".into()]);
     } else if binary {
         let target = std::env::var("CARGO_BIN_NAME").unwrap_or_else(|_| context.crate_name.clone());
         if !context.matches_target_name(&target) { return None; }
@@ -335,6 +344,9 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         return None;
     }
     if cargo_json { native.push("--json".into()); }
+    if options.checksum_blake3 {
+        native.push("--lustr-library-checksum-blake3".into());
+    }
     if let Some(embed) = options.embed_metadata {
         native.extend(["--lustr-library-embed-metadata".into(),if embed {"yes"} else {"no"}.into()]);
     }
@@ -354,6 +366,7 @@ pub(crate) fn parse(args: &[OsString], invalid_metadata_option: &mut bool) -> Op
         ("--lustr-library-cwd",context.working_directory.to_str()?)] {
         native.extend([flag.into(),value.into()]);
     }
+    for feature in context.target_features { native.extend(["--lustr-library-target-feature".into(),feature]); }
     for cfg in context.cfg { native.extend(["--lustr-library-cfg".into(),cfg]); }
     for cfg in context.check_cfg { native.extend(["--lustr-library-check-cfg".into(),cfg]); }
     for path in context.search_paths { native.extend(["--lustr-library-search".into(),path.to_str()?.into()]); }
@@ -418,6 +431,27 @@ mod tests {
         request.args.windows(2)
             .find(|pair| pair[0] == "--lustr-library-debug-options")
             .map_or(*b"000", |pair| pair[1].as_bytes().try_into().unwrap())
+    }
+
+    #[test]
+    fn native_target_features_respect_order_and_keep_the_required_abi() {
+        let args = request("dep-info,link", &["-Ctarget-feature=+aes,+avx2", "--codegen", "target-feature=-sse4.2"]).unwrap().args;
+        let enabled: Vec<_> = args.windows(2).filter(|pair| pair[0] == "--lustr-library-target-feature")
+            .map(|pair| pair[1].as_str()).collect();
+        assert_eq!(enabled, ["aes", "sse3", "sse4.1", "ssse3"]);
+        for flag in ["-sse", "-sse2", "-fxsr", "-x87", "avx2", "+unknown", "+aes,", "+aes,-", ""] {
+            assert!(request("dep-info,link", &[&format!("-Ctarget-feature={flag}")]).is_none());
+        }
+    }
+
+    #[test]
+    fn checksums_are_explicit_output_options() {
+        let emit = "dep-info,link";
+        for flags in [vec!["-Zchecksum-hash-algorithm=blake3"], vec!["-Z", "checksum-hash-algorithm=blake3"]] {
+            assert!(request(emit, &flags).unwrap().args.iter().any(|a| a == "--lustr-library-checksum-blake3"));
+        }
+        assert!(!request(emit, &[]).unwrap().args.iter().any(|a| a == "--lustr-library-checksum-blake3"));
+        assert!(request(emit, &["-Zchecksum-hash-algorithm=invalid"]).is_none());
     }
 
     #[test]

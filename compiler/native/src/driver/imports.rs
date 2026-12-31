@@ -94,6 +94,8 @@ impl ScalarConstant {
 /// generation equality even when its entire signature is unchanged.
 #[derive(PartialEq, Eq)]
 pub struct TransferDefinition {
+    pub has_receiver: bool,
+    pub owner: Option<def::DefPathHash>,
     pub module: Option<(String, def::DefPathHash, bool)>,
     pub name: String,
     pub hash: def::DefPathHash,
@@ -103,13 +105,14 @@ pub struct TransferDefinition {
     pub transfer: crate::check::generics::Transfer,
 }
 
-/// A nominal type with default representation. Order, names and exact
+/// A nominal type with its checked representation. Order, names and exact
 /// scalar identities all participate in the retained declaration generation.
 #[derive(PartialEq, Eq)]
 pub struct RecordDefinition {
+    pub layout: RecordLayout,
     pub constructor: Option<StructCtor>,
-    /// Unit enums keep their original variant order.
-    pub variants: Option<Vec<String>>,
+    /// Variants and their fields retain the original declaration order.
+    pub variants: Option<Vec<VariantDefinition<String>>>,
     pub module: Option<(String, def::DefPathHash, bool)>,
     pub name: String,
     pub hash: def::DefPathHash,
@@ -122,7 +125,7 @@ pub struct RecordDefinition {
 
 #[path = "field_type.rs"]
 mod field_type;
-pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, TraitSubject, linear_transfer};
+pub use field_type::{RecordLayout, ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, TraitSubject, VariantDefinition, linear_transfer};
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a
 /// shared reference. A missing implementation is itself a fact.
@@ -185,6 +188,7 @@ pub struct TraitImplementation {
 
 #[derive(PartialEq, Eq)]
 pub struct ScalarFunction {
+    pub extern_c: bool,
     pub module: Option<(String, def::DefPathHash, bool)>,
     pub const_body: Option<ty::defs::ScalarBody>,
     pub name: String,

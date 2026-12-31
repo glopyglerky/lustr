@@ -789,9 +789,19 @@ pub fn lex(src: &str, file: FileId, base: u32, interner: &Interner) -> Result<Le
     while i < b.len() {
         let c = b[i];
         let start = i;
-        if c.is_ascii_whitespace() {
+        // Rust tokens are separated by Unicode Pattern_White_Space.
+        // ASCII's is_ascii_whitespace omits vertical tab. Unicode's
+        // is_whitespace would accept other characters, including NBSP.
+        if matches!(c, b' ' | b'\t'..=b'\r') {
             i += 1;
             continue;
+        }
+        if matches!(c, 0xc2 | 0xe2) {
+            let ch = src[i..].chars().next().unwrap();
+            if matches!(ch, '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}') {
+                i += ch.len_utf8();
+                continue;
+            }
         }
         if c == b'/' && b.get(i + 1) == Some(&b'/') {
             while i < b.len() && b[i] != b'\n' {
@@ -1269,15 +1279,21 @@ pub fn decode_byte_str(text: &str) -> Option<Vec<u8>> {
 fn byte_str_tok(strings: &mut Vec<String>, text: &str) -> Option<Tok> {
     let i = push_text(strings, text);
     let t = &strings[i as usize];
-    let ok = if t.starts_with('c') { c_str_ok(t) } else { decode_byte_str(t).is_some() };
+    let ok = if t.starts_with('c') { visit_c_string(t, |_| {}) } else { decode_byte_str(t).is_some() };
     ok.then_some(Tok::ByteStr(i))
 }
 
-/// True when a C string literal's text (`c".."`, `cr#".."#`) is one rustc
-/// accepts: known escapes (bytes up to `\xFF`, `\u{..}`) and no NUL.
-fn c_str_ok(text: &str) -> bool {
-    if text.starts_with("cr") {
-        return !text.contains('\0');
+/// Validate and visit the payload, excluding the trailing NUL. The
+/// lexer uses an empty sink, including in macro input. A byte projection
+/// can then fill its single literal blob without a UTF-8 round trip.
+pub(crate) fn visit_c_string(text: &str, mut emit: impl FnMut(u8)) -> bool {
+    if let Some(rest) = text.strip_prefix("cr") {
+        let hashes = rest.bytes().take_while(|&c| c == b'#').count();
+        let Some(inner) = rest[hashes..].strip_prefix('"')
+            .and_then(|body| body.strip_suffix(&format!("\"{}", "#".repeat(hashes)))) else { return false; };
+        if inner.contains('\0') { return false; }
+        inner.bytes().for_each(emit);
+        return true;
     }
     let Some(inner) = text.strip_prefix("c\"").and_then(|t| t.strip_suffix('"')) else { return false };
     let b = inner.as_bytes();
@@ -1288,23 +1304,35 @@ fn c_str_ok(text: &str) -> bool {
             b'\\' => match b.get(i + 1) {
                 Some(b'\n') => {
                     i += 2;
-                    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r') {
-                        i += 1;
-                    }
+                    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r') { i += 1; }
                 }
                 Some(b'x') => match inner.get(i + 2..i + 4).and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                    Some(v) if v != 0 && inner.as_bytes()[i + 2].is_ascii_hexdigit() => i += 4,
+                    Some(v) if v != 0 && b[i + 2].is_ascii_hexdigit() => { emit(v); i += 4; }
                     _ => return false,
                 },
                 _ => match lex_escape(inner, &mut i) {
-                    Some(c) if c != '\0' => {}
+                    Some(c) if c != '\0' => c.encode_utf8(&mut [0; 4]).bytes().for_each(&mut emit),
                     _ => return false,
                 },
             },
-            _ => i += 1,
+            v => { emit(v); i += 1; }
         }
     }
     true
+}
+
+#[test]
+fn c_string_payload_and_validation_agree() {
+    let decode = |s| {
+        let mut bytes = Vec::new();
+        visit_c_string(s, |b| bytes.push(b)).then_some(bytes)
+    };
+    assert_eq!(decode(r#"c"中\xff\u{1F600}""#).unwrap(), b"\xe4\xb8\xad\xff\xf0\x9f\x98\x80");
+    assert_eq!(decode("cr#\"a\\nb\"#").unwrap(), b"a\\nb");
+    assert_eq!(decode("c\"a\\\n  b\"").unwrap(), b"ab");
+    for s in [r#"c"\0""#, r#"c"\x00""#, r#"c"\u{0}""#, "cr\"a\0b\""] {
+        assert_eq!(decode(s), None);
+    }
 }
 
 /// If a raw string opening (`#` run plus `"`) starts at `i`, returns the `#` count.
@@ -1450,6 +1478,19 @@ fn lex_escape(src: &str, i: &mut usize) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pattern_whitespace_preserves_byte_spans() {
+        let interner = Interner::default();
+        for space in " \t\n\x0b\x0c\r\u{85}\u{200e}\u{200f}\u{2028}\u{2029}".chars() {
+            let text = format!("let{space}x");
+            let tokens = lex(&text, FileId(1), 7, &interner).unwrap().tokens;
+            assert_eq!(tokens[1].span.lo, 10 + space.len_utf8() as u32);
+        }
+        for invalid in ['\u{a0}', '\u{2003}', '\u{200b}'] {
+            assert!(lex(&format!("let{invalid}x"), FileId(1), 7, &interner).is_err());
+        }
+    }
 
     /// A packed stream unpacks to the same tokens and strings, spans that jump back (a macro
     /// call's tokens) and another file and context included.

@@ -6,11 +6,12 @@ use lustr_metadata_encoder::{Sdk, SdkDependency};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path};
 
 pub fn open(receipt: &Path, sysroot: &Path) -> Result<Sdk, String> {
     let bytes = fs::read(receipt).map_err(|e| format!("read metadata SDK receipt: {e}"))?;
-    open_bytes(&bytes, sysroot)
+    open_bytes(&bytes, sysroot, false)
 }
 
 /// Bind the same receipt bytes that supply the immutable SDK facts. A caller
@@ -21,7 +22,7 @@ pub fn open_bound(receipt: &Path, sysroot: &Path, expected_sha256: &str) -> Resu
     if <[u8; 32]>::from(Sha256::digest(&bytes)) != expected {
         return Err("SDK construction receipt differs from its reviewed exact identity".into());
     }
-    open_bytes(&bytes, sysroot)
+    open_bytes(&bytes, sysroot, true)
 }
 
 pub const STANDARD_RECEIPT_PATH: &str = "lib/lustr-metadata/standard-sdk-receipt.json";
@@ -64,11 +65,12 @@ pub fn open_standard(receipt: &Path) -> Result<Sdk, String> {
     Sdk::from_standard_facts(string(&value, "cfg_version")?.into(), dependencies, Sha256::digest(&bytes).into())
 }
 
-fn open_bytes(bytes: &[u8], sysroot: &Path) -> Result<Sdk, String> {
+fn open_bytes(bytes: &[u8], sysroot: &Path, pinned: bool) -> Result<Sdk, String> {
     let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("decode metadata SDK receipt: {e}"))?;
+    let target = lustr_metadata_encoder::MetadataTarget::from_triple(string(&value, "target")?)
+        .ok_or("metadata SDK target has no represented adapter")?;
     if string(&value, "schema")? != "lustr-native-metadata-sdk-v1"
         || string(&value, "rust_revision")? != lustr_metadata_encoder::RUST_REVISION
-        || string(&value, "target")? != lustr_metadata_encoder::TARGET
         || value.get("metadata_version").and_then(Value::as_u64) != Some(12)
     {
         return Err("metadata SDK receipt identity differs from the declared source/target/schema".into());
@@ -116,9 +118,15 @@ fn open_bytes(bytes: &[u8], sysroot: &Path) -> Result<Sdk, String> {
         {
             return Err("metadata SDK extra filename is malformed".into());
         }
-        let artifact = read_artifact(dep, "artifact", &sysroot, &name, &extra_filename, "rmeta")?;
-        let link_artifact = read_artifact(dep, "link_artifact", &sysroot, &name, &extra_filename, "rlib")?;
-        if !link_artifact.starts_with(b"!<arch>\n") {
+        let keep = match (name.as_str(), pinned) {
+            ("core", true) => Keep::Windows,
+            ("core", false) => Keep::Whole,
+            _ => Keep::Header,
+        };
+        let metadata = read_artifact(dep, "artifact", &sysroot, target, &name, &extra_filename, "rmeta", keep)?;
+        let artifact = &metadata.head;
+        let link_artifact = read_artifact(dep, "link_artifact", &sysroot, target, &name, &extra_filename, "rlib", Keep::Header)?;
+        if !link_artifact.head.starts_with(b"!<arch>\n") {
             return Err("metadata SDK link artifact is not its original archive".into());
         }
         // Original metadata v12 places the semantic hash after its two
@@ -129,21 +137,69 @@ fn open_bytes(bytes: &[u8], sysroot: &Path) -> Result<Sdk, String> {
         }
         let root = u64::from_le_bytes(artifact[8..16].try_into().unwrap());
         let unhashed = u64::from_le_bytes(artifact[16..24].try_into().unwrap());
-        if root < 40 || root >= unhashed || unhashed >= artifact.len() as u64 {
+        if root < 40 || root >= unhashed || unhashed >= metadata.len as u64 {
             return Err("metadata SDK metadata root positions are invalid".into());
         }
         if name == "core" {
-            core_metadata = Some(artifact);
+            core_metadata = Some(metadata);
         }
         dependencies.push(SdkDependency { name, hash, host_hash, kind: kind as u8, is_private, extra_filename });
     }
-    let sdk = Sdk::from_facts(cfg_version, dependencies, Sha256::digest(bytes).into())?;
-    Ok(sdk.with_core_metadata(core_metadata.as_deref().ok_or("verified core metadata is missing")?))
+    let sdk = Sdk::from_target_facts(target, cfg_version, dependencies, Sha256::digest(bytes).into())?;
+    let core = core_metadata.ok_or("verified core metadata is missing")?;
+    if pinned {
+        sdk.with_core_windows(&core.head, &core.tail, core.len)
+    } else {
+        sdk.with_core_metadata_checked(&core.head)
+    }
 }
-fn read_artifact(dep: &Value, field: &str, sysroot: &Path, name: &str, suffix: &str, extension: &str) -> Result<Vec<u8>, String> {
+
+enum Keep { Header, Windows, Whole }
+struct Artifact {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    len: usize,
+}
+
+/// Hash the exact stream that supplies the decoder. In the installed v12
+/// SDK, the header and lang items fit in the first block and the root in
+/// the last. Never reopen a path after authenticating its contents.
+fn authenticate(mut file: impl Read, size: usize, expected: [u8; 32], keep: Keep) -> Result<Artifact, String> {
+    const BLOCK: usize = 64 * 1024;
+    let head_len = match keep {
+        Keep::Header => size.min(40),
+        Keep::Windows => size.min(BLOCK),
+        Keep::Whole => size,
+    };
+    let tail_start = if matches!(keep, Keep::Windows) { size.saturating_sub(BLOCK) } else { size };
+    let mut head = Vec::with_capacity(head_len.min(BLOCK));
+    let mut tail = Vec::with_capacity(size - tail_start);
+    let mut scratch = vec![0; BLOCK];
+    let mut hash = Sha256::new();
+    let mut len = 0usize;
+    let changed = "metadata SDK artifact differs from its construction receipt";
+    loop {
+        let n = match file.read(&mut scratch) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("read metadata SDK artifact: {e}")),
+        };
+        if n > size - len { return Err(changed.into()); }
+        let chunk = &scratch[..n];
+        hash.update(chunk);
+        head.extend_from_slice(&chunk[..n.min(head_len.saturating_sub(len))]);
+        tail.extend_from_slice(&chunk[n.min(tail_start.saturating_sub(len))..]);
+        len += n;
+    }
+    if len != size || <[u8; 32]>::from(hash.finalize()) != expected { return Err(changed.into()); }
+    Ok(Artifact { head, tail, len })
+}
+
+fn read_artifact(dep: &Value, field: &str, sysroot: &Path, target: lustr_metadata_encoder::MetadataTarget, name: &str, suffix: &str, extension: &str, keep: Keep) -> Result<Artifact, String> {
     let artifact = dep.get(field).ok_or_else(|| format!("metadata SDK dependency {field} is absent"))?;
     let relative = Path::new(string(artifact, "path")?);
-    let expected = format!("lib/rustlib/{}/lib/lib{name}{suffix}.{extension}", lustr_metadata_encoder::TARGET);
+    let expected = format!("lib/rustlib/{}/lib/lib{name}{suffix}.{extension}", target.triple());
     if relative != Path::new(&expected) || relative.is_absolute() || relative.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err("metadata SDK artifact path does not identify the declared dependency below its root".into());
     }
@@ -151,13 +207,10 @@ fn read_artifact(dep: &Value, field: &str, sysroot: &Path, name: &str, suffix: &
     if !path.starts_with(sysroot) {
         return Err("metadata SDK artifact escapes its root".into());
     }
-    let contents = fs::read(&path).map_err(|e| format!("read metadata SDK artifact: {e}"))?;
-    if artifact.get("size").and_then(Value::as_u64) != Some(contents.len() as u64)
-        || hex::<32>(string(artifact, "sha256")?)? != <[u8; 32]>::from(Sha256::digest(&contents))
-    {
-        return Err("metadata SDK artifact differs from its construction receipt".into());
-    }
-    Ok(contents)
+    let size = artifact.get("size").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok())
+        .ok_or("metadata SDK artifact size is absent or malformed")?;
+    let file = fs::File::open(&path).map_err(|e| format!("open metadata SDK artifact: {e}"))?;
+    authenticate(file, size, hex::<32>(string(artifact, "sha256")?)?, keep)
 }
 
 fn string<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
@@ -174,4 +227,52 @@ fn hex<const N: usize>(value: &str) -> Result<[u8; N], String> {
         *out = decode(pair[0]) * 16 + decode(pair[1]);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fragmented<'a> {
+        bytes: &'a [u8],
+        interrupted: bool,
+    }
+
+    impl Read for Fragmented<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            let n = buf.len().min(1973);
+            self.bytes.read(&mut buf[..n])
+        }
+    }
+
+    #[test]
+    fn authenticated_windows_keep_exact_absolute_byte_ranges() {
+        for len in [0usize, 1, 40, 65535, 65536, 65537, 131072, 262149] {
+            let bytes = (0..len).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+            let digest = Sha256::digest(&bytes).into();
+            let read = |keep| authenticate(Fragmented { bytes: &bytes, interrupted: false }, len, digest, keep).unwrap();
+            let parts = read(Keep::Windows);
+            assert_eq!(parts.len, len);
+            assert_eq!(parts.head, bytes[..len.min(65536)]);
+            assert_eq!(parts.tail, bytes[len.saturating_sub(65536)..]);
+            assert_eq!(read(Keep::Whole).head, bytes);
+            assert_eq!(read(Keep::Header).head, bytes[..len.min(40)]);
+        }
+    }
+
+    #[test]
+    fn rejects_unretained_mutation_and_size_mismatch() {
+        let mut bytes = vec![42; 196608];
+        let digest = Sha256::digest(&bytes).into();
+        for keep in [Keep::Windows, Keep::Header, Keep::Whole] {
+            assert!(authenticate(&bytes[..], bytes.len() - 1, digest, keep).is_err());
+        }
+        assert!(authenticate(&bytes[..], bytes.len() + 1, digest, Keep::Windows).is_err());
+        bytes[95000] ^= 1;
+        assert!(authenticate(&bytes[..], bytes.len(), digest, Keep::Windows).is_err());
+    }
 }
