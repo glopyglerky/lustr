@@ -118,7 +118,13 @@ fn size_bound(cx: &mut Context, target: usize, family: &ProjectionFamily) {
 }
 
 fn default_repr(cx: &mut Context, seed: u64) {
-    cx.opaque.emit_raw_bytes(&[0; 5]);
+    record_repr(cx, seed, crate::RecordLayout::Rust);
+}
+
+fn record_repr(cx: &mut Context, seed: u64, layout: crate::RecordLayout) {
+    // rustc_abi::ReprOptions, ReprFlags::IS_C. No integer tag, explicit
+    // alignment, packing or scalable vector. See source-slices.json.
+    cx.opaque.emit_raw_bytes(&[0, 0, 0, u8::from(layout != crate::RecordLayout::Rust), 0]);
     cx.opaque.emit_raw_bytes(&seed.to_le_bytes());
 }
 
@@ -190,8 +196,10 @@ fn record_header(cx: &mut Context, id: u32, record: &Record, seed: u64, parent: 
     }
     cx.opaque.emit_raw_bytes(&[0, 0]); // Untainted, exhaustive.
     // IS_STRUCT | HAS_CTOR
-    cx.opaque.emit_raw_bytes(&[if record.constructor.is_some() { 12 } else { 4 }, 0]);
-    default_repr(cx, seed);
+    let flags = if record.layout == crate::RecordLayout::CUnion { 2 }
+        else if record.constructor.is_some() { 12 } else { 4 };
+    cx.opaque.emit_raw_bytes(&[flags, 0]);
+    record_repr(cx, seed, record.layout);
     cx.opaque.emit_usize(record.parameters.len());
 }
 
@@ -415,13 +423,13 @@ pub(super) fn encode_records(
             children.push(id);
             0
         };
-        let kind = if record.variants.is_some() { 4 } else { 2 };
+        let kind = if record.variants.is_some() { 4 } else if record.layout == crate::RecordLayout::CUnion { 3 } else { 2 };
         named(id, parent, kind, hash, &record.definition).write_attributes(cx, 0, &record.docs, record.must_use);
         public(cx, id);
         cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
         type_parameters(cx, sdk, path_map, id, hash, &record.parameters, true, None)?;
         let seed = root.wrapping_mul(3).wrapping_add(hash);
-        cx.fact("repr_options", index, |cx| default_repr(cx, seed));
+        cx.fact("repr_options", index, |cx| record_repr(cx, seed, record.layout));
         if let Some(variants) = &record.variants {
             // The inline AdtDef and the query tables use the same relative
             // discriminants, constructor slots and declaration-order fields.

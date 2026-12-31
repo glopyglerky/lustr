@@ -456,6 +456,33 @@ fn public_debug_options_round_trip_without_enabling_linked_debug() {
 }
 
 #[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+fn library_wire_rejects_noncanonical_feature_closures() {
+    use transport_protocol::library_contract::host_target_features;
+    let args: Vec<_> = [
+        "check", "/native-transport/source.rs", "--lib", "--target", "x86_64-unknown-linux-gnu",
+        "-o", "/native-transport/libpeer-wire.rmeta", "--lustr-library-name", "peer",
+        "--lustr-library-cwd", "/native-transport", "--lustr-library-metadata", "wire",
+        "--lustr-library-extra-filename", "-wire",
+    ].into_iter().map(str::to_owned).collect();
+    let Some(transport_protocol::Invocation::Compile { mut req, .. }) = transport_protocol::parse_args(&args)
+        else { panic!("expected native library request") };
+    let mut send = |features: Vec<String>| {
+        req.session.library.as_mut().unwrap().target_features = features;
+        transport_protocol::read_request(&mut std::io::Cursor::new(transport_protocol::encode(&req)))
+    };
+    let features = host_target_features(["+avx2,+aes"]).unwrap();
+    let reply = send(features.clone()).unwrap();
+    assert_eq!(reply.session.library.unwrap().target_features, features);
+    for invalid in [&["aes", "aes"][..], &["sha", "aes"], &["avx2"], &["sse2"], &["unknown"], &["-aes"]] {
+        assert!(send(invalid.iter().map(|s| s.to_string()).collect()).is_err(), "{invalid:?}");
+    }
+    for invalid in ["-sse", "-sse2", "-fxsr", "aes", "+", "+unknown", "+aes,"] {
+        assert!(host_target_features([invalid]).is_none(), "{invalid}");
+    }
+}
+
+#[test]
 fn transport_peer_consumes_and_validates_the_actual_encoded_request() {
     use std::io::Cursor;
     let args: Vec<String> = ["build", "/native-transport/source.rs", "-o", "/native-transport/output"]
@@ -10320,6 +10347,26 @@ impl<T> Checked<T> {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[test]
 #[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_all_stable_x86_feature_implications_match_sdk() {
+    let f = Fixture::new("target-feature-closure");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    for &(feature, _) in transport_protocol::library_contract::X86_FEATURES {
+        let mut cases = vec![vec![format!("-Ctarget-feature=+{feature}")]];
+        if !matches!(feature, "sse" | "sse2" | "fxsr") {
+            cases.push(vec![format!("-Ctarget-feature=+{feature},+avx512vl"), format!("-Ctarget-feature=-{feature}")]);
+        }
+        for (case, flags) in cases.iter().enumerate() {
+            let get = |lane: &str, command: &mut Command| f.succeeds(&format!("{lane}-{feature}-{case}"),
+                command.current_dir(&f.root).env_remove("LD_LIBRARY_PATH").arg("--print=cfg").args(flags)).stdout;
+            assert_eq!(get("native", f.command("rustc").env("LUSTR_DENY_RUST_DRIVER", "1")),
+                get("sdk", &mut Command::new(&oracle)), "{flags:?}");
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
 fn cargo_native_target_features_match_discovery_and_invalidate_consumers() {
     let f = Fixture::new("target-features");
     let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
@@ -10357,4 +10404,43 @@ pub fn value() -> u64 { 7 }
             .env("CARGO_ENCODED_RUSTFLAGS", format!("-Ctarget-feature={flags}")));
         assert_eq!(out.stdout, expected.as_bytes());
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_c_union_layout_and_metadata_follow_field_edits() {
+    let f = Fixture::new("union-abi");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "model/src/lib.rs";
+    let provider = r#"#![no_std]
+#[repr(C)]
+pub union Word { pub bytes: [u8; 8], pub integer: u64 }
+#[repr(C)]
+pub struct Frame { pub header: u8, pub payload: Word }
+pub fn bytes() -> usize { core::mem::size_of::<Word>() }
+pub fn alignment() -> usize { core::mem::align_of::<Frame>() }
+"#;
+    let main = f.source("src/main.rs", r#"use model::{Frame, Word};
+fn main() {
+    let a = core::mem::size_of::<Word>();
+    let b = core::mem::align_of::<Word>();
+    let c = core::mem::size_of::<Frame>();
+    assert_eq!(model::bytes(), a);
+    assert_eq!(model::alignment(), b);
+    println!("{} {} {}", a, b, c);
+}
+"#);
+    let exe = f.root.join("target/debug/calls");
+    for (phase, count, expected) in [
+        ("initial", 8, "8 8 16\n"), ("edited", 12, "16 8 24\n"), ("repair", 8, "8 8 16\n")
+    ] {
+        f.source(path, &provider.replace("[u8; 8]", &format!("[u8; {count}]")));
+        f.compare_library_readers(phase, "model", "model", &main, &exe, expected.as_bytes());
+    }
+    f.source(path, "#![no_std]\npub struct Token(pub u64);\n#[repr(C)] pub union Bad { pub token: Token }\n");
+    let rejected = f.invoke("non-copy", f.native_cargo().args(["check", "--offline", "-p", "model"]));
+    assert_eq!(rejected.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("a union field must implement Copy"));
 }

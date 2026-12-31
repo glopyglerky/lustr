@@ -938,6 +938,7 @@ fn syntax(span: Span, msg: impl Into<String>) -> Diag {
 fn item_kind_plural(kind: &ItemKind) -> &'static str {
     match kind {
         ItemKind::Fn(_) => "functions",
+        ItemKind::Struct(s) if s.is_union => "unions",
         ItemKind::Struct(_) => "structs",
         ItemKind::Enum(_) => "enums",
         ItemKind::Union(_) => "unions",
@@ -2251,13 +2252,18 @@ impl<'a> Parser<'a> {
             _ if qual.is_const => return Err(not_yet(C_CONST, start, "const and static items")),
             _ if qual.is_async => return Err(async_error(start)),
             _ if qual.is_unsafe => return Err(unsafe_error(start)),
-            Tok::Ident(_, _) if self.cfg_syntax && self.at_ident("union") && matches!(self.peek_at(1), Tok::Ident(_, _)) => {
+            Tok::Ident(_, _) if !has_qual && self.at_ident("union") && matches!(self.peek_at(1), Tok::Ident(_, _)) => {
                 self.bump(); // `union`
                 let (name, name_span) = self.ident()?;
                 let generics = self.generics(true)?;
                 let where_clause = self.where_clause()?;
                 let fields = self.fields()?;
+                if !self.cfg_syntax && (fields.is_empty() || !generics.params.is_empty()
+                    || !where_clause.preds.is_empty() || !derives.is_empty()) {
+                    return Err(not_yet(C_TY, start, "empty, generic or derived unions"));
+                }
                 ItemKind::Struct(StructDef {
+                    is_union: true,
                     name,
                     name_span,
                     generics,
@@ -2289,6 +2295,7 @@ impl<'a> Parser<'a> {
             match &kind {
                 ItemKind::Impl(_) if trait_impl && !self.lint_allowed(&parsed.attrs, "useless_deprecated") => attrs::T_TRAIT_IMPL,
                 ItemKind::Fn(_) => attrs::T_FN,
+                ItemKind::Struct(s) if s.is_union => attrs::T_UNION,
                 ItemKind::Struct(_) | ItemKind::Enum(_) => attrs::T_ADT,
                 ItemKind::Union(_) => attrs::T_UNION,
                 ItemKind::Static(_) => attrs::T_STATIC,
@@ -3142,7 +3149,7 @@ impl<'a> Parser<'a> {
             }
             _ => VariantFields::Struct(self.fields()?),
         };
-        Ok(StructDef { name, name_span, generics, fields, where_clause, derives })
+        Ok(StructDef { is_union: false, name, name_span, generics, fields, where_clause, derives })
     }
 
     fn enum_def(&mut self, derives: Vec<(Sym, Span)>) -> PResult<EnumDef> {

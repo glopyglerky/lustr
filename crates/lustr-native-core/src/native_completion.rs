@@ -9,7 +9,7 @@
 use crate::{ast, check::{self, generics::ProjectionReferent}, def, diag, ty};
 use std::collections::{BTreeMap, BTreeSet};
 use ty::TyIntern;
-use crate::driver::imports::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, ScalarType, StructCtor, TraitSubject};
+use crate::driver::imports::{RecordLayout, ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, ScalarType, StructCtor, TraitSubject};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -455,6 +455,7 @@ pub(crate) struct EnumVariant {
 /// A declaration slot is shared by records, enums and all fields naming
 /// them. For an enum the variants are stored in discriminant order.
 pub(crate) struct Record {
+    pub layout: RecordLayout,
     pub must_use: Option<diag::Span>,
     pub constructor: Option<StructCtor>,
     pub variants: Option<Vec<EnumVariant>>,
@@ -1008,7 +1009,7 @@ fn complete_enum(
     if used.len() != parameters.len() { return Err(unsupported); }
     Ok(Record {
         id: def, definition: NamedDefinition { name: name.into(), name_span: token, span: item.span }, docs,
-        must_use, constructor: None, variants: Some(variants), fields: Vec::new(), parameters,
+        layout: RecordLayout::Rust, must_use, constructor: None, variants: Some(variants), fields: Vec::new(), parameters,
     })
 }
 
@@ -1046,6 +1047,12 @@ fn nominal_attributes(
     let mut docs = Vec::new();
     let mut must_use = None;
     for attr in &item.attrs {
+        if matches!(&item.kind, ast::ItemKind::Struct(_))
+            && single_word_attribute(p, attr, diag::CtxtId::ROOT, "repr", "C") {
+            // parse_repr already checked the layout. Serialize it in
+            // repr_options and inline AdtDefData, not as a doc comment.
+            continue;
+        }
         if let [name] = attr.path.as_slice()
             && p.interner.get(name.name) == "must_use"
             && matches!(attr.input, ast::AttrInput::None)
@@ -1098,7 +1105,13 @@ fn complete_record(
     {
         return Err(mismatch());
     }
-    if adt.non_exhaustive || variant.non_exhaustive || adt.repr != ty::layout::Repr::default()
+    let layout = match adt.repr.kind {
+        ty::layout::ReprKind::Default if !record.is_union => RecordLayout::Rust,
+        ty::layout::ReprKind::C if !record.is_union => RecordLayout::C,
+        ty::layout::ReprKind::CUnion if record.is_union => RecordLayout::CUnion,
+        _ => return Err(unsupported),
+    };
+    if adt.non_exhaustive || variant.non_exhaustive || adt.repr != (ty::layout::Repr { kind: adt.repr.kind, ..Default::default() })
         || p.drop_adts.contains(&id)
     {
         return Err(unsupported);
@@ -1154,7 +1167,7 @@ fn complete_record(
     }
     let definition = NamedDefinition { name: name.into(), name_span: record.name_span, span: item.span };
     if used.len() != parameters.len() { return Err(unsupported); }
-    Ok(Record { id: def, definition, docs, must_use, parameters, fields, variants: None, constructor })
+    Ok(Record { layout, id: def, definition, docs, must_use, parameters, fields, variants: None, constructor })
 }
 
 fn record_field(
@@ -1412,6 +1425,7 @@ pub(crate) enum ExpressionResolution {
     CeilingHalf,
     LiteralInteger(ty::IntTy),
     Constant(ScalarType, u64),
+    LayoutValue(u64),
     Other,
 }
 
@@ -1848,6 +1862,10 @@ fn scalar_const(
             Some((ScalarType::Integer(int), (value.wrapping_neg() & mask) as u64))
         }
         (ast::Expr::Path(_), Some(ExpressionResolution::Constant(ty, bits))) => Some((ty, bits)),
+        (ast::Expr::Call { callee, args }, _) if args.is_empty() => match body.expression(*callee) {
+            Some(ExpressionResolution::LayoutValue(value)) => Some((ScalarType::Integer(ty::IntTy::Usize), value)),
+            _ => None,
+        },
         (ast::Expr::Bool(value), _) => Some((ScalarType::Bool, u64::from(*value))),
         (ast::Expr::Char(value), _) => Some((ScalarType::Char, u64::from(*value))),
         _ => None,
@@ -2228,6 +2246,11 @@ fn expression(
         ast::Expr::Call { callee, args } => {
             if !reads.expressions.insert(callee.0) {
                 return Err(Error::Failed("native callee expression ownership is duplicated"));
+            }
+            if args.is_empty() && !p.ast.is_parenthesized(*callee)
+                && matches!(p.ast.expr(*callee), ast::Expr::Path(_))
+                && matches!(body.expression(*callee), Some(Resolution::LayoutValue(_))) {
+                return Ok(());
             }
             if let Resolution::LinearCall(template) = actual {
                 if args.len() != 1 || p.ast.is_parenthesized(*callee)

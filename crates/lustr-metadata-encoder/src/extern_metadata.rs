@@ -236,6 +236,7 @@ pub struct ScalarFunction<'a> {
 
 #[derive(Debug)]
 pub struct RecordDefinition<'a> {
+    pub layout: crate::RecordLayout,
     pub must_use: bool,
     pub constructor: Option<crate::StructCtor>,
     pub variants: Option<Vec<crate::VariantDefinition<&'a str>>>,
@@ -932,7 +933,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                     (id != 0 && indices.insert(id)).then_some(())?;
                     let module = Some((index, name, hash, public));
                     match krate.value::<1>("def_kind", id)? {
-                        [2] | [4] => declarations.push((id, module)),
+                        [2] | [3] | [4] => declarations.push((id, module)),
                         [36] | [37] => {
                             constructors.insert(id, index);
                             continue;
@@ -1004,7 +1005,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
                 }
             }
             [6] => { declared_traits.insert(index); }
-            [2] | [4] => declarations.push((index, None)),
+            [2] | [3] | [4] => declarations.push((index, None)),
             [36] | [37] => { constructors.insert(index, 0); }
             _ => return None,
         }
@@ -1030,7 +1031,7 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     let traits = read_traits(&mut fields, &records, sdk, declared_traits, &mut type_names, &mut indices, &mut ordinals)?;
     let associated_count = templates.len();
     if !generic.is_empty() || associated_count != 0 {
-        let shapes = records.iter().map(|r| (r.parameters.len(), r.variants.is_none().then(||
+        let shapes = records.iter().map(|r| (r.parameters.len(), (r.variants.is_none() && r.layout != crate::RecordLayout::CUnion).then(||
             r.fields.iter().map(|f| &f.1).collect()))).collect::<Vec<_>>();
         for (index, module) in generic {
             let t = read_transfer(&krate, index, &mut indices, sdk, &mut fields, module, None)?;
@@ -1378,7 +1379,9 @@ impl<'a> FieldReader<'_, 'a> {
                                 && ty.local_def()? == field && ty.symbol()? == key.symbol()?).then_some(())?;
                             ty.field_access(krate, field, parent)?;
                         }
-                        (ty.take(4)? == [0, 0, if ctor.is_some() { 12 } else { 4 }, 0]
+                        let flags = if krate.value::<1>("def_kind", target)? == [3] { 2 }
+                            else if ctor.is_some() { 12 } else { 4 };
+                        (ty.take(4)? == [0, 0, flags, 0]
                             && ty.take(13)? == krate.record("repr_options", target)?.take(13)?).then_some(())?;
                     }
                     let arity = ty.leb()?;
@@ -1579,11 +1582,16 @@ fn read_record<'a>(
     let name = krate.type_name(index, parent)?;
     let path_hash = crate::identity::type_path_hash(owner, name);
     let repr = krate.record("repr_options", index)?.take(13)?;
+    let layout = match (krate.value::<1>("def_kind", index)?, &repr[..5]) {
+        ([2] | [4], [0, 0, 0, 0, 0]) => crate::RecordLayout::Rust,
+        ([2], [0, 0, 0, 1, 0]) => crate::RecordLayout::C,
+        ([3], [0, 0, 0, 1, 0]) => crate::RecordLayout::CUnion,
+        _ => return None,
+    };
     (krate.value("def_path_hashes", index)? == path_hash.to_le_bytes()
         && krate.record("visibility", index)?.byte()? == 0
         && krate.position("adt_destructor", index)? == 0
         && krate.position("adt_async_destructor", index)? == 0
-        && repr[..5] == [0; 5]
         && repr[5..] == root.wrapping_mul(3).wrapping_add(path_hash).to_le_bytes()).then_some(())?;
     let must_use = read_attributes(krate, index, true)?;
     let parameters = type_parameters(krate, index, path_hash, indices, sdk, true, None, &[])?;
@@ -1593,7 +1601,7 @@ fn read_record<'a>(
             && krate.array("ambig_module_children", index)?.1 == 0).then_some(())?;
         let variants = enum_members(krate, index, indices, path_hash, reader, &parameters)?;
         return Some(RecordDefinition {
-            must_use, module: module.map(|(_, name, hash, public)| (name, hash, public)),
+            layout, must_use, module: module.map(|(_, name, hash, public)| (name, hash, public)),
             name, path_hash, parameters, constructor: None, variants: Some(variants), fields: Vec::new(), methods: Vec::new(),
         });
     }
@@ -1634,7 +1642,11 @@ fn read_record<'a>(
             let kind = reader.read(&mut value, &parameters, 0)?;
             fields.push((field_name, kind, public));
         }
-        (ty.take(4)? == [0, 0, if ctor.is_some() { 12 } else { 4 }, 0] && ty.take(13)? == repr && ty.leb()? == parameters.len()).then_some(())?;
+        let flags = if layout == crate::RecordLayout::CUnion {
+            (count != 0 && ctor.is_none() && parameters.is_empty()).then_some(())?;
+            2
+        } else if ctor.is_some() { 12 } else { 4 };
+        (ty.take(4)? == [0, 0, flags, 0] && ty.take(13)? == repr && ty.leb()? == parameters.len()).then_some(())?;
         for (slot, &name) in parameters.iter().enumerate() {
             (ty.byte()? == 1).then_some(())?;
             ty.parameter(slot, name)?;
@@ -1674,7 +1686,7 @@ fn read_record<'a>(
         }
     }
     let mut record = RecordDefinition {
-        must_use, module: module.map(|(_, name, hash, public)| (name, hash, public)),
+        layout, must_use, module: module.map(|(_, name, hash, public)| (name, hash, public)),
         name, path_hash, parameters, fields, constructor: ctor.map(|(kind, _)| kind), variants: None, methods: Vec::new(),
     };
     let (at, impl_count) = krate.array("inherent_impls", index)?;

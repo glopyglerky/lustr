@@ -164,6 +164,7 @@ pub enum ReprKind {
     #[default]
     Default,
     C,
+    CUnion,
     Transparent,
 }
 
@@ -467,6 +468,16 @@ pub fn struct_layout(fields: &[Layout], repr: Repr) -> Result<Layout, ()> {
         None => fields,
     };
     match repr.kind {
+        ReprKind::CUnion => {
+            // Like rustc_abi's union layout, all fields start at zero.
+            // Never inherit the active field's scalar validity or niche.
+            let align = fields.iter().map(|f| f.align).max().ok_or(())?.max(repr.align.unwrap_or(1));
+            let bytes = fields.iter().map(|f| f.size).max().ok_or(())?;
+            let size = bytes.div_ceil(align).checked_mul(align).filter(|&n| n <= isize::MAX as u64).ok_or(())?;
+            let mut out = Layout::simple(size, align, None);
+            out.field_offsets = vec![0; fields.len()];
+            return finish(out, repr);
+        }
         ReprKind::Transparent => {
             let mut out = zst_layout(fields.iter().map(|f| f.align).max().unwrap_or(1));
             for f in fields {
@@ -1433,6 +1444,20 @@ mod tests {
         assert_eq!(sz(&l), (8, 8));
         let o = enum_layout(&[vec![], vec![l]], &[0, 1], Repr::default()).unwrap();
         assert_eq!(o.size, 8);
+    }
+
+    #[test]
+    fn repr_c_union_rounds_maximum_size_and_discards_field_niches() {
+        let repr = Repr { kind: ReprKind::CUnion, ..Repr::default() };
+        let bytes = array_layout(&int_layout(IntTy::U8), 12).unwrap();
+        let aligned = nonzero_layout(IntTy::U64);
+        for fields in [[bytes.clone(), aligned.clone()], [aligned, bytes]] {
+            let l = struct_layout(&fields, repr).unwrap();
+            assert_eq!(sz(&l), (16, 8));
+            assert_eq!(l.field_offsets, [0, 0]);
+            assert!(l.niche.is_none());
+        }
+        assert!(struct_layout(&[], repr).is_err());
     }
 
     #[test]

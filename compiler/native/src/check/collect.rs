@@ -4299,7 +4299,9 @@ fn collect_with_definitions_inner(
             p.gx.adt_lifetimes.insert(def, lifetimes);
         }
         p.tys.register_adt(def, id);
-        let kind = if is_enum { DefsKind::Enum } else { DefsKind::Struct };
+        let kind = if is_enum { DefsKind::Enum }
+            else if matches!(&item.kind, ItemKind::Struct(s) if s.is_union) { DefsKind::Union }
+            else { DefsKind::Struct };
         let parent = stmt_idx.and_then(|si| stmt_parent_hashes[si]).map(|hash| DefId { krate: p.krate, hash });
         p.defs.insert_adt(def, id, DefData::skeleton(kind, parent, name, Vis::Priv, span));
         p.tys.intern(TyKind::Adt(def, EMPTY_ARGS));
@@ -4614,7 +4616,9 @@ fn collect_with_definitions_inner(
             let name = p.adts[id.0 as usize].name;
             let is_enum_now = p.adts[id.0 as usize].is_enum;
             let mut data = DefData::skeleton(
-                if is_enum_now { DefsKind::Enum } else { DefsKind::Struct },
+                if is_enum_now { DefsKind::Enum }
+                else if matches!(&item.kind, ItemKind::Struct(s) if s.is_union) { DefsKind::Union }
+                else { DefsKind::Struct },
                 // Pass 1 recorded the parent (the enclosing fn of a
                 // type item inside a function body); keep it.
                 p.defs.get(def).and_then(|d| d.parent),
@@ -4883,6 +4887,19 @@ fn collect_with_definitions_inner(
         adt.derives = d;
         adt.non_exhaustive = has_non_exhaustive(interner, &item.attrs);
         match parse_repr(interner, &item.attrs) {
+            Ok(r) if matches!(&item.kind, ItemKind::Struct(s) if s.is_union) => {
+                use crate::ty::layout::{Repr, ReprKind};
+                if r != (Repr { kind: ReprKind::C, ..Default::default() })
+                    || adt.variants[0].fields.is_empty() || adt.non_exhaustive {
+                    errs.push(crate::diag::not_yet("L0602", item.span, "unions outside the represented C layout"));
+                }
+                adt.repr = Repr { kind: ReprKind::CUnion, ..Default::default() };
+                let invalid = p.adt(id).variants[0].fields.iter().any(|f| !is_copy(&p, &p.tys, f.ty));
+                if invalid {
+                    errs.push(Diag::new("L0110", item.span, "a union field must implement Copy or be wrapped in ManuallyDrop",
+                        "Only Copy fields are currently supported in native C unions."));
+                }
+            }
             Ok(r) => adt.repr = r,
             Err(dg) => errs.push(dg),
         }

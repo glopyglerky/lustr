@@ -467,6 +467,8 @@ pub struct FieldDef {
 #[cfg_attr(test, derive(Debug))]
 #[derive(Clone)]
 pub struct StructDef {
+    /// Named unions share field syntax, but require overlapping storage.
+    pub is_union: bool,
     pub name: Sym,
     pub name_span: Span,
     pub generics: Generics,
