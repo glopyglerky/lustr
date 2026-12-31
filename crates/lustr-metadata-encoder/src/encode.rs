@@ -52,8 +52,8 @@ impl Context {
         self.opaque.emit_raw_bytes(&[0; 32]); // root, unhashed root, SVH; filled after encoding.
         self.opaque.emit_str(&format!("rustc {}", sdk.cfg_version));
     }
-    fn crate_header(&mut self, name: &str, is_stub: bool) {
-        self.opaque.emit_u8(0); self.opaque.emit_str(crate::TARGET); // TargetTuple
+    fn crate_header(&mut self, name: &str, is_stub: bool, target: crate::MetadataTarget) {
+        self.opaque.emit_u8(0); self.opaque.emit_str(target.triple()); // TargetTuple
         self.symbol(name); self.opaque.emit_bool(false); self.opaque.emit_bool(is_stub);
     }
     fn table(&mut self, field: &str) -> &mut TableBuilder {
@@ -719,7 +719,7 @@ pub(crate) fn encode(
         let mut field = |name: &str, f: &mut dyn FnMut(&mut Context)| {
             assert_eq!(ROOT_FIELDS[field_index], name); field_index += 1; f(cx);
         };
-        field("header", &mut |cx| cx.crate_header(input.crate_name, false));
+        field("header", &mut |cx| cx.crate_header(input.crate_name, false, sdk.target));
         field("stable_crate_id", &mut |cx| cx.opaque.emit_raw_bytes(&stable_id.to_le_bytes()));
         field("required_panic_strategy", &mut |cx| {
             cx.opaque.emit_bool(input.profile.panic_abort);
@@ -794,7 +794,7 @@ pub(crate) fn encode(
         // and the already computed full metadata SVH. No second analysis/hash.
         let mut stub = Context::empty();
         stub.metadata_header(sdk);
-        let root = stub.node(|cx| cx.crate_header(input.crate_name, true));
+        let root = stub.node(|cx| cx.crate_header(input.crate_name, true, sdk.target));
         stub.opaque.emit_raw_bytes(b"rust-end-file");
         let mut bytes = stub.opaque.finish();
         bytes[8..16].copy_from_slice(&(root as u64).to_le_bytes());
@@ -946,7 +946,7 @@ fn semantic_fingerprint(input: &Input<'_>, sdk: &Sdk, link: bool) -> [u8; 16] {
     }
     let mut digest = StableSipHasher128::new();
     for part in [b"lustr-completed-scalar-metadata-v2".as_slice(), input.source.as_bytes(),
-        input.crate_name.as_bytes(), input.metadata.as_bytes(), crate::TARGET.as_bytes(),
+        input.crate_name.as_bytes(), input.metadata.as_bytes(), sdk.target.triple().as_bytes(),
         sdk.receipt_hash.as_slice()] {
         digest.write_u64(part.len() as u64); digest.write(part);
     }

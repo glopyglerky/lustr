@@ -35,13 +35,25 @@ mod upstream {
 use alloc::{collections::{BTreeMap, BTreeSet}, string::String, vec::Vec};
 
 pub use extern_metadata::{
-    ProjectionDefinitions, PublicKind, ScalarCrate, archive_metadata_matches, archive_object_members,
+    ProjectionDefinitions, PublicKind, ScalarCrate, archive_metadata_matches, archive_metadata_matches_for_target, archive_object_members,
     read_cargo_crate, read_executable_crate, read_link_crate, read_scalar_crate,
 };
 pub use sdk::{ScalarImport, Sdk, SdkDependency};
 
 pub const RUST_REVISION: &str = "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494";
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
+
+/// Target identity is a property of the authenticated SDK, never the build host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MetadataTarget { LinuxX86_64, DarwinArm64 }
+impl MetadataTarget {
+    pub const fn triple(self) -> &'static str {
+        match self { Self::LinuxX86_64 => TARGET, Self::DarwinArm64 => "aarch64-apple-darwin" }
+    }
+    pub fn from_triple(value: &str) -> Option<Self> {
+        match value { TARGET => Some(Self::LinuxX86_64), "aarch64-apple-darwin" => Some(Self::DarwinArm64), _ => None }
+    }
+}
 
 /// Native identities are retained verbatim. They are never cast into Rust IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

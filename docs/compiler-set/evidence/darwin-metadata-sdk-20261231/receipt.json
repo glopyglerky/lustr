@@ -1,0 +1,333 @@
+{
+  "cfg_version": "1.102.0-nightly (5b7b37aef 2026-11-08)",
+  "construction_only": true,
+  "construction_tool_sha256": "5c520e9d6aea88f6c90b1ee947888b1b9ba1f22f1d81f797abe770471e057957",
+  "dependencies": [
+    {
+      "artifact": {
+        "path": "lib/rustlib/aarch64-apple-darwin/lib/libcore-f5946298704ec785.rmeta",
+        "sha256": "7cb6091f1422db3db205a93d3a9ee79e7b4b886410161be38309ca8051e70c42",
+        "size": 52251876
+      },
+      "crate_num": 1,
+      "extra_filename": "-f5946298704ec785",
+      "host_hash_le_hex": null,
+      "is_private": false,
+      "kind": "Unconditional",
+      "kind_ordinal": 2,
+      "link_artifact": {
+        "path": "lib/rustlib/aarch64-apple-darwin/lib/libcore-f5946298704ec785.rlib",
+        "sha256": "c4533cfa5db679a55554828b58eace257ed0c371e04ebaa9fbb90cd904ddeaf3",
+        "size": 2534112
+      },
+      "metadata_header": {
+        "magic_hex": "727573740000000c",
+        "root_position": 52251181,
+        "rustc_version": "rustc 1.102.0-nightly (5b7b37aef 2026-11-08)",
+        "svh_le_hex": "ca4102768079a7d75ba90413825f1151",
+        "unhashed_root_position": 52251841
+      },
+      "name": "core",
+      "original_root": {
+        "alloc_error_handler": "false",
+        "compiler_builtins": "false",
+        "default_lib_allocator": "false",
+        "dependencies": [],
+        "edition": "2024",
+        "extra_filename": "-f5946298704ec785",
+        "global_allocator": "false",
+        "name": "core",
+        "needs_allocator": "false",
+        "needs_panic_runtime": "false",
+        "no_builtins": "false",
+        "panic_handler": "false",
+        "panic_in_drop": "Unwind",
+        "panic_runtime": "false",
+        "proc_macro": "false",
+        "profiler_runtime": "false",
+        "required_panic": "None",
+        "stable_crate_id_hex": "a6fbc8812c59f819",
+        "svh": "51115f821304a95bd7a77980760241ca",
+        "svh_le_hex": "ca4102768079a7d75ba90413825f1151",
+        "symbol_mangling": "V0",
+        "target": "aarch64-apple-darwin"
+      },
+      "stable_crate_id_hex": "a6fbc8812c59f819",
+      "svh_le_hex": "ca4102768079a7d75ba90413825f1151"
+    },
+    {
+      "artifact": {
+        "path": "lib/rustlib/aarch64-apple-darwin/lib/libcompiler_builtins-bc918992344431aa.rmeta",
+        "sha256": "790f0745b4092e600fd93e62c68cba339a5e8d3ca92c6abab4b0ebda4bc735ef",
+        "size": 3412224
+      },
+      "crate_num": 2,
+      "extra_filename": "-bc918992344431aa",
+      "host_hash_le_hex": null,
+      "is_private": true,
+      "kind": "Unconditional",
+      "kind_ordinal": 2,
+      "link_artifact": {
+        "path": "lib/rustlib/aarch64-apple-darwin/lib/libcompiler_builtins-bc918992344431aa.rlib",
+        "sha256": "48a12106ddd058af069d855b416fe8b47c5f6a6528016bb235faa03a29c91510",
+        "size": 3747984
+      },
+      "metadata_header": {
+        "magic_hex": "727573740000000c",
+        "root_position": 3411675,
+        "rustc_version": "rustc 1.102.0-nightly (5b7b37aef 2026-11-08)",
+        "svh_le_hex": "721a403883780d16a9b92b486dd973e3",
+        "unhashed_root_position": 3412170
+      },
+      "name": "compiler_builtins",
+      "original_root": {
+        "alloc_error_handler": "false",
+        "compiler_builtins": "true",
+        "default_lib_allocator": "false",
+        "dependencies": [
+          {
+            "crate_num": 1,
+            "extra_filename": "-f5946298704ec785",
+            "host_hash_le_hex": null,
+            "is_private": false,
+            "kind": "Unconditional",
+            "kind_ordinal": 2,
+            "name": "core",
+            "svh_le_hex": "ca4102768079a7d75ba90413825f1151"
+          }
+        ],
+        "edition": "2024",
+        "extra_filename": "-bc918992344431aa",
+        "global_allocator": "false",
+        "name": "compiler_builtins",
+        "needs_allocator": "false",
+        "needs_panic_runtime": "false",
+        "no_builtins": "true",
+        "panic_handler": "false",
+        "panic_in_drop": "Unwind",
+        "panic_runtime": "false",
+        "proc_macro": "false",
+        "profiler_runtime": "false",
+        "required_panic": "None",
+        "stable_crate_id_hex": "e1764bd80ea42d52",
+        "svh": "e373d96d482bb9a9160d788338401a72",
+        "svh_le_hex": "721a403883780d16a9b92b486dd973e3",
+        "symbol_mangling": "V0",
+        "target": "aarch64-apple-darwin"
+      },
+      "stable_crate_id_hex": "e1764bd80ea42d52",
+      "svh_le_hex": "721a403883780d16a9b92b486dd973e3"
+    }
+  ],
+  "full_compiler_qualification": false,
+  "metadata_version": 12,
+  "original_source_contract": {
+    "dependency_kinds": "compiler/rustc_crate_store/src/cstore.rs::CrateDepKind",
+    "header": "compiler/rustc_metadata/src/rmeta/mod.rs",
+    "revision": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "root_reader": "compiler/rustc_metadata/src/rmeta/decoder.rs::list_crate_metadata",
+    "svh_bytes": "compiler/rustc_data_structures/src/fingerprint.rs::to_le_bytes",
+    "svh_display": "compiler/rustc_data_structures/src/svh.rs"
+  },
+  "profile_arguments": [
+    "--edition=2024",
+    "--crate-name",
+    "consumer",
+    "--crate-type=rlib",
+    "--emit=metadata,link",
+    "--target=aarch64-apple-darwin",
+    "-Cmetadata=native_consumer_v1",
+    "-Cpanic=abort",
+    "-Copt-level=0",
+    "-Cdebuginfo=0",
+    "-Coverflow-checks=on",
+    "-Cdebug-assertions=on"
+  ],
+  "reference": {
+    "metadata": {
+      "path": "libconsumer.rmeta",
+      "sha256": "2fe1b06a584f779098d6405c0d7cd9f3a7aafa3dd36773b9504910e856403296",
+      "size": 1817
+    },
+    "metadata_header": {
+      "magic_hex": "727573740000000c",
+      "root_position": 1412,
+      "rustc_version": "rustc 1.102.0-nightly (5b7b37aef 2026-11-08)",
+      "svh_le_hex": "151d575781e53f69cfd6e018f2ec2cc6",
+      "unhashed_root_position": 1761
+    },
+    "original_root": {
+      "alloc_error_handler": "false",
+      "compiler_builtins": "false",
+      "default_lib_allocator": "false",
+      "dependencies": [
+        {
+          "artifact": {
+            "path": "lib/rustlib/aarch64-apple-darwin/lib/libcore-f5946298704ec785.rmeta",
+            "sha256": "7cb6091f1422db3db205a93d3a9ee79e7b4b886410161be38309ca8051e70c42",
+            "size": 52251876
+          },
+          "crate_num": 1,
+          "extra_filename": "-f5946298704ec785",
+          "host_hash_le_hex": null,
+          "is_private": false,
+          "kind": "Unconditional",
+          "kind_ordinal": 2,
+          "link_artifact": {
+            "path": "lib/rustlib/aarch64-apple-darwin/lib/libcore-f5946298704ec785.rlib",
+            "sha256": "c4533cfa5db679a55554828b58eace257ed0c371e04ebaa9fbb90cd904ddeaf3",
+            "size": 2534112
+          },
+          "metadata_header": {
+            "magic_hex": "727573740000000c",
+            "root_position": 52251181,
+            "rustc_version": "rustc 1.102.0-nightly (5b7b37aef 2026-11-08)",
+            "svh_le_hex": "ca4102768079a7d75ba90413825f1151",
+            "unhashed_root_position": 52251841
+          },
+          "name": "core",
+          "original_root": {
+            "alloc_error_handler": "false",
+            "compiler_builtins": "false",
+            "default_lib_allocator": "false",
+            "dependencies": [],
+            "edition": "2024",
+            "extra_filename": "-f5946298704ec785",
+            "global_allocator": "false",
+            "name": "core",
+            "needs_allocator": "false",
+            "needs_panic_runtime": "false",
+            "no_builtins": "false",
+            "panic_handler": "false",
+            "panic_in_drop": "Unwind",
+            "panic_runtime": "false",
+            "proc_macro": "false",
+            "profiler_runtime": "false",
+            "required_panic": "None",
+            "stable_crate_id_hex": "a6fbc8812c59f819",
+            "svh": "51115f821304a95bd7a77980760241ca",
+            "svh_le_hex": "ca4102768079a7d75ba90413825f1151",
+            "symbol_mangling": "V0",
+            "target": "aarch64-apple-darwin"
+          },
+          "stable_crate_id_hex": "a6fbc8812c59f819",
+          "svh_le_hex": "ca4102768079a7d75ba90413825f1151"
+        },
+        {
+          "artifact": {
+            "path": "lib/rustlib/aarch64-apple-darwin/lib/libcompiler_builtins-bc918992344431aa.rmeta",
+            "sha256": "790f0745b4092e600fd93e62c68cba339a5e8d3ca92c6abab4b0ebda4bc735ef",
+            "size": 3412224
+          },
+          "crate_num": 2,
+          "extra_filename": "-bc918992344431aa",
+          "host_hash_le_hex": null,
+          "is_private": true,
+          "kind": "Unconditional",
+          "kind_ordinal": 2,
+          "link_artifact": {
+            "path": "lib/rustlib/aarch64-apple-darwin/lib/libcompiler_builtins-bc918992344431aa.rlib",
+            "sha256": "48a12106ddd058af069d855b416fe8b47c5f6a6528016bb235faa03a29c91510",
+            "size": 3747984
+          },
+          "metadata_header": {
+            "magic_hex": "727573740000000c",
+            "root_position": 3411675,
+            "rustc_version": "rustc 1.102.0-nightly (5b7b37aef 2026-11-08)",
+            "svh_le_hex": "721a403883780d16a9b92b486dd973e3",
+            "unhashed_root_position": 3412170
+          },
+          "name": "compiler_builtins",
+          "original_root": {
+            "alloc_error_handler": "false",
+            "compiler_builtins": "true",
+            "default_lib_allocator": "false",
+            "dependencies": [
+              {
+                "crate_num": 1,
+                "extra_filename": "-f5946298704ec785",
+                "host_hash_le_hex": null,
+                "is_private": false,
+                "kind": "Unconditional",
+                "kind_ordinal": 2,
+                "name": "core",
+                "svh_le_hex": "ca4102768079a7d75ba90413825f1151"
+              }
+            ],
+            "edition": "2024",
+            "extra_filename": "-bc918992344431aa",
+            "global_allocator": "false",
+            "name": "compiler_builtins",
+            "needs_allocator": "false",
+            "needs_panic_runtime": "false",
+            "no_builtins": "true",
+            "panic_handler": "false",
+            "panic_in_drop": "Unwind",
+            "panic_runtime": "false",
+            "proc_macro": "false",
+            "profiler_runtime": "false",
+            "required_panic": "None",
+            "stable_crate_id_hex": "e1764bd80ea42d52",
+            "svh": "e373d96d482bb9a9160d788338401a72",
+            "svh_le_hex": "721a403883780d16a9b92b486dd973e3",
+            "symbol_mangling": "V0",
+            "target": "aarch64-apple-darwin"
+          },
+          "stable_crate_id_hex": "e1764bd80ea42d52",
+          "svh_le_hex": "721a403883780d16a9b92b486dd973e3"
+        }
+      ],
+      "edition": "2024",
+      "extra_filename": "",
+      "global_allocator": "false",
+      "name": "consumer",
+      "needs_allocator": "false",
+      "needs_panic_runtime": "false",
+      "no_builtins": "false",
+      "panic_handler": "false",
+      "panic_in_drop": "Unwind",
+      "panic_runtime": "false",
+      "proc_macro": "false",
+      "profiler_runtime": "false",
+      "required_panic": "Some(Abort)",
+      "stable_crate_id_hex": "4d850957defa2873",
+      "svh": "c62cecf218e0d6cf693fe58157571d15",
+      "svh_le_hex": "151d575781e53f69cfd6e018f2ec2cc6",
+      "symbol_mangling": "V0",
+      "target": "aarch64-apple-darwin"
+    },
+    "rlib": {
+      "path": "libconsumer.rlib",
+      "sha256": "e48ddffa4bd92663fcc590ebdb3ae34a59bdd3a86d3a4eca99ffff0285705116",
+      "size": 7232
+    },
+    "source_sha256": "c88b4bbcdc31261137f1c98a7ed706202ffcd687fd6d60a5f73fc818cd5236ba"
+  },
+  "rust_revision": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+  "schema": "lustr-native-metadata-sdk-v1",
+  "sdk_tools": {
+    "cargo": {
+      "path": "bin/cargo",
+      "sha256": "17467724c942cd8673059844a5cddf54562c50bd03a40edfb1095df2bf58dd64",
+      "size": 32360872
+    },
+    "driver": {
+      "path": "lib/librustc_driver-116edfe3943c386e.dylib",
+      "sha256": "6468ff2995add1afce3648f8a6a75f5d86f84807ab5fb394425cf2126afa01c9",
+      "size": 87562696
+    },
+    "llvm": {
+      "path": "lib/libLLVM.dylib",
+      "sha256": "8f5aa8b9bd820f4a2ad9d0a8f9278d223f0a4af4d0f16c34e2bf0f15ed1e7976",
+      "size": 143678400
+    },
+    "rustc": {
+      "path": "bin/rustc",
+      "sha256": "449a5e6720fa5cac70852c63a359e34ce95c44988a7d565096cb5d868c94c931",
+      "size": 409960
+    }
+  },
+  "source_pin_sha256": "ae93e7fb837097658ddda8881795aec4c6abe474b00f133806079a044c7dec2b",
+  "target": "aarch64-apple-darwin",
+  "user_source_read": false
+}

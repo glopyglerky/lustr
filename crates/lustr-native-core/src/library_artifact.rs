@@ -640,7 +640,7 @@ impl Service {
             let rename_text:String=mapping.iter().map(|(native,rust)|format!("{native} {rust}\n")).collect();
             let mut files:BTreeMap<String,Arc<Vec<u8>>>=BTreeMap::new();
             files.insert("symbols.map".into(),Arc::new(rename_text.into_bytes()));
-            files.insert("lib.rmeta".into(),Arc::new(archive::wrapper(b".rmeta",encoded.metadata_stub.as_deref().unwrap_or(&encoded.metadata))?));
+            files.insert("lib.rmeta".into(),Arc::new(archive::wrapper_for_target(self.sdk.target(),None,b".rmeta",encoded.metadata_stub.as_deref().unwrap_or(&encoded.metadata))?));
             let metadata_hash = hash(&encoded.metadata);
             files.insert(format!("{}.rmeta",self.context.crate_name),Arc::new(encoded.metadata));
             let member_names:Vec<_>=objects.iter().map(|o|o.member.as_str()).collect();
@@ -649,7 +649,7 @@ impl Service {
             } else {
                 metadata::encode_rlib_link(&member_names)?
             };
-            files.insert("lib.rmeta-link".into(),Arc::new(archive::wrapper(b".rmeta-link",&link)?));
+            files.insert("lib.rmeta-link".into(),Arc::new(archive::wrapper_for_target(self.sdk.target(),None,b".rmeta-link",&link)?));
             let mut object_records=Vec::new();
             let mut rename_keys=BTreeSet::new();
             for ((object, object_reused), function) in snapshot.objects.iter().zip(snapshot.functions.iter()) {

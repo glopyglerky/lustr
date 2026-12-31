@@ -464,7 +464,7 @@
       "sections": [
         "add_target_modifiers"
       ],
-      "adaptation": "Always encode the synthetic TargetFeatures record. For the actual fixed hard-float x86_64 Linux request, no target-CPU/feature override exists and no ABI-modifier feature is enabled; encode an explicit empty value, not an absent record.",
+      "adaptation": "Always encode the synthetic TargetFeatures record. The qualified default hard-float Linux x86-64 and Darwin aarch64 contexts carry no target-CPU, feature or ABI override. Encode the explicit empty value. TargetTuple and the source-owned metadata hash use the authenticated SDK target. Original readers and a Darwin metadata consumer validate this cut; other modifier contexts remain unavailable.",
       "necessity": "Original Rust consumer checks actual target/ABI modifiers even when no modifier CLI option was specified. The first genuine caller failed on the missing synthetic record.",
       "semantic_owner": "shared target ABI metadata"
     },
@@ -1140,12 +1140,12 @@
     "production_source_authored": true
   },
   "adapted_sources_sha256": {
-    "src/encode.rs": "dc1548d4c8a6cc1de5351f75755f8097f9fb31a19afaaaa24c650a9096643652",
+    "src/encode.rs": "f6fa149990cc88c65e0293dada8438289cb090f83b9d914617bbb11376ef4e61",
     "src/encode_projection.rs": "a1526c07b05459c9334d2d487fd88bf8a3baebfce4486bd8a5d7bd413905f108",
-    "src/extern_metadata.rs": "572f78d183af05ba49cd38c4b792deb4500cc40dad33183a7a7f9803d0e1f01b",
+    "src/extern_metadata.rs": "0bb89fd9d932b5a8e346708d1fc206059df20ed725b4a1bf31c5cd5b96ce6639",
     "src/identity.rs": "386e9ad87275b5fbc2d13a08175f1cd0b062d5bde9e5b704ec01a6a096993de3",
-    "src/lib.rs": "30e4e36b650447d8a9f3c72a5cf0414afd4386fb569898038b5c0bbdc23e3a0c",
-    "src/sdk.rs": "d6ed27b2cfcb259f2309f70f06fc66b45364f1f3926b213fa068b1cbc4716582",
+    "src/lib.rs": "64384b84f86d93fb7c54e7d5165d5677b45e75e0917a8c5839c5a4285b432328",
+    "src/sdk.rs": "50d25916bd9508dd10b4603bba83dfe305a6aeef35eb9609a6eb64a2f225644a",
     "src/table.rs": "5ad2fa46decc550bfd5f7d23cc051c7087d4ef1f5b361b154630c122097c92bb",
     "src/upstream/codec.rs": "916922c930d3dc46c7003d65d920b6c84efa780ac5b0c06eec1586ead0216a7a",
     "src/upstream/int_overflow.rs": "bf1667be8b077b770ecc1850c3bc141dc685f4b3f2470009dc2e062ef08ca0ae",
@@ -1161,5 +1161,13 @@
     "src/upstream/stable_hash/mod.rs": "24ea97cebdc3ef18601f980bd636b37b26bc43fd23c0c1c0fb384a2fbddb927b",
     "src/upstream/stable_hash/sip128.rs": "b49461f4c6dc199916dc63b7ba5e79878cfef16010b6ba5db3c2fd33fdb9ffc6",
     "src/upstream/stable_hash/stable_hasher.rs": "7f4a8bdfa52ddc4dc943442cc9500db1577d81244dfc86f1637539d219dd0684"
+  },
+  "target_adapter_scope": {
+    "linux_default_unchanged": true,
+    "darwin": "aarch64-apple-darwin authenticated SDK and metadata-only declaration/container interfaces",
+    "unqualified": [
+      "native Darwin body objects and relocation/rebinding",
+      "Darwin standard-library SDK closure and installed Cargo route"
+    ]
   }
 }
