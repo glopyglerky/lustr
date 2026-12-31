@@ -71,6 +71,7 @@ fn discovery_codegen_option(option: &str) -> Result<(), String> {
     // computes an artifact, its linker arguments, or its relocation policy.
     // Rust's target cfg describes the target's default relocation model.
     match option.split_once('=') {
+        Some(("target-feature" | "target_feature", _)) => Ok(()),
         Some(("link-arg" | "link_arg", _)) => Ok(()),
         Some(("relocation-model" | "relocation_model", "default" | "static" | "pic" | "pie"
             | "dynamic-no-pic" | "ropi" | "rwpi" | "ropi-rwpi")) => Ok(()),
@@ -86,6 +87,14 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
     let mut target = None;
     let mut stdin = false;
     let mut cfg_options = Vec::new();
+    let mut features = Vec::new();
+    let mut codegen = |option: &str| {
+        discovery_codegen_option(option)?;
+        if let Some(("target-feature" | "target_feature", spec)) = option.split_once('=') {
+            features.push(spec.to_owned());
+        }
+        Ok::<(), String>(())
+    };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| args.next().ok_or_else(|| format!("missing value for {flag}"));
@@ -96,7 +105,7 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
             "--crate-name" if name.is_none() => name = Some(value(arg)?),
             "--target" if target.is_none() => target = Some(value(arg)?),
             "--cfg" | "--check-cfg" => cfg_options.extend([arg, value(arg)?]),
-            "-C" | "--codegen" => discovery_codegen_option(value(arg)?)?,
+            "-C" | "--codegen" => codegen(value(arg)?)?,
             // Checksum selection only affects emitted dep-info.
             "-Zchecksum-hash-algorithm=blake3" => {}
             "-Z" if value(arg)? == "checksum-hash-algorithm=blake3" => {}
@@ -108,8 +117,8 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
             arg if arg.starts_with("--target=") && target.is_none() => target = Some(&arg[9..]),
             arg if arg.starts_with("--cfg=") => cfg_options.extend(["--cfg", &arg[6..]]),
             arg if arg.starts_with("--check-cfg=") => cfg_options.extend(["--check-cfg", &arg[12..]]),
-            arg if arg.starts_with("-C") => discovery_codegen_option(&arg[2..])?,
-            arg if arg.starts_with("--codegen=") => discovery_codegen_option(&arg[10..])?,
+            arg if arg.starts_with("-C") => codegen(&arg[2..])?,
+            arg if arg.starts_with("--codegen=") => codegen(&arg[10..])?,
             _ => return Err(format!("the native information query does not represent argument {arg:?}")),
         }
     }
@@ -117,6 +126,11 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
         return Err("the requested target has no native information row".into());
     }
     let wasm = target == Some(WASM);
+    if !features.is_empty() && (wasm || host != "x86_64-unknown-linux-gnu") {
+        return Err("target features are not integrated for this target".into());
+    }
+    let features = lustr_compiler::host_target_features(features.iter().map(String::as_str))
+        .ok_or("unsupported native target features")?;
     if name.is_none() && (prints.contains(&"file-names") || prints.contains(&"crate-name")) {
         return Err("source-dependent artifact/name discovery requires an explicit crate name".into());
     }
@@ -170,6 +184,13 @@ fn query(args: &[OsString], bin: &Path, host: &str) -> Result<(), String> {
             return Err("incomplete native target facts".into());
         }
         std::borrow::Cow::Owned(facts)
+    };
+    let cfg = if features.is_empty() {
+        cfg
+    } else {
+        let mut facts = cfg.lines().map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+        facts.extend(features.iter().map(|name| format!("target_feature={name:?}")));
+        std::borrow::Cow::Owned(facts.into_iter().map(|line| line + "\n").collect())
     };
     // Cargo adds the reported target library directory to the loader search
     // path for its programs and tests. It must include the Rust component's

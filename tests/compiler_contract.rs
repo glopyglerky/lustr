@@ -313,7 +313,18 @@ fn read_public_transport_request(
     if fixed[7].as_slice() != if target_explicit { b"1" } else { b"0" } {
         return Err("public request has a different explicit-target selection".into());
     }
-    let present = read_public_transport_field(reader)?;
+    let mut present = read_public_transport_field(reader)?;
+    if let Some((library, _)) = expected_library && !library.target_features.is_empty() {
+        if present != b"8" || read_public_transport_count(reader, "target features", 64)? != library.target_features.len() {
+            return Err("missing target feature frame".into());
+        }
+        for expected in &library.target_features {
+            if read_public_transport_field(reader)? != expected.as_bytes() {
+                return Err("changed target feature".into());
+            }
+        }
+        present = read_public_transport_field(reader)?;
+    }
     match (present.as_slice(), expected_library) {
         (b"0", None) => {}
         (mode @ (b"1" | b"2" | b"3" | b"4" | b"5" | b"6"), Some((library, options))) => {
@@ -482,6 +493,7 @@ fn transport_peer_validates_library_values_and_counted_vectors() {
         sdk_receipt: transport_protocol::library_contract::SDK_RECEIPT.into(),
         source_path: req.file.clone(),
         working_directory: PathBuf::from("/native-transport"),
+        target_features: Vec::new(),
         cfg: vec!["build_mode=\"safe\"".into()],
         check_cfg: vec!["cfg(docsrs,test)".into(), "cfg(feature, values())".into()],
         search_paths: vec![PathBuf::from("/native-transport/deps-one"), PathBuf::from("/native-transport/deps-two")],
@@ -512,6 +524,18 @@ fn transport_peer_validates_library_values_and_counted_vectors() {
     assert_eq!(reader.position() as usize, encoded.len(), "library peer must consume every vector and environment field");
     assert!(read_public_transport_request(&mut Cursor::new(&encoded), identity, &req.file, &req.out, true, None).is_err());
     assert!(read_public_transport_request(&mut Cursor::new(&encoded), identity, &req.file, &req.out, false, Some((&library, req.library_options))).is_err());
+
+    let mut extended = library.clone();
+    extended.target_features = vec!["aes".into(), "sse3".into(), "ssse3".into()];
+    req.session.library = Some(extended.clone());
+    let wire = transport_protocol::encode(&req);
+    let mut reader = Cursor::new(&wire);
+    read_public_transport_request(&mut reader, identity, &req.file, &req.out, true,
+        Some((&extended, req.library_options))).unwrap();
+    assert_eq!(reader.position() as usize, wire.len());
+    assert!(read_public_transport_request(&mut Cursor::new(&wire), identity, &req.file, &req.out,
+        true, Some((&library, req.library_options))).is_err());
+    req.session.library = Some(library.clone());
 
     // Keep mutations bound to actual length-prefixed fields from the real
     // encoder. This changes one field, without dropping the remaining frame.
@@ -10290,5 +10314,47 @@ impl<T> Checked<T> {
             }
         }
         assert_eq!(f.succeeds(&format!("{phase}-run"), &mut Command::new(f.root.join("target/debug/calls"))).stdout, b"45\n");
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_target_features_match_discovery_and_invalidate_consumers() {
+    let f = Fixture::new("target-features");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    for (i, flags) in [
+        &["-C", "target-feature=+aes"][..],
+        &["-Ctarget-feature=+avx2,+bmi1"],
+        &["--codegen=target-feature=+avx2,-sse4.2"],
+        &["-Ctarget-feature=+aes", "-Ctarget-feature=-aes,+sha"],
+        &["-Ctarget-feature=+avx512f,+vaes", "--cfg", "helper"],
+        &["-Ctarget-feature=+sse2,+xsaveopt"],
+    ].iter().enumerate() {
+        let mut discovery = f.command("rustc");
+        discovery.env("LUSTR_DENY_RUST_DRIVER", "1");
+        let get = |label: &str, cmd: &mut Command| f.succeeds(&format!("{label}-{i}"),
+            cmd.current_dir(&f.root).env_remove("LD_LIBRARY_PATH").arg("--print=cfg").args(*flags)).stdout;
+        assert_eq!(get("native", &mut discovery), get("sdk", &mut Command::new(&oracle)));
+    }
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("model/src/lib.rs", r#"#![no_std]
+#[cfg(target_feature="aes")]
+pub fn value() -> u64 { 42 }
+#[cfg(not(target_feature="aes"))]
+pub fn value() -> u64 { 7 }
+"#);
+    f.source("src/main.rs", r#"fn main() {
+    println!("{} {} {}", model::value(), cfg!(target_feature="aes"), cfg!(target_feature="sse4.2"));
+}"#);
+    for (case, flags, expected) in [
+        ("aes", "+aes", "42 true false\n"),
+        ("changed", "-aes,+avx2", "7 false true\n"),
+        ("restored", "+aes,+avx2,-sse4.2", "42 true false\n"),
+    ] {
+        let out = f.succeeds(case, f.native_cargo().args(["run", "--offline"])
+            .env("CARGO_ENCODED_RUSTFLAGS", format!("-Ctarget-feature={flags}")));
+        assert_eq!(out.stdout, expected.as_bytes());
     }
 }
