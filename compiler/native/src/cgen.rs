@@ -13007,7 +13007,12 @@ fn decl_own(p: &Program, t: &CTy, block: Option<Layout>, out: &mut String) {
                                     (format!("{} f{i}", ctype(&ft)), field_layout(p, &ft), l.field_offsets[i])
                                 })
                                 .collect();
-                            let _ = writeln!(out, "struct {} {{ {}}};", an.clone(), layout_members(&fields, Some(l.size), l.align));
+                            if adt.repr.kind == layout::ReprKind::CUnion {
+                                let members = fields.iter().map(|(decl, _, _)| format!("{decl}; ")).collect::<String>();
+                                let _ = writeln!(out, "struct {an} {{ union {{ {members}}}; }};");
+                            } else {
+                                let _ = writeln!(out, "struct {} {{ {}}};", an.clone(), layout_members(&fields, Some(l.size), l.align));
+                            }
                         }
                         layout_assert(out, &an.clone(), &l);
                     }

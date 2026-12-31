@@ -100,3 +100,8 @@ pub fn linear_transfer(moves: &[u32], arity: usize) -> bool
     }
     true
 }
+
+/// Shared by declaration completion, the v12 reader and native imports.
+/// C union fields overlap. Struct fields have independent storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordLayout { Rust, C, CUnion }

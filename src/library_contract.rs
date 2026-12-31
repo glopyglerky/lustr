@@ -13,7 +13,7 @@ pub const SDK_RECEIPT_PATH: &str = "lib/lustr-metadata/sdk-receipt.json";
 // Discovery and compilation share these implications. The native backend
 // emits baseline scalar instructions even when additional features are
 // permitted. Flags removing required ABI features are never admitted.
-const X86_FEATURES: &[(&str, &[&str])] = &[
+pub(crate) const X86_FEATURES: &[(&str, &[&str])] = &[
     ("adx", &[]),
     ("aes", &["sse2"]),
     ("avx", &["sse4.2"]),

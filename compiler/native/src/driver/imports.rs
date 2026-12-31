@@ -105,10 +105,11 @@ pub struct TransferDefinition {
     pub transfer: crate::check::generics::Transfer,
 }
 
-/// A nominal type with default representation. Order, names and exact
+/// A nominal type with its checked representation. Order, names and exact
 /// scalar identities all participate in the retained declaration generation.
 #[derive(PartialEq, Eq)]
 pub struct RecordDefinition {
+    pub layout: RecordLayout,
     pub constructor: Option<StructCtor>,
     /// Variants and their fields retain the original declaration order.
     pub variants: Option<Vec<VariantDefinition<String>>>,
@@ -124,7 +125,7 @@ pub struct RecordDefinition {
 
 #[path = "field_type.rs"]
 mod field_type;
-pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, TraitSubject, VariantDefinition, linear_transfer};
+pub use field_type::{RecordLayout, ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, TraitSubject, VariantDefinition, linear_transfer};
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a
 /// shared reference. A missing implementation is itself a fact.

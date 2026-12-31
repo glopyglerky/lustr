@@ -212,6 +212,7 @@ fn valid_transfer(
 /// including an empty enum. Structs may also have a constructor value.
 #[derive(Clone, Debug)]
 pub struct Record {
+    pub layout: RecordLayout,
     pub must_use: Option<Span>,
     pub constructor: Option<StructCtor>,
     pub variants: Option<Vec<EnumVariant>>,
@@ -232,7 +233,7 @@ pub struct RecordField {
 
 #[path = "../../../compiler/native/src/driver/field_type.rs"]
 mod field_type;
-pub use field_type::{ConstantBits, FieldType, InputType, StructCtor, TraitSubject, VariantDefinition};
+pub use field_type::{RecordLayout, ConstantBits, FieldType, InputType, StructCtor, TraitSubject, VariantDefinition};
 
 const MAX_FIELD_NODES: usize = 65_535;
 const MAX_FIELD_DEPTH: usize = 64;
@@ -782,6 +783,11 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     let mut ends = BTreeMap::new();
     let mut count = input.modules.len().saturating_add(input.functions.len()).saturating_add(input.constants.len()).saturating_add(input.reexports.len());
     for record in input.records {
+        if record.variants.is_some() && record.layout != RecordLayout::Rust
+            || record.layout == RecordLayout::CUnion && (record.constructor.is_some()
+                || record.fields.is_empty() || !record.parameters.is_empty()) {
+            return Err(failure("inconsistent record representation"));
+        }
         count = count.saturating_add(record.width());
         let item = &record.definition;
         let file = item.span.file;
@@ -920,7 +926,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     let mut template_ids = BTreeSet::new();
     let mut inherent_spans = BTreeSet::new();
     if !input.templates.is_empty() {
-        let shapes = input.records.iter().map(|r| (r.parameters.len(), r.variants.is_none().then(||
+        let shapes = input.records.iter().map(|r| (r.parameters.len(), (r.variants.is_none() && r.layout != RecordLayout::CUnion).then(||
             r.fields.iter().map(|f| &f.ty).collect()))).collect::<Vec<_>>();
         for t in input.templates {
             let d = &t.definition;

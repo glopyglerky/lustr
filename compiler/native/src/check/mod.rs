@@ -3746,6 +3746,10 @@ impl<'p> Ctx<'p> {
     /// visibility (driver/graph.rs `hash_vis_facts`), so the dirty walk
     /// rechecks this body when a visibility it asked about changes.
     fn check_field_vis(&mut self, a: AdtId, field: Sym, span: Span) {
+        if self.p.adt(a).repr.kind == crate::ty::layout::ReprKind::CUnion {
+            self.errs.push(not_yet("L0602", span, "union field access"));
+            return;
+        }
         let p = self.p;
         // std's own bodies (`Result::map` calling a user constructor
         // passed as a value) reach user items only through generics,
@@ -19813,6 +19817,10 @@ impl<'p> Ctx<'p> {
             self.err("L0102", span, "unknown struct", "Check the struct name.");
             return ERROR;
         };
+        if p.adt(a).repr.kind == crate::ty::layout::ReprKind::CUnion {
+            self.errs.push(not_yet("L0602", span, "union value initialization"));
+            return ERROR;
+        }
         self.set_res(e, Res::Variant(a, v));
         self.check_ne_lit(a, v, span);
         // A generic Adt literal instantiates its parameters from any

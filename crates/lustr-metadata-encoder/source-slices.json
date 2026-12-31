@@ -871,6 +871,30 @@
       "adaptation": "Only successful primitive CTFE with no interior mutability or drop obligations has the represented qualification.",
       "semantic_owner": "Checked native constant with pinned Rust qualification metadata",
       "necessity": "An independent reader queries const qualifications for runtime expressions, including through a public alias."
+    },
+    {
+      "destination": "src/encode_projection.rs",
+      "source": "compiler/rustc_abi/src/lib.rs",
+      "source_sha256": "69f42894e5faa128c0138cf3e35a91c5569d89b4c81755cdeb82c30833f26ebc",
+      "sections": [
+        "ReprOptions",
+        "ReprFlags::IS_C"
+      ],
+      "adaptation": "Pinned inline ADT flags and representation field order only.",
+      "semantic_owner": "required metadata layout",
+      "necessity": "record_header and record_repr encode ordinary and overlapping C field layouts for native and independent v12 consumers."
+    },
+    {
+      "destination": "src/encode_projection.rs",
+      "source": "compiler/rustc_middle/src/ty/adt.rs",
+      "source_sha256": "5d046aba4c7395e777dcce1570f72998a0c5d06d06186af4a0c11a5ed9a51437",
+      "sections": [
+        "AdtFlags::IS_UNION",
+        "AdtFlags::IS_STRUCT"
+      ],
+      "adaptation": "Pinned inline ADT flags and representation field order only.",
+      "semantic_owner": "required metadata layout",
+      "necessity": "record_header and record_repr encode ordinary and overlapping C field layouts for native and independent v12 consumers."
     }
   ],
   "dependencies": [
@@ -1141,10 +1165,10 @@
   },
   "adapted_sources_sha256": {
     "src/encode.rs": "dc1548d4c8a6cc1de5351f75755f8097f9fb31a19afaaaa24c650a9096643652",
-    "src/encode_projection.rs": "a1526c07b05459c9334d2d487fd88bf8a3baebfce4486bd8a5d7bd413905f108",
-    "src/extern_metadata.rs": "572f78d183af05ba49cd38c4b792deb4500cc40dad33183a7a7f9803d0e1f01b",
+    "src/encode_projection.rs": "c47c8e9215f95813602b610cb49e829db65ac606a7779f91ca6d3873ca53b285",
+    "src/extern_metadata.rs": "f574a3164f8e7786c4113835205126df44e8da041369394ed785dc1b4ec7fd79",
     "src/identity.rs": "386e9ad87275b5fbc2d13a08175f1cd0b062d5bde9e5b704ec01a6a096993de3",
-    "src/lib.rs": "30e4e36b650447d8a9f3c72a5cf0414afd4386fb569898038b5c0bbdc23e3a0c",
+    "src/lib.rs": "5075188af802fb86fa637812bcf90eb5abfb5e65fb8427ba8c7cbec03b3b63ac",
     "src/sdk.rs": "d6ed27b2cfcb259f2309f70f06fc66b45364f1f3926b213fa068b1cbc4716582",
     "src/table.rs": "5ad2fa46decc550bfd5f7d23cc051c7087d4ef1f5b361b154630c122097c92bb",
     "src/upstream/codec.rs": "916922c930d3dc46c7003d65d920b6c84efa780ac5b0c06eec1586ead0216a7a",

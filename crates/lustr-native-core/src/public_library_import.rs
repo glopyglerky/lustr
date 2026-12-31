@@ -9,7 +9,7 @@ use crate::{
     diag::{Diag, Span},
     driver,
     driver::graph::Namespace,
-    driver::imports::{CargoDefinitions, FieldType, InputType, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType, StructCtor, TraitSubject, VariantDefinition},
+    driver::imports::{CargoDefinitions, FieldType, InputType, ProjectionDefinition, RecordDefinition, RecordLayout, ScalarFunction, ScalarType, StructCtor, TraitSubject, VariantDefinition},
     intern::{Interner, Sym},
     protocol::ExternMetadata,
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
@@ -250,6 +250,11 @@ impl Import {
             lustr_metadata_encoder::StructCtor::Unit => StructCtor::Unit,
         };
         let records = leaf.records.iter().map(|record| RecordDefinition {
+            layout: match record.layout {
+                lustr_metadata_encoder::RecordLayout::Rust => RecordLayout::Rust,
+                lustr_metadata_encoder::RecordLayout::C => RecordLayout::C,
+                lustr_metadata_encoder::RecordLayout::CUnion => RecordLayout::CUnion,
+            },
             constructor: record.constructor.map(constructor),
             module: record.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
             variants: record.variants.as_ref().map(|vs| vs.iter().map(|v| VariantDefinition {
@@ -538,7 +543,7 @@ impl Import {
         };
         program.regions.adt_fields.insert(def, variants.iter().map(|v| v.fields.iter().map(|field| field.ty).collect()).collect());
         program.adts.push(collect::AdtDef::new(
-            info.flat, record.variants.is_some(), variants, Default::default(), Span::default(), Default::default(), false,
+            info.flat, record.variants.is_some(), variants, Default::default(), Span::default(), imported_repr(record), false,
         ));
         let (flat, module) = (info.flat, info.module);
         let generics = Self::type_parameters(program, &record.parameters);
@@ -549,7 +554,9 @@ impl Import {
         program.gx.adt_scopes.push(Default::default());
         program.gx.adt_instance_of.push(None);
         let mut data = ty::defs::DefData::skeleton(
-            if record.variants.is_some() { ty::defs::DefKind::Enum } else { ty::defs::DefKind::Struct },
+            if record.variants.is_some() { ty::defs::DefKind::Enum }
+            else if record.layout == RecordLayout::CUnion { ty::defs::DefKind::Union }
+            else { ty::defs::DefKind::Struct },
             None, flat, ty::defs::Vis::Pub, Span::default(),
         );
         data.module = module;
@@ -1040,7 +1047,7 @@ impl driver::imports::Definitions for Import {
             let tables = program.resolved.as_ref().ok_or("checked extern resolver absent")?;
             if program.tys.local_adt_of(def) != Some(id) || program.def_of_adt(id) != def
                 || adt.name != self.flat_definition(&program.interner, record.hash) || adt.is_enum != record.variants.is_some()
-                || adt.non_exhaustive || adt.repr != ty::layout::Repr::default()
+                || adt.non_exhaustive || adt.repr != imported_repr(record)
                 || program.gx.adt_info[id.0 as usize] != (def, record.parameters.len())
                 || program.gx.adt_generics[id.0 as usize].params.iter().map(|p| program.interner.get(p.name))
                     .ne(record.parameters.iter().map(String::as_str))
@@ -1110,4 +1117,14 @@ impl driver::imports::Definitions for Import {
     fn take_emission(&self) -> Result<Box<dyn driver::imports::Emission + 'static>, String> {
         Err("Cargo links the imported library artifacts at their final consumer".into())
     }
+}
+
+fn imported_repr(record: &RecordDefinition) -> ty::layout::Repr {
+    use ty::layout::ReprKind;
+    let kind = match record.layout {
+        RecordLayout::Rust => ReprKind::Default,
+        RecordLayout::C => ReprKind::C,
+        RecordLayout::CUnion => ReprKind::CUnion,
+    };
+    ty::layout::Repr { kind, ..Default::default() }
 }

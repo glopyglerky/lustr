@@ -381,6 +381,11 @@ fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
         definition: definition(&f.definition), docs: mapped_docs(&f.docs), public: f.public, ty: mapped_field(&f.ty),
     };
     records.iter().map(|record| metadata::Record {
+        layout: match record.layout {
+            crate::driver::imports::RecordLayout::Rust => metadata::RecordLayout::Rust,
+            crate::driver::imports::RecordLayout::C => metadata::RecordLayout::C,
+            crate::driver::imports::RecordLayout::CUnion => metadata::RecordLayout::CUnion,
+        },
         constructor: record.constructor.map(constructor),
         definition: definition(&record.definition),
         parameters: record.parameters.iter().map(definition).collect(),
