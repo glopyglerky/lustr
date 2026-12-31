@@ -9001,7 +9001,7 @@ index f31b8af0e01c3261fd76f2a4e82954e9de656aca..33dde10767b55b059896934c34f1d2a8
          })
      }
 diff --git a/src/check/generics.rs b/src/check/generics.rs
-index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b17740faf 100644
+index 084f420a96af81551cafc7aa39f3f8c23edf4d25..7aa7d1f50c3ffc381268299d2f6ce34ceed30c06 100644
 --- a/src/check/generics.rs
 +++ b/src/check/generics.rs
 @@ -1365,6 +1365,9 @@ pub struct Scope {
@@ -10078,18 +10078,19 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
      let ((errs, picks, calls, mut reads, hidden), noted) = crate::check::derive_delta::scoped(p.record_reads, || {
          let (c, mut e) = crate::check::check_fn(p, t);
          let picks = c.trait_picks.clone();
-@@ -10753,6 +11422,10 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
+@@ -10753,6 +11422,11 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
          if e.is_empty() {
              let body = crate::lower::lower(p, t, c);
              e.extend(crate::borrowck::borrowck(p, &body));
-+            if e.is_empty() && closure_fns.is_empty() && matches!(p.fn_info(t).loc, crate::check::collect::FnLoc::Item(_))
++            if e.is_empty() && closure_fns.is_empty() && p.fn_def(t).self_param.is_none()
++                && matches!(p.fn_info(t).loc, crate::check::collect::FnLoc::Item(_) | crate::check::collect::FnLoc::Impl(..))
 +                && p.fn_def(t).vis == ast::Vis::Public && p.fn_shipped_crate(t).is_none() {
 +                transfer = Transfer::checked(p, &body);
 +            }
              for &cf in closure_fns {
                  let (cc, _) = crate::check::check_fn(p, cf);
                  cc.reads.iter(crate::driver::graph::ReadKeys::none()).for_each(|(k, r)| reads.record(*k, r.fingerprint, r.failed));
-@@ -10763,7 +11436,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
+@@ -10763,7 +11437,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
          (e, picks, calls, reads, hidden)
      });
      crate::check::derive_delta::record(p, &mut reads, &noted);
@@ -10098,7 +10099,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
  }
  
  /// Writes one template body check into the program and the reuse cache
-@@ -10777,7 +11450,8 @@ pub(crate) fn finish_template(
+@@ -10777,7 +11451,8 @@ pub(crate) fn finish_template(
      closure_fns: &[LocalDefId],
      template_shapes: &ClosureShapes,
  ) -> Vec<Diag> {
@@ -10108,7 +10109,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
      for (od, owned) in hidden {
          let h = build_owned_ty(p, &owned);
          p.gx.opaque_hidden.insert(od, h);
-@@ -11002,7 +11676,11 @@ fn instance_adt_id(p: &mut Program, def: DefId, args: ArgsId) -> AdtId {
+@@ -11002,7 +11677,11 @@ fn instance_adt_id(p: &mut Program, def: DefId, args: ArgsId) -> AdtId {
      let mut key = p.instance_key_hash(&crate::driver::graph::InstanceKey { def, args }).0;
      let at = loop {
          let at = (p.gx.inst_order.base + p.gx.inst_order.place_of(key)) as usize;
@@ -10121,7 +10122,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
              break at;
          }
          key = key.rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15;
-@@ -13176,6 +13854,12 @@ fn made_among(p: &Program, t: Ty, before: &[AdtId], depth: u32) -> bool {
+@@ -13176,6 +13855,12 @@ fn made_among(p: &Program, t: Ty, before: &[AdtId], depth: u32) -> bool {
  
  /// `ensure_adt_instances_in` for types already in the global
  /// store (signatures and fields at collect time).
@@ -10134,7 +10135,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
  fn ensure_global_adt_instances(p: &mut Program, t: Ty, depth: u32) {
      if depth > 32 {
          return;
-@@ -13248,7 +13932,7 @@ pub fn append_trait_default_templates(p: &mut Program) {
+@@ -13248,7 +13933,7 @@ pub fn append_trait_default_templates(p: &mut Program) {
              env.push(own);
              env = body_env(&mut p.tys, &p.gx.index, &env);
          }
@@ -10143,7 +10144,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
          p.gx.fn_scopes.push(FnScope { env, scope: tmpl.scope.clone() });
          p.gx.fn_class.push(FnClass::Template);
      }
-@@ -13415,10 +14099,12 @@ fn prove_trait_ref(
+@@ -13415,10 +14100,12 @@ fn prove_trait_ref(
              // The solver has no records for these heads.
              TyKind::FnPtr(_) if !is_default => Some(Vec::new()),
              TyKind::RawPtr(..) => Some(Vec::new()),
@@ -10159,7 +10160,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
                      return false;
                  }
                  Some(Vec::new())
-@@ -13697,15 +14383,153 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13697,15 +14384,153 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
          .collect();
      for rec in records {
          let Some(trec) = p.gx.index.trait_record(rec.trait_def).cloned() else { continue };
@@ -10317,7 +10318,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
              // `trait Tr: 'static`: the impl's Self type must be `'static`;
              // `type Req: 'static`: the impl's binding of `Req` must be.
              if let Predicate::TypeOutlives(t, Region::Static) = pred {
-@@ -13739,15 +14563,15 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13739,15 +14564,15 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
              goals.push(TraitRef { def: b.value.def, args, bindings });
          }
          if goals.is_empty() && statics.is_empty() {
@@ -10336,7 +10337,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
                  format!("this impl of `{tname}` does not satisfy the `'static` bound the trait requires"),
                  "Implement the trait for a type without references, or add `'static` bounds to the impl's type parameters.",
              ));
-@@ -13758,13 +14582,13 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13758,13 +14583,13 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
                  let tname = p.display_path(trec.name);
                  errs.push(Diag::new(
                      "L0612",
@@ -10353,7 +10354,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
  }
  
  /// Supertrait cycles among user traits (rustc E0391): an edge
-@@ -14472,6 +15296,15 @@ fn wf_goals(p: &mut Program, adt_idx: &FxMap<DefId, usize>, t: Ty, seen: &mut Ve
+@@ -14472,6 +15297,15 @@ fn wf_goals(p: &mut Program, adt_idx: &FxMap<DefId, usize>, t: Ty, seen: &mut Ve
              if let Some(def) = p.gx.index.trait_of_assoc(assoc.0) {
                  out.push(TraitRef { def, args: a, bindings: EMPTY_BINDINGS });
              }
@@ -10369,7 +10370,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
              in_args(p, seen, out, sized, a);
          }
          TyKind::FnDef(_, a) | TyKind::Closure(_, a) | TyKind::Opaque(_, a) => in_args(p, seen, out, sized, a),
-@@ -14703,9 +15536,16 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
+@@ -14703,9 +15537,16 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
          if rec.synthetic != Synthetic::None || !rec.local {
              continue;
          }
@@ -10388,7 +10389,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..eda83e6512698879723c50e427a9723b
      }
      for (ty, generics, span) in &p.gx.wf_headers {
          items.push((vec![(*ty, *span)], Vec::new(), generics.clone(), *span));
-@@ -14728,6 +15568,25 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
+@@ -14728,6 +15569,25 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
              .collect();
          let args = p.tys.intern_args(&own);
          generics.predicates.push(Predicate::Trait(Binder::plain(TraitRef { def: rec.def, args, bindings: EMPTY_BINDINGS })));
@@ -10540,7 +10541,7 @@ index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..c409302f8c709ec18a3cee890f2ac2aa
      // body end), two are ambiguous between traits (rustc E0034).
      if hits.is_empty() && deferred.len() == 1 {
 diff --git a/src/check/mod.rs b/src/check/mod.rs
-index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333ca7ab8f83 100644
+index 87ea220eacbf1765bd853a0afe6c1deb3a405988..9fdc8fabebf48684632d563b2b52172a022c02b1 100644
 --- a/src/check/mod.rs
 +++ b/src/check/mod.rs
 @@ -1367,6 +1367,11 @@ pub enum Res {
@@ -10995,18 +10996,34 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
              },
              _ => None,
          }
-@@ -14464,6 +14594,43 @@ impl<'p> Ctx<'p> {
+@@ -14464,6 +14594,59 @@ impl<'p> Ctx<'p> {
          if is_value {
              return self.value_call(e, callee, args, span);
          }
 +        // The resolver has already rewritten independent imports to their
 +        // actual binding. The provider installed the checked signature before
 +        // body checks; do not search a local function by its hash.
-+        if let Expr::Path(segs) = p.ast.expr(callee)
-+            && segs.len() == 1 && self.body_item_of(segs[0].name).is_none()
-+            && let BindingRes::Def(def) = self.binding(Namespace::Value, segs[0].name)
++        let template = match p.ast.expr(callee) {
++            Expr::Path(segs) => match segs.as_slice() {
++                [f] if self.body_item_of(f.name).is_none() => match self.binding(Namespace::Value, f.name) {
++                    BindingRes::Def(id) => Some(id),
++                    _ => None,
++                },
++                [ty, member] if !p.imported_methods.is_empty() && !ty.has_args()
++                    && self.body_item_of(ty.name).is_none() => match self.binding(Namespace::Type, ty.name) {
++                    BindingRes::Def(owner) => p.imported_methods.get(&(owner, member.name)).copied(),
++                    _ => None,
++                },
++                _ => None,
++            },
++            _ => None,
++        };
++        if let Some(def) = template
 +            && let Some((params, ret, generics, _)) = p.native_template(def)
 +        {
++            if let Some(owner) = p.defs.get(def).and_then(|data| data.parent) {
++                let _ = p.sig_of(&mut self.out.reads, owner);
++            }
 +            let _ = p.sig_of(&mut self.out.reads, def);
 +            let explicit = self.explicit_call_args(callee);
 +            self.check_turbofish_min(generics, 0, self.path_supplied(callee), span);
@@ -11039,7 +11056,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
          // `std::mem::drop(value)`: move the value and drop it now.
          // A user fn or body item named `drop` shadows the prelude
          // name, so the one-segment form checks those first.
-@@ -14920,6 +15087,10 @@ impl<'p> Ctx<'p> {
+@@ -14920,6 +15103,10 @@ impl<'p> Ctx<'p> {
                  BOOL
              }
              Res::Fn(f) => {
@@ -11050,7 +11067,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
                  // Path calls such as `Type::method(x)` pass `self` explicitly, so all params apply.
                  if let Some(Some(tmpl)) = p.gx.fn_templates.get(f.0 as usize).cloned() {
                      let explicit = self.explicit_path_args(callee, f);
-@@ -16621,6 +16792,29 @@ impl<'p> Ctx<'p> {
+@@ -16621,6 +16808,29 @@ impl<'p> Ctx<'p> {
      ) -> Ty {
          let p = self.p;
          let k = &*p.known;
@@ -11080,7 +11097,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
          // `Box` is a builtin deref step for method calls, as in
          // Rust. Its own `clone` is found before the step (it is
          // the one Box method this wave resolves at step zero),
-@@ -16638,7 +16832,13 @@ impl<'p> Ctx<'p> {
+@@ -16638,7 +16848,13 @@ impl<'p> Ctx<'p> {
                      self.check_args(&[], args, name_span);
                      return self.tys.mk_vec(el);
                  }
@@ -11095,7 +11112,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
                  "into_iter" => {
                      self.set_res(e, Res::BuiltinMethod { b: Builtin::BoxSliceIntoIter, derefs: 0, autoref: Autoref::None });
                      self.check_args(&[], args, name_span);
-@@ -17542,7 +17742,7 @@ impl<'p> Ctx<'p> {
+@@ -17542,7 +17758,7 @@ impl<'p> Ctx<'p> {
              (_, TyKind::Error) => return ERROR,
              _ => None,
          };
@@ -11104,7 +11121,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
              Some((b, autoref, params, ret)) => {
                  if autoref != Autoref::None {
                      self.check_packed_borrow(recv, name_span);
-@@ -17635,6 +17835,20 @@ impl<'p> Ctx<'p> {
+@@ -17635,6 +17851,20 @@ impl<'p> Ctx<'p> {
      /// predicates, encoding; TRIAGE T8/T12). The receiver form
      /// follows std: ASCII predicates and case maps take `&self`,
      /// the Unicode predicates take `self`.
@@ -11125,7 +11142,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
      fn char_method(&mut self, name: Sym) -> Option<(Builtin, Autoref, Vec<Ty>, Ty)> {
          use Builtin as B;
          let k = &*self.p.known;
-@@ -19163,11 +19377,21 @@ impl<'p> Ctx<'p> {
+@@ -19163,11 +19393,21 @@ impl<'p> Ctx<'p> {
      }
  
      /// `assert_eq!`/`assert_ne!` operand types `a` and `b`: one type with
@@ -11148,7 +11165,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
          } else if self.unify(a, b) {
              let a = self.deep(a);
              if !has_eq(self.p, &self.tys, a) || !has_debug(self.p, &self.tys, a) {
-@@ -19566,13 +19790,18 @@ impl<'p> Ctx<'p> {
+@@ -19566,13 +19806,18 @@ impl<'p> Ctx<'p> {
          }
          let mut seen = vec![false; variant.fields.len()];
          for &(fname, fspan, fe) in fields {
@@ -11169,7 +11186,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
                      let want = if gen_args.is_empty() { variant.fields[i].ty } else { self.subst_norm(variant.fields[i].ty, &gen_args, fspan) };
                      self.expect_expr(fe, want);
                      self.reject_unsized_value(fe);
-@@ -20177,7 +20406,7 @@ impl<'p> Ctx<'p> {
+@@ -20177,7 +20422,7 @@ impl<'p> Ctx<'p> {
          // Edition 2024: once a pattern is implicitly borrowing (a default
          // binding mode shift happened above it), an explicit `ref` borrow
          // in it is an error.
@@ -11178,7 +11195,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
              self.err(
                  "L0122",
                  span,
-@@ -20185,7 +20414,9 @@ impl<'p> Ctx<'p> {
+@@ -20185,7 +20430,9 @@ impl<'p> Ctx<'p> {
                  "Remove `ref`: the binding already borrows by default. To borrow explicitly, dereference with `&` at the top of the pattern first.",
              );
          }
@@ -11189,7 +11206,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
          let lty = match mode {
              BindMode::Move => t,
              BindMode::Ref(m) => self.tys.mk_ref(m, t),
-@@ -21627,7 +21858,7 @@ impl<'p> Ctx<'p> {
+@@ -21627,7 +21874,7 @@ impl<'p> Ctx<'p> {
                  TyKind::Ref(_, m, inner_ty) => {
                      // Edition 2024: an explicit `&` dereference inside an
                      // implicitly-borrowing pattern is an error.
@@ -11198,7 +11215,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
                          self.err(
                              "L0122",
                              span,
-@@ -24947,8 +25178,8 @@ impl<'p> Ctx<'p> {
+@@ -24947,8 +25194,8 @@ impl<'p> Ctx<'p> {
                  self.err(
                      "L0640",
                      span,
@@ -11209,7 +11226,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
                  );
              }
          }
-@@ -25150,7 +25381,29 @@ impl<'p> Ctx<'p> {
+@@ -25150,7 +25397,29 @@ impl<'p> Ctx<'p> {
                  self.out.generic_args[ei] = zargs.clone();
              }
              self.out.generic_site_args.push((ei, template, zargs.clone()));
@@ -11225,7 +11242,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
 +                && matches!(self.out.expr_res.get(ei), Some(Res::Fn(f)) if *f == template)
 +                && let Expr::Call { callee, args } = self.p.ast.expr(e)
 +                && args.len() == 1 && matches!(self.p.ast.expr(*callee), Expr::Path(_))
-+                && matches!(self.p.fn_info(template).loc, FnLoc::Item(_))
++                && matches!(self.p.fn_info(template).loc, FnLoc::Item(_) | FnLoc::Impl(..))
 +                && self.p.fn_shipped_crate(template).is_none()
 +                && self.p.gx.fn_templates[template.0 as usize].as_ref().is_some_and(|t|
 +                    matches!(t.transfer.as_deref(), Some(generics::Transfer::Argument(0))))
@@ -11240,7 +11257,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..11df9a00428fbd08ec85b2875bf3333c
          }
          self.hidden_fn_uses();
          // A generic Adt constructor names the template Adt; the
-@@ -25536,7 +25789,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
+@@ -25536,7 +25805,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,
@@ -17603,10 +17620,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..b2c9ef35aa131c1c79d7947f09d6b102
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..faae6e34b0e40f9daf467b2805a1e0d4d598a645
+index 0000000000000000000000000000000000000000..979e9318b7812bca08637cffbd753058da52fa93
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,291 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -17703,6 +17720,7 @@ index 0000000000000000000000000000000000000000..faae6e34b0e40f9daf467b2805a1e0d4
 +/// generation equality even when its entire signature is unchanged.
 +#[derive(PartialEq, Eq)]
 +pub struct TransferDefinition {
++    pub owner: Option<def::DefPathHash>,
 +    pub module: Option<(String, def::DefPathHash, bool)>,
 +    pub name: String,
 +    pub hash: def::DefPathHash,
@@ -18733,10 +18751,10 @@ index a42971cf10bbbdd13511f51c07aef68556044221..4f5308ee14c52e257ad258d3850b0d4d
      /// type; another hidden type (a caller loses `Send`, a closure captures
 diff --git a/src/driver/purity.rs b/src/driver/purity.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..41e82e6bbcd0e0c289cafd0ac6dd110da393d8c8
+index 0000000000000000000000000000000000000000..56de06d9137afa1c9001d8a393ed3d7090b1144d
 --- /dev/null
 +++ b/src/driver/purity.rs
-@@ -0,0 +1,923 @@
+@@ -0,0 +1,932 @@
 +//! An opt-in proof over the checked, borrow-checked IR. The only effects
 +//! admitted by this contract are local scalar operations and calls whose
 +//! callees have the same contract. Every normal path must terminate.
@@ -19534,10 +19552,19 @@ index 0000000000000000000000000000000000000000..41e82e6bbcd0e0c289cafd0ac6dd110d
 +            // Two providers in the same crate may have identical leaf names.
 +            let leaf = super::library::completion::transfer_leaf(p, f.name);
 +            let tables = p.resolved.as_ref().ok_or("missing transfer resolution")?;
-+            let module = tables.def_info.get(&p.def_id(id)).ok_or("missing transfer definition")?.module;
++            let nominal = p.fn_info(id).owner.map(|owner| p.def_of_adt(owner));
++            let info = tables.def_info.get(&nominal.unwrap_or_else(|| p.def_id(id))).ok_or("missing transfer definition")?;
++            let module = info.module;
++            let leaf = if nominal.is_some() {
++                let owner = super::library::completion::transfer_leaf(p, info.flat);
++                if !owner.starts_with(|c: char| c.is_ascii_uppercase()) {
++                    return Err("ambiguous transfer owner".into());
++                }
++                format!("{owner}::{leaf}")
++            } else { leaf.to_owned() };
 +            let root = crate::ty::defs::ROOT_MODULE;
 +            let name = if module == root {
-+                leaf.to_owned()
++                leaf
 +            } else {
 +                let owner = &tables.modules[module.0 as usize];
 +                if owner.parent != Some(root) { return Err("unrepresented transfer namespace".into()); }

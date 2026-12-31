@@ -94,6 +94,7 @@ impl ScalarConstant {
 /// generation equality even when its entire signature is unchanged.
 #[derive(PartialEq, Eq)]
 pub struct TransferDefinition {
+    pub owner: Option<def::DefPathHash>,
     pub module: Option<(String, def::DefPathHash, bool)>,
     pub name: String,
     pub hash: def::DefPathHash,

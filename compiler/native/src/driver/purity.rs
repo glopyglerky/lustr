@@ -795,10 +795,19 @@ impl Checked {
             // Two providers in the same crate may have identical leaf names.
             let leaf = super::library::completion::transfer_leaf(p, f.name);
             let tables = p.resolved.as_ref().ok_or("missing transfer resolution")?;
-            let module = tables.def_info.get(&p.def_id(id)).ok_or("missing transfer definition")?.module;
+            let nominal = p.fn_info(id).owner.map(|owner| p.def_of_adt(owner));
+            let info = tables.def_info.get(&nominal.unwrap_or_else(|| p.def_id(id))).ok_or("missing transfer definition")?;
+            let module = info.module;
+            let leaf = if nominal.is_some() {
+                let owner = super::library::completion::transfer_leaf(p, info.flat);
+                if !owner.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    return Err("ambiguous transfer owner".into());
+                }
+                format!("{owner}::{leaf}")
+            } else { leaf.to_owned() };
             let root = crate::ty::defs::ROOT_MODULE;
             let name = if module == root {
-                leaf.to_owned()
+                leaf
             } else {
                 let owner = &tables.modules[module.0 as usize];
                 if owner.parent != Some(root) { return Err("unrepresented transfer namespace".into()); }

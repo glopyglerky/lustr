@@ -286,6 +286,7 @@ impl Import {
                 }
             };
             Ok(driver::imports::TransferDefinition {
+                owner: t.owner.map(def::DefPathHash),
                 module: t.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
                 name: t.name.into(), hash: def::DefPathHash(t.path_hash),
                 parameters: t.parameters.iter().map(|name| (*name).into()).collect(),
@@ -647,6 +648,7 @@ impl Import {
             bind(root, name, *hash, ResKind::Alias, Namespace::Type, 0)?;
         }
         for t in &self.facts.templates {
+            if t.owner.is_some() { continue; }
             let module = t.module.as_ref().map_or(root, |(_, hash, _)| modules[hash].2);
             bind(module, &t.name, t.hash, ResKind::Fn, Namespace::Value, 1)?;
         }
@@ -909,13 +911,22 @@ impl driver::imports::Definitions for Import {
         }
         for t in &self.facts.templates {
             let id = def::DefId { krate: self.facts.index, hash: t.hash };
-            let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&id))
+            let parent = t.owner.map(|hash| def::DefId { krate: self.facts.index, hash });
+            let info = program.resolved.as_ref().and_then(|tables| tables.def_info.get(&parent.unwrap_or(id)))
                 .ok_or_else(|| vec![Self::failure("template binding missing")])?;
-            if info.kind != ResKind::Fn || program.defs.get(id).is_some() {
+            let kind = if parent.is_some() { ResKind::Adt } else { ResKind::Fn };
+            if info.kind != kind || program.defs.get(id).is_some() {
                 return Err(vec![Self::failure("conflicting template identity")]);
             }
-            let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::ForeignFn, None,
-                info.flat, ty::defs::Vis::Pub, Span::default());
+            let name = if let Some(owner) = parent {
+                let name = program.interner.intern(&t.name);
+                if program.imported_methods.insert((owner, name), id).is_some() {
+                    return Err(vec![Self::failure("duplicate extern associated template")]);
+                }
+                name
+            } else { info.flat };
+            let mut data = ty::defs::DefData::skeleton(ty::defs::DefKind::ForeignFn, parent,
+                name, ty::defs::Vis::Pub, Span::default());
             data.module = info.module;
             data.generics = Self::type_parameters(program, &t.parameters);
             data.sig = ty::SigData::Fn {
@@ -976,7 +987,11 @@ impl driver::imports::Definitions for Import {
         for t in &self.facts.templates {
             let id = def::DefId { krate: self.facts.index, hash: t.hash };
             let (inputs, output, generic, transfer) = program.native_template(id).ok_or("extern generic signature missing")?;
-            if transfer != &t.transfer || inputs.len() != t.inputs.len()
+            let data = program.defs.get(id).ok_or("missing template definition")?;
+            if data.parent != t.owner.map(|hash| def::DefId { krate: self.facts.index, hash })
+                || data.parent.is_some_and(|owner| program.interner.get(data.name) != t.name
+                    || program.imported_methods.get(&(owner, data.name)) != Some(&id))
+                || transfer != &t.transfer || inputs.len() != t.inputs.len()
                 || generic.params.iter().map(|p| program.interner.get(p.name)).ne(t.parameters.iter().map(String::as_str))
                 || inputs.iter().zip(&t.inputs).any(|(&ty, input)| !self.matches_field(&program.tys, ty, input))
                 || !self.matches_field(&program.tys, output, &t.output) {

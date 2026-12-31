@@ -273,7 +273,7 @@ fn parameter_type(cx: &mut Context, slot: u32, name: &str) {
 
 fn type_parameters(
     cx: &mut Context, sdk: &Sdk, paths: &mut HashTableOwned, id: u32, hash: u64,
-    params: &[NamedDefinition], record: bool,
+    params: &[NamedDefinition], record: bool, implementation: Option<u32>,
 ) -> Result<(), String> {
     let index = id as usize;
     let mut ids = Vec::with_capacity(params.len());
@@ -288,7 +288,9 @@ fn type_parameters(
         ids.push(slot);
     }
     cx.fact("generics_of", index, |cx| {
-        cx.opaque.emit_raw_bytes(&[0, 0]); // Root declaration, no inherited parameters.
+        cx.opaque.emit_bool(implementation.is_some());
+        if let Some(parent) = implementation { cx.def(parent); }
+        cx.opaque.emit_usize(0); // An admitted impl has no inherited parameters.
         cx.opaque.emit_usize(params.len());
         for (slot, (&def, param)) in ids.iter().zip(params).enumerate() {
             cx.symbol(&param.name);
@@ -304,7 +306,8 @@ fn type_parameters(
         cx.opaque.emit_raw_bytes(&[0, 0, 0]);
     });
     cx.fact("explicit_clauses_of", index, |cx| {
-        cx.opaque.emit_u8(0);
+        cx.opaque.emit_bool(implementation.is_some());
+        if let Some(parent) = implementation { cx.def(parent); }
         cx.opaque.emit_usize(params.len());
         for (slot, param) in params.iter().enumerate() {
             // Every admitted parameter has the implicit core::marker::Sized bound.
@@ -374,6 +377,7 @@ pub(super) fn encode_records(
     mut id: u32, records: &[Record], sdk: &Sdk,
     first_module: u32, modules: &[crate::Module<'_>], members: &mut [Vec<u32>],
     templates: &[(&crate::Template, u32)], traits: &[(u32, &crate::Trait)], trait_impls: &alloc::collections::BTreeMap<Span, TraitImpl<'_>>,
+    inherent: &alloc::collections::BTreeMap<(u32, u32), Inherent<'_>>,
 ) -> Result<(Array, Array), String> {
     let path = |record: &Record| {
         let owner = record.definition.span.file.checked_sub(1).map_or(root, |i|
@@ -404,7 +408,7 @@ pub(super) fn encode_records(
         named(id, parent, kind, hash, &record.definition).write_key(cx, 0, &record.docs);
         public(cx, id);
         cx.fact("expn_that_defined", index, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
-        type_parameters(cx, sdk, path_map, id, hash, &record.parameters, true)?;
+        type_parameters(cx, sdk, path_map, id, hash, &record.parameters, true, None)?;
         let seed = root.wrapping_mul(3).wrapping_add(hash);
         cx.fact("repr_options", index, |cx| default_repr(cx, seed));
         if let Some(variants) = &record.variants {
@@ -510,7 +514,10 @@ pub(super) fn encode_records(
     }
     for &(template, def) in templates {
         let item = &template.definition;
-        let (parent, scope) = if let Some(slot) = item.span.file.checked_sub(1) {
+        let implementation = template.implementation.as_ref().map(|(_, span)| &inherent[&(span.file, span.lo)]);
+        let (parent, scope) = if let Some(imp) = implementation {
+            (imp.id, crate::identity::impl_path_hash(imp.scope, imp.ordinal))
+        } else if let Some(slot) = item.span.file.checked_sub(1) {
             members[slot as usize].push(def);
             (first_module + slot, type_path_hash(root, &modules[slot as usize].definition.name))
         } else {
@@ -523,12 +530,16 @@ pub(super) fn encode_records(
         }
         id += 1 + template.parameters.len() as u32;
         let i = def as usize;
-        let mut entry = named(def, parent, 12, hash, item);
+        let kind = if implementation.is_some() {
+            cx.fact("assoc_container", i, |cx| cx.opaque.emit_u8(1));
+            15
+        } else { 12 };
+        let mut entry = named(def, parent, kind, hash, item);
         entry.key = 6;
         entry.write_key(cx, 0, &template.docs);
         public(cx, def);
         cx.fact("expn_that_defined", i, |cx| cx.opaque.emit_raw_bytes(&[0, 0]));
-        type_parameters(cx, sdk, path_map, def, hash, &template.parameters, false)?;
+        type_parameters(cx, sdk, path_map, def, hash, &template.parameters, false, implementation.map(|imp| imp.id))?;
         cx.fact("type_of", i, |cx| fn_type(cx, def, &template.parameters));
         cx.fact("fn_sig", i, |cx| {
             cx.opaque.emit_usize(0);

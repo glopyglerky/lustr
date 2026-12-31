@@ -2343,9 +2343,8 @@ pub fn add_one(mut input: TokenStream) -> TokenStream {
 #[ignore = "requires a package built with --proc-macro-source"]
 fn cargo_native_consumer_tracks_a_host_proc_macro() {
     let f = Fixture::new("cargo-native-proc-macro");
-    if !f.package.join("libexec/lustr-macro-expansion/bin/lustr-expand-proc-macro").is_file() {
-        return;
-    }
+    // Exercise Cargo even when the package lacks a macro worker.
+    // A missing expansion route is a qualification failure.
     f.source("Cargo.toml", r#"
 [package]
 name = "macro_consumer"
@@ -7091,13 +7090,17 @@ fn main() {
 fn cargo_native_library_inventory_separates_templates_from_generated_instances() {
     let f = Fixture::new("library-inventory");
     f.source("Cargo.toml", "[package]\nname=\"inventory\"\nversion=\"0.1.0\"\nedition=\"2024\"\n[workspace]\n");
-    f.source("src/lib.rs", r#"#![no_std]
+    let provider = r#"#![no_std]
 pub struct Item { pub value: u64 }
 pub enum Choice { Left, Right }
 pub const fn limited(value: u64) -> u64 { value }
 impl Item { pub fn private_spelling<T>(value: T) -> T { value } }
 pub fn use_generic(value: u64) -> u64 { Item::private_spelling(value) }
-"#);
+"#;
+    // Keep the original counter and diagnostic checks with a body
+    // that really drops a second, potentially owning argument.
+    f.source("src/lib.rs", &provider.replace("(value: T)", "(value: T, _drop: T)")
+        .replace("private_spelling(value)", "private_spelling(value, 7)"));
     for op in ["check", "build"] {
         let out = f.invoke(op, f.native_cargo().args([op, "--lib", "--offline"]));
         let err = String::from_utf8_lossy(&out.stderr);
@@ -7114,6 +7117,16 @@ pub fn use_generic(value: u64) -> u64 { Item::private_spelling(value) }
         assert!(!message.contains("private_spelling"), "{message}");
         assert!(!f.root.join("target/debug/libinventory.rlib").exists());
     }
+    // The original unary example has a complete transfer. Demand that
+    // the provider's own call and the client's use agree after recovery.
+    f.source("src/lib.rs", provider);
+    f.source("src/main.rs", r#"use inventory::Item;
+fn main() {
+    println!("{} {}", inventory::use_generic(42), Item::private_spelling(7u32));
+}
+"#);
+    f.succeeds("repair-check", f.native_cargo().args(["check", "--offline"]));
+    assert_eq!(f.succeeds("repair-run", f.native_cargo().args(["run", "--offline", "--quiet"])).stdout, b"42 7\n");
 }
 
 #[test]
@@ -7321,11 +7334,19 @@ fn main() {
     assert_eq!(f.succeeds("payload-run", f.native_cargo().args(run)).stdout, b"42 true\n");
     f.source("src/main.rs", &reader.replace("x.fits()", "x.fits() && match model::Decision::Yes(N) { model::Decision::Yes(v) => v == 42, model::Decision::No => false }"));
     assert_eq!(f.succeeds("payload-consumer", f.native_cargo().args(run)).stdout, b"42 true\n");
+    // The former generic method refusal must work even alongside the
+    // shipped methods, const provider and another inherent impl.
+    f.source("model/src/lib.rs", &format!("{provider}impl Offer {{ pub fn id<T>(x: T) -> T {{ x }} }}\n"));
+    f.source("src/main.rs", reader);
+    f.succeeds("generic-check", f.native_cargo().args(["check", "--offline"]));
+    assert_eq!(f.succeeds("generic-run", f.native_cargo().args(run)).stdout, b"42 true\n");
+    f.source("src/main.rs", &reader.replace("x.fits()", "model::Offer::id(x).fits()"));
+    assert_eq!(f.succeeds("generic-consumer", f.native_cargo().args(run)).stdout, b"42 true\n");
     let previous = std::fs::read(&binary).unwrap();
     for (label, new_provider, new_reader, expected) in [
         ("consumer", provider.to_string(), reader.replace("ok: bool", "ok: u8"), "L0110"),
         ("provider", provider.replace("-> u64 { n }", "-> u64 { true }"), reader.to_string(), "L0110"),
-        ("generic", format!("{provider}impl Offer {{ pub fn id<T>(x: T) -> T {{ x }} }}\n"), reader.to_string(), "UnintegratedInventory"),
+        ("generic-drop", format!("{provider}impl Offer {{ pub fn id<T>(x: T, _y: T) -> T {{ x }} }}\n"), reader.to_string(), "UnintegratedInventory"),
         ("unrepresented", format!("{provider}pub enum Decision {{ Yes = 7, No }}\n"), reader.to_string(), "discriminants"),
     ] {
         f.source("model/src/lib.rs", &new_provider);
@@ -9945,4 +9966,101 @@ fn main() {
     }
     f.source(path, lib);
     f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 7 0\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_generic_associated_functions_preserve_the_inherent_owner() {
+    let f = Fixture::new("generic-inherent");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "policy/src/lib.rs";
+    let library = r#"#![no_std]
+pub struct Offer { pub size: u64 }
+pub struct Grant { pub size: u64 }
+pub fn pair<T>(a: T, b: T) -> (T, T) { (a, b) }
+impl Offer {
+    pub fn pair<T>(a: T, b: T) -> (T, T) { (b, a) }
+    pub fn size(self) -> u64 { self.size }
+}
+impl Grant { pub fn pair<T>(a: T, b: T) -> (T, T) { (a, b) } }
+impl Offer { pub fn id<T>(x: T) -> T { x } }
+"#;
+    f.source(path, library);
+    let client = r#"use model::{Offer, Grant};
+fn main() {
+    let m = Offer::id(Offer { size: 42 });
+    let (x, y) = Offer::pair::<u64>(9, 7);
+    let (z, _) = Grant::pair(1u32, 2u32);
+    let (a, _) = model::pair(3u64, 4u64);
+    println!("{} {} {} {} {}", m.size(), x, y, z, a);
+}
+"#;
+    let main = f.source("src/main.rs", client);
+    let exe = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &exe, b"42 7 9 1 3\n");
+    f.source(path, &library.replace("(b, a)", "(a, b)"));
+    f.compare_library_readers("edited", "policy", "model", &main, &exe, b"42 9 7 1 3\n");
+    for (label, invalid) in [
+        ("owner", client.replace("Offer::id(", "Grant::id(")),
+        ("root", client.replace("Offer::id(", "model::id(")),
+        ("mismatch", client.replace("9, 7", "9, false")),
+    ] {
+        f.source("src/main.rs", &invalid);
+        let out = f.invoke(label, f.native_cargo().args(["check","--offline"]));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.code() == Some(101) && err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+    }
+    f.source("src/main.rs", client);
+    f.source(path, library);
+    f.compare_library_readers("repaired", "policy", "model", &main, &exe, b"42 7 9 1 3\n");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_associated_transfer_proofs_keep_nominal_and_module_scope() {
+    let f = Fixture::new("associated-proof");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("model/src/lib.rs", r#"#![no_std]
+pub mod store;
+pub struct Offer { pub value: u64, pub ready: bool }
+impl Offer { pub fn pair<T>(a: T, b: T) -> (T, T) { (b, a) } }
+"#);
+    f.source("model/src/store.rs", r#"pub struct Grant { pub value: u64 }
+impl Grant { pub fn pair<T>(a: T, b: T) -> (T, T) { (a, b) } }
+"#);
+    let app = r#"use model::Offer as Request;
+use model::store::Grant;
+fn main() {
+    let (a, b) = Request::pair(1u64, 2u64);
+    let (x, y) = Grant::pair(3u32, 4u32);
+    println!("{} {} {} {}", a, b, x, y);
+}
+"#;
+    let main = f.source("src/main.rs", app);
+    let exe = f.root.join("target/debug/calls");
+    f.compare_library_readers("both", "model", "model", &main, &exe, b"2 1 3 4\n");
+    let log = f.root.join("proofs.jsonl");
+    for op in ["check", "build"] {
+        f.succeeds(&format!("proof-{op}"), f.native_cargo()
+            .args([op, "--manifest-path", "model/Cargo.toml", "--lib", "--offline"])
+            .env("CARGO_TARGET_DIR", f.root.join("verified"))
+            .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+            .env("LUSTR_PROOF_PATH", &log));
+        let rows = std::fs::read_to_string(&log).unwrap();
+        let last: serde_json::Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+        assert_eq!(last["mode"], op);
+        assert_eq!(last["module_sources"].as_array().unwrap().len(), 1);
+        assert_eq!(last["functions"], 2);
+        assert_eq!(last["backend_verified"], false);
+        let mut moves = last["linear_transfers"].as_array().unwrap().clone();
+        moves.sort_by_key(|t| t["name"].as_str().unwrap().to_string());
+        assert_eq!(moves, [
+            serde_json::json!({"name":"Offer::pair", "inputs":2, "moves":[1,0]}),
+            serde_json::json!({"name":"store::Grant::pair", "inputs":2, "moves":[0,1]}),
+        ]);
+    }
 }

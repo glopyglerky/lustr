@@ -14597,11 +14597,27 @@ impl<'p> Ctx<'p> {
         // The resolver has already rewritten independent imports to their
         // actual binding. The provider installed the checked signature before
         // body checks; do not search a local function by its hash.
-        if let Expr::Path(segs) = p.ast.expr(callee)
-            && segs.len() == 1 && self.body_item_of(segs[0].name).is_none()
-            && let BindingRes::Def(def) = self.binding(Namespace::Value, segs[0].name)
+        let template = match p.ast.expr(callee) {
+            Expr::Path(segs) => match segs.as_slice() {
+                [f] if self.body_item_of(f.name).is_none() => match self.binding(Namespace::Value, f.name) {
+                    BindingRes::Def(id) => Some(id),
+                    _ => None,
+                },
+                [ty, member] if !p.imported_methods.is_empty() && !ty.has_args()
+                    && self.body_item_of(ty.name).is_none() => match self.binding(Namespace::Type, ty.name) {
+                    BindingRes::Def(owner) => p.imported_methods.get(&(owner, member.name)).copied(),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(def) = template
             && let Some((params, ret, generics, _)) = p.native_template(def)
         {
+            if let Some(owner) = p.defs.get(def).and_then(|data| data.parent) {
+                let _ = p.sig_of(&mut self.out.reads, owner);
+            }
             let _ = p.sig_of(&mut self.out.reads, def);
             let explicit = self.explicit_call_args(callee);
             self.check_turbofish_min(generics, 0, self.path_supplied(callee), span);
@@ -25392,7 +25408,7 @@ impl<'p> Ctx<'p> {
                 && matches!(self.out.expr_res.get(ei), Some(Res::Fn(f)) if *f == template)
                 && let Expr::Call { callee, args } = self.p.ast.expr(e)
                 && args.len() == 1 && matches!(self.p.ast.expr(*callee), Expr::Path(_))
-                && matches!(self.p.fn_info(template).loc, FnLoc::Item(_))
+                && matches!(self.p.fn_info(template).loc, FnLoc::Item(_) | FnLoc::Impl(..))
                 && self.p.fn_shipped_crate(template).is_none()
                 && self.p.gx.fn_templates[template.0 as usize].as_ref().is_some_and(|t|
                     matches!(t.transfer.as_deref(), Some(generics::Transfer::Argument(0))))

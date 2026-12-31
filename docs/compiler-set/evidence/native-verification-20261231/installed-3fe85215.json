@@ -1,0 +1,56 @@
+{
+  "package": {
+    "schema": "lustr-build-v1",
+    "source_commit": "3fe85215406dc8cb012fdb5c750c71e74413e8a8",
+    "source_tree": "dab3d8a026dc80f59ccbfcf8fc5c255452eb9b34",
+    "rust_source": "5b7b37aefcb5b2fba3c2392bc9065b9e4602d494",
+    "rust_driver": false,
+    "sha256": {
+      "bin/lustr": "72cd06cf0718a76c480bc4fec705c6930421fd879bffd381d3502356f6b44bd8",
+      "bin/lust": "3822521a750376eea0b5a95ff2f429763273bd314bc107beaab69a36d3a69131",
+      "bin/lust-core": "753837a21f3d7701361d7e0e15ad5603805b5a23c1e4804d8212243a5fbbc399",
+      "bin/cargo": "da29c2a9ff7f85bda5587e9c974e05c9e2a7196377e54466f6e9d6f9e00b2530",
+      "lib/liblustr_native_core.so": "e90bc33999ec224652dfd97c2b42ea591bcb1916fbca9a8c85f4f3f664856a12"
+    }
+  },
+  "command": "compiler_contract --ignored --test-threads=4",
+  "harness_sha256": "ccceb69eed694d8be4a2d9e8a1e031a02bd94c656898382c7f46b42ebeba1adb",
+  "reported_passed": 149,
+  "exercised_passed": 148,
+  "early_return": [
+    "cargo_native_consumer_tracks_a_host_proc_macro"
+  ],
+  "failed": [
+    "cargo_builds_a_host_proc_macro_with_the_pinned_compiler",
+    "cargo_compiles_foreign_functions_attributes_strings_and_callbacks",
+    "cargo_freestanding_executable_combines_native_objects_and_rust",
+    "cargo_preserves_unions_crate_policies_and_target_features",
+    "cargo_runs_proc_macro_unit_tests_with_the_matching_rust_runtime",
+    "cargo_static_library_combines_native_objects_with_rust_async_code",
+    "ordinary_cargo_resolves_transitive_rust_metadata",
+    "ordinary_cargo_runs_mixed_procedural_macros_once",
+    "ordinary_cargo_uses_the_rust_context_for_unrepresented_dependencies",
+    "rust_attribute_named_test_can_change_the_mixed_crate_namespace"
+  ],
+  "filtered": 29,
+  "unchanged_policy": {
+    "commit": "498a1fea9aaaf87602d4383ff5181ec4380c820d",
+    "tree": "3b98bd7d7d9e8f2f266b972ecbbbb642c804c35b",
+    "driver_disabled": true,
+    "check": "UnintegratedInventory",
+    "build": "UnintegratedInventory",
+    "test_passed": 24
+  },
+  "bluefe": {
+    "revision": "d69e726462b80d5515af98d1ec9adbf9d145bd33",
+    "admission_sha256": "8460863184793550f04cdac3da49769116074012edae975c890b107ee926e7ae",
+    "pairing": 39,
+    "project": 4,
+    "verification": 44,
+    "solver_isolation": 7,
+    "clean_checkout_replay": true,
+    "artifact_restore_and_execution": true,
+    "independent_theorem_proof": false
+  },
+  "release_qualified": false
+}

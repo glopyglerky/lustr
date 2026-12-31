@@ -198,6 +198,30 @@ pub(crate) fn encode(
         }
     }
     let mut owner_impls = BTreeMap::<u32, Vec<u32>>::new();
+    // A single source-ordered impl inventory covers both emitted methods
+    // and generic bodies. Definitions cannot be grouped by codegen class:
+    // mixed impls must have a single DefKey and a single list of items.
+    let mut groups = BTreeMap::new();
+    for ((name, span), lo, index) in input.functions.iter().enumerate().filter_map(|(i, f)|
+        Some((f.receiver.as_ref()?, f.span.lo, first_function + i as u32)))
+        .chain(templates.iter().filter_map(|(t, id)| Some((t.implementation.as_ref()?, t.definition.span.lo, *id)))) {
+        if trait_impls.contains_key(span) { continue; }
+        let group = groups.entry((span.file, span.lo)).or_insert((name, *span, Vec::new()));
+        if group.0 != name || group.1 != *span { return Err("conflicting inherent impl owners".into()); }
+        group.2.push((lo, index));
+    }
+    for (key, (name, span, mut methods)) in groups {
+        let &(owner, record) = owners.get(&(span.file, name)).ok_or("missing inherent impl record")?;
+        let scope = span.file.checked_sub(1).map_or(stable_id, |slot|
+            crate::identity::type_path_hash(stable_id, &input.modules[slot as usize].definition.name));
+        let ordinal = impl_counts[span.file as usize];
+        impl_counts[span.file as usize] += 1;
+        let id = next_id + inherent.len() as u32;
+        owner_impls.entry(owner).or_default().push(id);
+        methods.sort_unstable();
+        inherent.insert(key, projection::Inherent { id, owner, ordinal, scope, record, span,
+            methods: methods.into_iter().map(|(_, id)| id).collect() });
+    }
     let mut children = Vec::new();
     let mut members = alloc::vec![Vec::new(); input.modules.len()];
     // File modules have a type namespace DefKey. Both the function's
@@ -220,15 +244,7 @@ pub(crate) fn encode(
             }
             impl_path_hash(scope, imp.ordinal)
         } else if let Some((name, span)) = &function.receiver {
-            let &(owner, record) = owners.get(&(span.file, name)).ok_or("missing inherent impl record")?;
-            let id = next_id + inherent.len() as u32;
-            let implementation = inherent.entry((span.file, span.lo)).or_insert_with(|| {
-                let ordinal = impl_counts[span.file as usize];
-                impl_counts[span.file as usize] += 1;
-                owner_impls.entry(owner).or_default().push(id);
-                projection::Inherent { id, owner, ordinal, scope, record, span: *span, methods: Vec::new() }
-            });
-            implementation.methods.push(index);
+            let implementation = &inherent[&(span.file, span.lo)];
             receiver = Some((name.as_str(), implementation.ordinal));
             impl_path_hash(scope, implementation.ordinal)
         } else {
@@ -307,7 +323,7 @@ pub(crate) fn encode(
     } else if !input.records.is_empty() || !templates.is_empty() || !input.traits.is_empty() {
         projection::encode_records(&mut cx, stable_id, &mut path_map, &mut children,
             first_record, input.records, sdk, first_module, input.modules, &mut members, &templates,
-            &traits, &trait_impls)?
+            &traits, &trait_impls, &inherent)?
     } else {
         (Array::EMPTY, Array::EMPTY)
     };
@@ -404,7 +420,7 @@ pub(crate) fn encode(
         let public: BTreeMap<_, _> = input.functions.iter().zip(&definitions)
             .filter(|(f, _)| f.public && f.receiver.is_none())
             .map(|(f, &(index, _))| (f.definition, index))
-            .chain(templates.iter().map(|&(t, index)| (t.id, index))).collect();
+            .chain(templates.iter().filter(|(t, _)| t.implementation.is_none()).map(|&(t, index)| (t.id, index))).collect();
         let first_const = next_id + inherent.len() as u32;
         let first_use = first_const + input.constants.len() as u32;
         let mut exports = Vec::with_capacity(input.reexports.len());

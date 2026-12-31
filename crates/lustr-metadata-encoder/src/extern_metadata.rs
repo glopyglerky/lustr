@@ -248,6 +248,7 @@ pub struct RecordDefinition<'a> {
 
 #[derive(Debug)]
 pub struct TransferDefinition<'a> {
+    pub owner: Option<u64>,
     pub module: Option<(&'a str, u64, bool)>,
     pub name: &'a str,
     pub path_hash: u64,
@@ -997,8 +998,9 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
         (index, (slot as u32, module.map_or(0, |m| m.0)))).collect();
     let mut fields = FieldReader { krate: &krate, slots, remaining: crate::MAX_FIELD_NODES };
     let mut member_types = BTreeSet::new();
+    let mut templates = Vec::new();
     for (index, module) in declarations {
-        let record = read_record(&krate, index, &mut indices, &mut ordinals, sdk, &mut fields, module, &mut constructors)?;
+        let record = read_record(&krate, index, &mut indices, &mut ordinals, sdk, &mut fields, module, &mut constructors, &mut templates)?;
         if let Some((parent, ..)) = module {
             member_types.insert((parent, record.name)).then_some(())?;
         } else {
@@ -1010,27 +1012,30 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     }
     constructors.is_empty().then_some(())?;
     let traits = read_traits(&mut fields, &records, sdk, declared_traits, &mut type_names, &mut indices, &mut ordinals)?;
-    let mut templates = Vec::new();
-    if !generic.is_empty() {
+    let associated_count = templates.len();
+    if !generic.is_empty() || associated_count != 0 {
         let shapes = records.iter().map(|r| (r.parameters.len(), r.variants.is_none().then(||
             r.fields.iter().map(|f| &f.1).collect()))).collect::<Vec<_>>();
         for (index, module) in generic {
-            let t = read_transfer(&krate, index, &mut indices, sdk, &mut fields, module)?;
+            let t = read_transfer(&krate, index, &mut indices, sdk, &mut fields, module, None)?;
             let scope = match module {
                 Some((parent, ..)) => module_values.get_mut(&parent)?,
                 None => &mut names,
             };
-            (scope.insert(t.name) && crate::valid_transfer(t.parameters.len(), &t.inputs.iter().collect::<Vec<_>>(),
-                &t.output, &t.moves, &shapes)).then_some(())?;
+            scope.insert(t.name).then_some(())?;
             public_targets.insert(index, (PublicKind::Function, t.path_hash));
             templates.push(t);
+        }
+        for t in &templates {
+            crate::valid_transfer(t.parameters.len(), &t.inputs.iter().collect::<Vec<_>>(),
+                &t.output, &t.moves, &shapes).then_some(())?;
         }
     }
     krate.identity.templates = templates;
     // Private code alone cannot be inferred to have an empty link inventory.
     krate.identity.aliases = aliases;
     krate.identity.traits = traits;
-    let data_items = krate.identity.traits.len() + alias_count + krate.identity.templates.len() + records.len() + constants.len() + private_constants;
+    let data_items = krate.identity.traits.len() + alias_count + (krate.identity.templates.len() - associated_count) + records.len() + constants.len() + private_constants;
     let reexports = krate.value("module_children_reexports", 0)?;
     let prelude = if sdk.standard { "std" } else { "core" };
     if only_implicit_prelude_reexport(data, reexports, prelude) != Some(true) {
@@ -1095,11 +1100,15 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
 /// Validate the declaration, parameter map, size bounds and representation
 /// as a single inventory. The completed graph must justify covariance.
 fn type_parameters<'a>(
-    krate: &IndexedCrate<'a>, index: usize, hash: u64, indices: &mut BTreeSet<usize>, sdk: &Sdk, record: bool,
+    krate: &IndexedCrate<'a>, index: usize, hash: u64, indices: &mut BTreeSet<usize>, sdk: &Sdk, record: bool, implementation: Option<usize>,
 ) -> Option<Vec<&'a str>> {
     let mut gen_info = krate.record("generics_of", index)?;
     let mut clauses = krate.record("explicit_clauses_of", index)?;
-    (gen_info.take(2)? == [0, 0] && clauses.byte()? == 0).then_some(())?;
+    for r in [&mut gen_info, &mut clauses] {
+        (r.byte()? == u8::from(implementation.is_some())).then_some(())?;
+        if let Some(id) = implementation { (r.local_def()? == id).then_some(())?; }
+    }
+    (gen_info.leb()? == 0).then_some(())?;
     let count = gen_info.leb()?;
     (count <= 16 && clauses.leb()? == count && indices.len().checked_add(count)? <= 65_535).then_some(())?;
     let mut params = Vec::new();
@@ -1546,7 +1555,7 @@ fn inline_ctor(ty: &mut Read<'_>, expected: Option<(crate::StructCtor, usize)>) 
 fn read_record<'a>(
     krate: &IndexedCrate<'a>, index: usize, indices: &mut BTreeSet<usize>, ordinals: &mut BTreeMap<usize, BTreeSet<u32>>, sdk: &Sdk,
     reader: &mut FieldReader<'_, 'a>, module: Option<(usize, &'a str, u64, bool)>,
-    constructors: &mut BTreeMap<usize, usize>,
+    constructors: &mut BTreeMap<usize, usize>, templates: &mut Vec<TransferDefinition<'a>>,
 ) -> Option<RecordDefinition<'a>> {
     let root = krate.identity.stable_id;
     let (parent, owner) = module.map_or((0, root), |m| (m.0, m.2));
@@ -1560,7 +1569,7 @@ fn read_record<'a>(
         && repr[..5] == [0; 5]
         && repr[5..] == root.wrapping_mul(3).wrapping_add(path_hash).to_le_bytes()).then_some(())?;
     read_doc_comments(krate, index)?;
-    let parameters = type_parameters(krate, index, path_hash, indices, sdk, true)?;
+    let parameters = type_parameters(krate, index, path_hash, indices, sdk, true, None)?;
     if krate.value::<1>("def_kind", index)? == [4] {
         (krate.array("inherent_impls", index)?.1 == 0
             && krate.array("module_children_reexports", index)?.1 == 0
@@ -1653,20 +1662,8 @@ fn read_record<'a>(
     };
     let (at, impl_count) = krate.array("inherent_impls", index)?;
     if impl_count != 0 {
-        (count == 1 && record.parameters.is_empty() && indices.len().checked_add(impl_count)? <= 65_535).then_some(())?;
-        let crate::FieldType::Scalar(scalar) = record.fields[0].1 else { return None; };
-        let field = Read::new(krate.data, position).leb()?;
-        // The original type record is repeated or abbreviated in both the
-        // impl and each FnSig. Verify the owner, field identity and repr
-        // at every use, even when a different record has the same layout.
-        let mut receiver = |ty: &mut Read<'a>| ty.decode_abbreviated(|ty| {
-            (ty.byte()? == 5 && ty.local_def()? == index && ty.leb()? == 1
-                && ty.local_def()? == index && ty.byte()? == 0 && ty.symbol()? == name
-                && ty.take(3)? == [1, 0, 1] && ty.local_def()? == field
-                && ty.symbol()? == record.fields[0].0 && ty.field_access(krate, field, parent)? == record.fields[0].2
-                && ty.take(4)? == [0, 0, 4, 0]
-                && ty.take(13)? == repr && ty.leb()? == 0).then_some(())
-        });
+        (record.parameters.is_empty() && indices.len().checked_add(impl_count)? <= 65_535).then_some(())?;
+        let expected = crate::FieldType::Record(reader.slots.get(&index)?.0, Vec::new());
         let mut method_names = BTreeSet::new();
         let mut implementations = Read::new(krate.data, at);
         for _ in 0..impl_count {
@@ -1684,7 +1681,7 @@ fn read_record<'a>(
                 && krate.record("generics_of", implementation)?.take(7)? == [0; 7]
                 && krate.record("explicit_clauses_of", implementation)?.take(2)? == [0; 2]
                 && krate.position("impl_trait_header", implementation)? == 0).then_some(())?;
-            receiver(&mut krate.record("type_of", implementation)?)?;
+            (reader.read(&mut krate.record("type_of", implementation)?, &[], 0)? == expected).then_some(())?;
             let (at, methods) = krate.array("associated_item_or_field_def_ids", implementation)?;
             (methods > 0 && indices.len().checked_add(methods)? <= 65_535).then_some(())?;
             let mut ids = Read::new(krate.data, at);
@@ -1692,7 +1689,15 @@ fn read_record<'a>(
                 let method = ids.leb()?;
                 (method != 0 && indices.insert(method) && krate.value::<1>("def_kind", method)? == [15]
                     && krate.record("assoc_container", method)?.byte()? == 1).then_some(())?;
-                let function = read_callable(krate, method, Some((implementation, ordinal, scalar, &mut receiver)), module)??;
+                if krate.position("optimized_mir", method)? != 0 {
+                    let t = read_transfer(krate, method, indices, sdk, reader, module, Some((implementation, impl_hash, path_hash)))?;
+                    method_names.insert(t.name).then_some(())?;
+                    templates.push(t);
+                    continue;
+                }
+                let [(_, crate::FieldType::Scalar(scalar), _)] = record.fields.as_slice() else { return None; };
+                let mut receiver = |ty: &mut Read<'a>| (reader.read(ty, &[], 0)? == expected).then_some(());
+                let function = read_callable(krate, method, Some((implementation, ordinal, *scalar, &mut receiver)), module)??;
                 method_names.insert(function.name).then_some(())?;
                 record.methods.push(function);
             }
@@ -1706,8 +1711,10 @@ fn read_record<'a>(
 fn read_transfer<'a>(
     krate: &IndexedCrate<'a>, index: usize, indices: &mut BTreeSet<usize>, sdk: &Sdk,
     fields: &mut FieldReader<'_, 'a>, module: Option<(usize, &'a str, u64, bool)>,
+    implementation: Option<(usize, u64, u64)>,
 ) -> Option<TransferDefinition<'a>> {
-    let (parent, scope) = module.map_or((0, krate.identity.stable_id), |m| (m.0, m.2));
+    let (parent, scope) = implementation.map(|(id, hash, _)| (id, hash))
+        .unwrap_or_else(|| module.map_or((0, krate.identity.stable_id), |m| (m.0, m.2)));
     let mut key = krate.record("def_keys", index)?;
     (key.byte()? == 1 && key.leb()? == parent && key.byte()? == 6).then_some(())?;
     let name = key.symbol()?;
@@ -1719,9 +1726,9 @@ fn read_transfer<'a>(
         && krate.record("codegen_fn_attrs", index)?.take(20)? == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0]
     ).then_some(())?;
     read_doc_comments(krate, index)?;
-    let parameters = type_parameters(krate, index, path_hash, indices, sdk, false)?;
+    let parameters = type_parameters(krate, index, path_hash, indices, sdk, false, implementation.map(|v| v.0))?;
     let (inputs, output, moves) = read_move_body(krate, index, &parameters, fields, None)?;
-    Some(TransferDefinition { module: module.map(|(_, name, hash, public)| (name, hash, public)),
+    Some(TransferDefinition { owner: implementation.map(|v| v.2), module: module.map(|(_, name, hash, public)| (name, hash, public)),
         name, path_hash, parameters, inputs, output, moves })
 }
 

@@ -125,7 +125,7 @@ impl Inventory {
                 } else {
                     counts.provider_scanned += 1;
                     if super::source_function(p, id) { provider.push(id); }
-                    else if class == FnClass::Template && matches!(function.loc, FnLoc::Item(_))
+                    else if class == FnClass::Template && matches!(function.loc, FnLoc::Item(_) | FnLoc::Impl(..))
                         && p.gx.fn_templates[i].as_ref().is_some_and(|t| t.transfer.is_some()) {
                         counts.transfers.push(id);
                     }
@@ -263,6 +263,7 @@ impl Types {
 /// The signature and transfer come from the same checked template. No
 /// AST body or lowered local number crosses the crate boundary.
 pub(crate) struct Template {
+    pub implementation: Option<(String, diag::Span)>,
     pub id: def::DiskDefId,
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
@@ -275,15 +276,52 @@ pub(crate) struct Template {
 
 fn complete_template(
     p: &check::collect::Program, map: &diag::SourceMap, id: def::LocalDefId,
-    slots: &BTreeMap<def::DefId, u32>,
+    slots: &BTreeMap<def::DefId, u32>, records: &[Record],
 ) -> Result<Template, Error> {
     use check::generics::Transfer;
-    let unsupported = Error::Unintegrated("unrepresented generic callable signature or transfer");
+    let unsupported = || Error::Unintegrated("unrepresented generic callable signature or transfer");
     let mismatch = || Error::Failed("generic function identity differs from its checked body");
     let info = p.fn_info(id);
-    let check::collect::FnLoc::Item(i) = info.loc else { return Err(mismatch()); };
-    let item = &p.ast.items[i as usize];
-    let ast::ItemKind::Fn(f) = &item.kind else { return Err(mismatch()); };
+    use check::collect::FnLoc;
+    let f = p.fn_def(id);
+    let (item, implementation, span, attrs) = match info.loc {
+        FnLoc::Item(i) => {
+            let item = &p.ast.items[i as usize];
+            if item.vis != f.vis || p.def_id(id).hash != def::free_fn_hash(p.stable_crate, &[], p.interner.get(f.name)) {
+                return Err(mismatch());
+            }
+            (item, None, item.span, &item.attrs)
+        }
+        FnLoc::Impl(i, k) => {
+            let item = &p.ast.items[i as usize];
+            let ast::ItemKind::Impl(imp) = &item.kind else { return Err(mismatch()); };
+            let owner = info.owner.ok_or_else(unsupported)?;
+            let nominal = p.def_of_adt(owner);
+            let slot = *slots.get(&nominal).ok_or_else(unsupported)? as usize;
+            let record = records.get(slot).ok_or_else(mismatch)?;
+            if imp.trait_ref.is_some() || imp.is_unsafe || imp.is_negative || imp.in_body
+                || !item.attrs.is_empty() || !imp.inner_attrs.is_empty() || !imp.generics.params.is_empty()
+                || !imp.where_clause.preds.is_empty() || !imp.consts.is_empty() || !imp.types.is_empty()
+                || !record.parameters.is_empty() || record.variants.is_some() || record.definition.span.file != item.span.file
+                || !p.methods.get(&(owner, f.name)).is_some_and(|list| list.as_slice() == [id]) {
+                return Err(unsupported());
+            }
+            // The collector disambiguates method paths per (header, name)
+            // across impl blocks. The parent DefId, in contrast, has a
+            // per-header block ordinal. Check both original table entries.
+            let method = p.defs.get(p.def_id(id)).ok_or_else(mismatch)?;
+            let parent = method.parent.ok_or_else(mismatch)?;
+            if method.kind != ty::defs::DefKind::Method || method.name != f.name || method.span != f.name_span
+                || method.generics.parent != Some(parent) || p.local_def(p.def_id(id).hash) != Some(id)
+                || record.id != nominal || imp.fns.get(k as usize).is_none_or(|method| method.name != f.name)
+                || parent.krate != p.krate || p.defs.get(parent).is_none_or(|data| data.span != imp.span) {
+                return Err(mismatch());
+            }
+            let span = diag::Span { hi: p.ast.block(f.body.ok_or_else(unsupported)?).span.hi, ..f.name_span };
+            (item, Some((record.definition.name.clone(), item.span)), span, &f.attrs)
+        }
+        _ => return Err(mismatch()),
+    };
     let checked = p.gx.fn_templates[id.0 as usize].as_ref().ok_or_else(mismatch)?;
     // The resolver's display symbol includes the defining path. The
     // DefKey stores the leaf and its parent separately. Reconcile them
@@ -291,17 +329,16 @@ fn complete_template(
     let name = transfer_leaf(p, f.name);
     if f.name_span.file != item.span.file || f.name_span.ctxt != diag::CtxtId::ROOT
         || map.text(item.span.file).and_then(|s| s.get(f.name_span.lo as usize..f.name_span.hi as usize)) != Some(name)
-        || item.vis != ast::Vis::Public || f.vis != item.vis || !snake_case(name)
+        || f.vis != ast::Vis::Public || !snake_case(name)
         || f.qual != Default::default() || f.is_test || f.variadic || f.self_param.is_some() || f.body.is_none()
         || !f.where_clause.preds.is_empty() || !(1..=16).contains(&f.generics.params.len()) {
-        return Err(unsupported);
+        return Err(unsupported());
     }
     if p.def_id(id).krate != p.krate || p.fn_info(id).name != f.name
-        || p.def_id(id).hash != def::item_hash(p.stable_crate, &[], def::DefKind::Fn, p.interner.get(f.name), 0)
         || checked.generics.params.len() != f.generics.params.len() || f.params.len() != info.params.len() {
         return Err(mismatch());
     }
-    let docs = item.attrs.iter().map(|attr| doc_comment(p, map, item.span.file, attr)).collect::<Result<_, _>>()?;
+    let docs = attrs.iter().map(|attr| doc_comment(p, map, item.span.file, attr)).collect::<Result<_, _>>()?;
     // Other declarations may read imports. This transfer can mention only
     // local record slots, its own parameters and structural/scalar types.
     // record_field resolves every nested nominal by its checked DefId.
@@ -311,7 +348,7 @@ fn complete_template(
     for (arg, &t) in f.params.iter().zip(&info.params) {
         let ident = p.interner.get(arg.name);
         if arg.mutable || arg.pat.is_some() || !arg.attrs.is_empty() || !snake_case(ident) {
-            return Err(unsupported);
+            return Err(unsupported());
         }
         let span = diag::Span { hi: arg.span.lo + ident.len() as u32, ..arg.span };
         if span.hi > arg.span.hi || map.text(span.file).and_then(|s| s.get(span.lo as usize..span.hi as usize)) != Some(ident) {
@@ -331,10 +368,10 @@ fn complete_template(
             if slots.get(owner) == Some(slot) && args.len() == inputs.len() => args.clone(),
         _ => return Err(mismatch()),
     };
-    if used.len() != parameters.len() { return Err(unsupported); }
+    if used.len() != parameters.len() { return Err(unsupported()); }
     Ok(Template {
-        id: p.disk_id(id), definition: NamedDefinition { name: name.into(), name_span: f.name_span, span: item.span },
-        docs, parameters, inputs, output, result_span: p.ast.ty_span(f.ret.ok_or(unsupported)?), moves,
+        id: p.disk_id(id), implementation, definition: NamedDefinition { name: name.into(), name_span: f.name_span, span },
+        docs, parameters, inputs, output, result_span: p.ast.ty_span(f.ret.ok_or_else(unsupported)?), moves,
     })
 }
 
@@ -640,7 +677,7 @@ pub(crate) fn complete_types(
             definition: NamedDefinition { name: name.into(), name_span: alias.name_span, span: item.span },
         });
     }
-    let templates = inventory.transfers.iter().map(|&id| complete_template(p, map, id, &slots))
+    let templates = inventory.transfers.iter().map(|&id| complete_template(p, map, id, &slots, &records))
         .collect::<Result<Vec<_>, _>>()?;
     let mut constants = Vec::new();
     let mut constant_slots = BTreeMap::new();
@@ -770,6 +807,7 @@ pub(crate) fn complete_types(
             }
         }
         for (&id, template) in inventory.transfers.iter().zip(&templates) {
+            if template.implementation.is_some() { continue; } // The impl shares the checked owner’s module.
             let member = modules.members.get(&p.def_id(id));
             if member.map(|m| m.0) != template.definition.span.file.0.checked_sub(1)
                 || member.is_some_and(|m| m.1 != template.definition.name) {
@@ -2124,7 +2162,7 @@ fn expression(
             }
             if let Resolution::LinearCall(template) = actual {
                 if args.len() != 1 || p.ast.is_parenthesized(*callee)
-                    || !matches!(p.ast.expr(*callee), ast::Expr::Path(path) if path.len() == 1)
+                    || !matches!(p.ast.expr(*callee), ast::Expr::Path(path) if (1..=2).contains(&path.len()))
                     || !matches!(body.expression(*callee), Some(Resolution::Function(id)) if id == template) {
                     return Err(Error::Unintegrated("linear call lacks the checked template binding"));
                 }

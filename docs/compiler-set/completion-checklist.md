@@ -25,6 +25,23 @@ orders the work below without introducing another register.
 
 ## Execution queue
 
+The [next installed run](evidence/native-verification-20261231/installed-3fe85215.json)
+at `3fe85215` exercised 148 passes. One macro consumer returned early
+and the same ten cases failed. The first attempt exhausted temporary
+storage. The record uses the full rerun on the build volume. blueFe
+`d69e7264` independently checked the retained generation and restored
+and ran the executable. The policy library still failed publication.
+The macro consumer now runs Cargo even without a packaged expansion
+worker. That run failed at host macro production on this package.
+
+Associated generic functions now share the original checked transfer
+and the enclosing impl inventory with ordinary methods. The installed
+tests use two owners with the same function name, a free function of
+that name, a module, an imported alias and a second impl. They
+exercise local calls, provider edits, both metadata readers and rejection
+of missing owners and incompatible types. The proof scope is limited to
+checked linear moves. It excludes general effects and backend correctness.
+
 December 31, native-only Linux builds. The [installed run](evidence/native-verification-20261231/installed-c93b06f5.json)
 at `c93b06f5` exercised 147 passing cases. The host macro consumer returned
 early and ten cases failed. Four need procedural macros, two need async

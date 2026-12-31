@@ -133,6 +133,8 @@ pub struct Alias {
 /// fields to argument positions, independently of the argument names.
 #[derive(Clone, Debug)]
 pub struct Template {
+    /// Inherent items belong to their impl, never to the file's value namespace.
+    pub implementation: Option<(String, Span)>,
     pub id: NativeId,
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
@@ -889,6 +891,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
     let mut names = BTreeSet::new();
     let mut module_names = BTreeSet::new();
     let mut template_ids = BTreeSet::new();
+    let mut inherent_spans = BTreeSet::new();
     if !input.templates.is_empty() {
         let shapes = input.records.iter().map(|r| (r.parameters.len(), r.variants.is_none().then(||
             r.fields.iter().map(|f| &f.ty).collect()))).collect::<Vec<_>>();
@@ -899,7 +902,20 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             let mut end = d.name_span.hi;
             let file = d.span.file;
             let text = source(file).ok_or_else(|| failure("missing template source"))?;
-            let fresh = if file == 0 { names.insert((None, &d.name)) } else { module_names.insert((file, None, &d.name)) };
+            let owner = t.implementation.as_ref().map(|(name, _)| name);
+            if let Some((name, span)) = &t.implementation {
+                if file != span.file || span.lo > d.span.lo || span.hi < d.span.hi
+                    || text.get(span.lo as usize..span.hi as usize).is_none()
+                    || !input.records.iter().any(|r| r.definition.span.file == file && r.definition.name == *name
+                        && r.parameters.is_empty() && r.variants.is_none()) {
+                    return Err(failure("associated template lacks a matching inherent impl"));
+                }
+                if inherent_spans.insert(*span) {
+                    count += 1;
+                    if count > 65_535 { return Err(failure("too many inherent implementation definitions")); }
+                }
+            }
+            let fresh = if file == 0 { names.insert((owner, &d.name)) } else { module_names.insert((file, owner, &d.name)) };
             check_docs(&t.docs, 0, d.name_span.lo, file)?;
             if !named_in(d, file) || sdk.core_size_traits.is_none() || sdk.core_ordinal().is_none()
                 || !fresh || !template_ids.insert(t.id)
@@ -1022,7 +1038,8 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             {
                 return Err(failure("method receiver or enclosing impl differs from completed declaration"));
             }
-            if implementation.replace((owner, span)) != Some((owner, span)) {
+            implementation = Some((owner, span));
+            if inherent_spans.insert(*span) {
                 count += 1;
                 if count > 65_535 { return Err(failure("too many inherent implementation definitions")); }
             }
