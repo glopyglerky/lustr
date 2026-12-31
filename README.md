@@ -61,6 +61,16 @@ a busy shared Linux host. They cover one program and exclude proof checking.
 | Check unchanged | 1.029–1.716× | 5.758–8.567× |
 | Build unchanged | 0.946–1.568× | 8.272–12.749× |
 
+A second run at [`3fe85215`](https://github.com/glopyglerky/lustr/commit/3fe85215406dc8cb012fdb5c750c71e74413e8a8)
+shows why the Lust comparison still needs replication. For the same
+[fresh requests](docs/compiler-set/evidence/native-verification-20261227/direct-cold-3fe85215.json)
+Lustr's build ratio was 1.074× against Lust and 1.425× against rustc.
+On [warm requests](docs/compiler-set/evidence/native-verification-20261227/direct-warm-3fe85215.json),
+Lustr took longer than Lust for edited and unchanged checks
+(0.952× and 0.967×). The edited build ratios were 1.089× against Lust
+and 7.916× against rustc.
+Run the same replay command with `3fe85215` to verify this sample.
+
 Compare the previous [fresh](docs/compiler-set/evidence/native-verification-20261227/direct-cold-60c15574.json)
 and [warm](docs/compiler-set/evidence/native-verification-20261227/direct-warm-60c15574.json) runs on the same shared Linux x86-64 host.
 Load varies across runs, so these measurements cannot isolate the
@@ -184,6 +194,12 @@ The [54 observations](docs/compiler-set/evidence/native-verification-20261229/ve
 and [runner](docs/compiler-set/evidence/native-verification-20261229/verified-cargo.py)
 cover the optimized native package at `c93b06f5`. Stock Lust has no
 equivalent Cargo measurement here.
+
+The [second verified Cargo run](docs/compiler-set/evidence/native-verification-20261229/verified-cargo-3fe85215.json)
+at `3fe85215` recorded verified Lustr medians of 1,840.07 ms fresh,
+569.77 ms after editing the provider and 33.57 ms unchanged. Stock Rust
+took 673.75 ms, 514.42 ms and 50.40 ms respectively. The fresh Cargo
+build remains a substantial gap on this workload.
 
 ### Optimized execution
 
