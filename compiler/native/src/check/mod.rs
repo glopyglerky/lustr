@@ -2750,6 +2750,13 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode, 
     // A template body keeps its `Param` types: the store answers
     // the structural trait queries on them from the env (`Tys::env`).
     cx.tys.env = p.gx.fn_scopes.get(fid.0 as usize).map_or(&[], |fs| fs.env.as_slice());
+    if def.attrs.iter().any(|a| a.path.len() == 1 && p.interner.get(a.path[0].name) == "no_mangle") {
+        if cx.unsafe_denied() {
+            cx.errs.push(crate::parser::unsafe_lint(def.name_span, "declaration of a no_mangle function"));
+        } else if !p.native_provider {
+            cx.errs.push(not_yet("L0522", def.name_span, "unmangled exports outside a native library"));
+        }
+    }
     if def.qual.is_unsafe && cx.unsafe_denied() {
         cx.errs.push(crate::parser::unsafe_lint(def.name_span, "declaration of an unsafe function"));
     }
@@ -3972,9 +3979,30 @@ impl<'p> Ctx<'p> {
 
     /// The `fn(params) -> ret` pointer type for a signature.
     fn fn_ptr_ty(&mut self, params: &[Ty], ret: Ty) -> Ty {
+        self.fn_ptr_abi(params, ret, false)
+    }
+
+    // Function item reification, joins and explicit casts must retain the
+    // ABI. Equal input/output types alone do not make pointers compatible.
+    fn callable_is_c(&self, ty: Ty) -> bool {
+        match self.kind(ty) {
+            TyKind::FnPtr(sig) => self.tys.sig(sig).value.extern_c,
+            TyKind::FnDef(def, _) => {
+                if let Some(local) = self.p.local_def(def.hash).filter(|&l| self.p.def_id(l) == def) {
+                    self.p.fn_def(local).qual.abi.is_some()
+                } else {
+                    self.p.native_fn(def).is_some_and(|(_, _, link)| link.extern_c)
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn fn_ptr_abi(&mut self, params: &[Ty], ret: Ty, extern_c: bool) -> Ty {
         let inputs = self.tys.intern_tys(params);
-        let sig =
-            self.tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig::plain(inputs, ret)));
+        let sig = self.tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig {
+            extern_c, ..crate::ty::FnSig::plain(inputs, ret)
+        }));
         self.tys.intern(TyKind::FnPtr(sig))
     }
 
@@ -4774,7 +4802,7 @@ impl<'p> Ctx<'p> {
     /// rolls its bindings back.
     fn fn_item_ptr_unifies(&mut self, item: Ty, ptr: Ty) -> bool {
         let Some((params, ret)) = self.callable_sig(item) else { return false };
-        let fp = self.fn_ptr_ty(&params, ret);
+        let fp = self.fn_ptr_abi(&params, ret, self.callable_is_c(item));
         let snap = self.snapshot_vars();
         if self.unify(fp, ptr) {
             return true;
@@ -9996,6 +10024,7 @@ impl<'p> Ctx<'p> {
                             self.fn_item_ptr_unifies(t, target) && self.coerce_at(t, target, span, Some(*expr))
                         }
                     }
+                    (TyKind::FnPtr(_), TyKind::FnPtr(_)) if self.callable_is_c(t) != self.callable_is_c(target) => false,
                     (TyKind::FnPtr(_), TyKind::FnPtr(_)) => match (self.callable_sig(t), self.callable_sig(target)) {
                         (Some((pa, ra)), Some((pb, rb))) => {
                             if self.has_unbound_deep(target) {
@@ -11013,7 +11042,7 @@ impl<'p> Ctx<'p> {
                     let Some((params, ret)) = self.callable_sig(elt) else {
                         return ERROR;
                     };
-                    let fp = self.fn_ptr_ty(&params, ret);
+                    let fp = self.fn_ptr_abi(&params, ret, self.callable_is_c(elt));
                     // A fn path takes the pointer type (lowering then
                     // makes its trampoline); a constructor or builtin
                     // method item coerces.
@@ -11209,13 +11238,13 @@ impl<'p> Ctx<'p> {
         // signature join as a function pointer.
         if self.reifies(a) || self.reifies(b) || matches!(self.kind(a), TyKind::FnPtr(_)) {
             if let (Some(sa), Some(sb)) = (self.callable_sig(a), self.callable_sig(b))
-                && sa == sb
+                && sa == sb && self.callable_is_c(a) == self.callable_is_c(b)
             {
                 // rustc keeps the earlier side's signature, and the later
                 // one must be a subtype of it (`lub_out`): `if c { stat }
                 // else { tied }` is E0308, the other order joins as tied.
                 let out = self.deep(sa.1);
-                let mut fp = self.fn_ptr_ty(&sa.0, sa.1);
+                let mut fp = self.fn_ptr_abi(&sa.0, sa.1, self.callable_is_c(a));
                 if crate::check::closure::holds_region_slots(&self.p.gx.adt_lifetimes, &self.tys, out)
                     && let (Some(false), Some(true)) = (self.out_tied(a), self.out_tied(b))
                 {
@@ -11226,7 +11255,7 @@ impl<'p> Ctx<'p> {
                     && self.lub_out(a, b) == Some(false)
                     && let Some(st) = crate::check::closure::static_output(&self.p.gx.adt_lifetimes, &mut self.tys, out)
                 {
-                    fp = self.fn_ptr_ty(&sa.0, st);
+                    fp = self.fn_ptr_abi(&sa.0, st, self.callable_is_c(a));
                 }
                 if let Some(be) = be {
                     self.coerce_expr(be, b, fp);

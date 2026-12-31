@@ -223,7 +223,7 @@ fn definition_name(snapshot:&Snapshot,id:def::DiskDefId)->Value {
     json!({"name":name,"native_id":id_value(id)})
 }
 pub(crate) fn mapped_functions(functions: &[Function]) -> Vec<metadata::Function> {
-    functions.iter().map(|f|metadata::Function {module:f.module,definition:native_id(f.definition()),name:f.name().into(),
+    functions.iter().map(|f|metadata::Function {extern_c:f.extern_c,no_mangle:f.no_mangle,module:f.module,definition:native_id(f.definition()),name:f.name().into(),
         receiver:f.receiver.as_ref().map(|(owner, item)| (owner.clone(), span(*item))),
         name_span:span(f.name_span()),span:span(f.span()),public:f.visibility()==crate::driver::library::completion::Visibility::Public,
         docs:mapped_docs(f.docs()),
@@ -258,7 +258,12 @@ pub(crate) fn mapped_functions(functions: &[Function]) -> Vec<metadata::Function
                 crate::driver::imports::InputType::Value(t) => metadata::InputType::Value(
                     metadata::ScalarType::from_rust_name(t.name()).expect("completed parameter type")),
                 crate::driver::imports::InputType::Borrow { referent, mutable } => metadata::InputType::Borrow {
-                    referent: metadata::ScalarType::from_rust_name(referent.name()).expect("completed referent"), mutable,
+                    referent: metadata::ScalarType::from_rust_name(referent.name()).expect("completed referent"), mutable: *mutable,
+                },
+                crate::driver::imports::InputType::Function { extern_c, inputs, output } => metadata::InputType::Function {
+                    extern_c: *extern_c,
+                    inputs: inputs.iter().map(|s| metadata::ScalarType::from_rust_name(s.name()).expect("checked callback input")).collect(),
+                    output: metadata::ScalarType::from_rust_name(output.name()).expect("checked callback result"),
                 },
             }}).collect(),
         result:metadata::ScalarType::from_rust_name(f.result().name()).expect("completed result type"),
@@ -353,6 +358,7 @@ fn mapped_traits(types: Option<&Types>) -> Vec<metadata::Trait> {
         methods: t.methods.iter().map(|method| metadata::TraitMethod {
             definition: definition(&method.definition), receiver: span(method.receiver),
             input: match method.input {
+                crate::driver::imports::InputType::Function { .. } => unreachable!("checked receiver"),
                 crate::driver::imports::InputType::Value(()) => metadata::InputType::Value(()),
                 crate::driver::imports::InputType::Borrow { mutable, .. } =>
                     metadata::InputType::Borrow { referent: (), mutable },

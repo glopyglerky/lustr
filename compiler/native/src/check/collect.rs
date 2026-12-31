@@ -1449,6 +1449,16 @@ pub(crate) fn std_path_shadowed(interner: &Interner, name: Sym, span: Span) -> D
     not_yet("L0505", span, &format!("the std path to `{n}` where a user type has the same name"))
 }
 
+/// Only expose signatures that use the same direct integer ABI at every
+/// boundary. Other C parameter classes require their own lowering rules.
+pub(super) fn check_c_signature(tys: &impl TyIntern, inputs: &[Ty], ret: Ty, span: Span) -> Result<(), Diag> {
+    if inputs.iter().chain([&ret]).all(|&t| matches!(tys.kind(t), TyKind::Int(k) if matches!(k.bits(), 32 | 64))) {
+        Ok(())
+    } else {
+        Err(not_yet("L0810", span, "C signatures outside the direct 32/64-bit integer ABI"))
+    }
+}
+
 /// Resolves a written type. `self_ty` is the type that `Self` means, inside an impl.
 pub fn resolve_ty(
     ast: &Ast,
@@ -1763,7 +1773,7 @@ pub fn resolve_ty(
         }
         TyExpr::Paren(inner) => resolve_ty(ast, interner, known, type_names, aliases, tys, *inner, self_ty),
         TyExpr::FnPtr { qual, inputs, variadic, ret, .. } => {
-            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || qual.abi.is_some() {
+            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || (qual.abi.is_some() && !cfg!(feature = "exclusive-native")) {
                 return Err(not_yet("L0602", span, "qualified or variadic function pointer types"));
             }
             // W-BORROW3: this resolver erases every region, but a fn pointer
@@ -1787,7 +1797,8 @@ pub fn resolve_ty(
                 return Err(not_yet("L0602", span, "a fn pointer type with a borrowed input here (it needs the scoped resolver)"));
             }
             let inputs = tys.intern_tys(&ins);
-            let sig = tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig::plain(inputs, out)));
+            if qual.abi.is_some() { check_c_signature(tys, &ins, out, span)?; }
+            let sig = tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig { extern_c: qual.abi.is_some(), ..crate::ty::FnSig::plain(inputs, out) }));
             Ok(tys.intern(TyKind::FnPtr(sig)))
         }
         _ => Err(not_yet("L0602", span, "this type form")),
@@ -6039,6 +6050,9 @@ pub(crate) fn fn_record(
         let owner = DefId { krate: p.krate, hash };
         generics::resolve_fn_sig(ast, interner, known, &mut p.tys, &cx, def, generics, &scope, self_ty, Some(owner), errs)
     };
+    if def.qual.abi.is_some() && let Err(err) = check_c_signature(&p.tys, &params, ret, def.name_span) {
+        errs.push(err);
+    }
     let mut outlives = None;
     {
         let cx = p.gx.resolve_cx_in(&p.type_names, &p.aliases, std);

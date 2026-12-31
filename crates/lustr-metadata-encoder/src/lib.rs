@@ -356,6 +356,11 @@ impl ScalarType {
         }
     }
 
+    fn direct_c_integer(self) -> bool {
+        use IntegerType::*;
+        matches!(self, Self::Integer(Isize | Usize | I32 | U32 | I64 | U64))
+    }
+
     fn has_direct_native_abi(self) -> bool {
         match self {
             Self::Integer(kind) => kind.has_direct_native_abi(),
@@ -527,6 +532,8 @@ impl ScalarBody {
 /// checks the remaining declaration and body obligations.
 #[derive(Clone, Debug)]
 pub struct Function {
+    pub no_mangle: bool,
+    pub extern_c: bool,
     /// Source module slot, distinct from the root and impl namespaces.
     pub module: Option<u32>,
     /// Nominal owner and enclosing impl span. Parameter zero carries the
@@ -607,6 +614,7 @@ pub struct Input<'a> {
 
 #[derive(Clone, Debug)]
 pub struct SymbolMapping {
+    pub no_mangle: bool,
     pub definition: NativeId,
     pub rust_def_index: u32,
     pub rust_def_path_hash: u64,
@@ -1053,8 +1061,16 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
             (span.file == file).then_some(())?;
             source(file)?.get(span.lo as usize..span.hi as usize)
         };
+        if function.no_mangle && (!function.public || function.receiver.is_some() || function.module.is_some()
+            || function.const_body.is_some()) { return Err(failure("invalid unmangled export")); }
+        if function.extern_c && (function.const_body.is_some() || function.receiver.is_some()
+            || !function.result.direct_c_integer()
+            || function.parameters.iter().any(|p| !matches!(p.ty, InputType::Value(k) if k.direct_c_integer()))) {
+            return Err(failure("unrepresented foreign calling convention"));
+        }
         if let Some((program, value, result)) = &function.const_body {
-            let params: Vec<_> = function.parameters.iter().map(|p| p.ty.scalar()).collect();
+            let params = function.parameters.iter().map(|p| p.ty.scalar()).collect::<Option<Vec<_>>>()
+                .ok_or_else(|| failure("callback in scalar CTFE body"))?;
             if function.parameters.iter().any(|p| p.ty.borrowed()) {
                 return Err(failure("borrowed parameter in scalar CTFE body"));
             }
@@ -1094,7 +1110,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                 return Err(failure("inherent method has no nominal owner"));
             };
             if !function.public || record.fields.len() != 1
-                || function.parameters.first().is_none_or(|p| p.name != "self" || FieldType::Scalar(p.ty.scalar()) != record.fields[0].ty)
+                || function.parameters.first().is_none_or(|p| p.name != "self" || p.ty.scalar().map(FieldType::Scalar).as_ref() != Some(&record.fields[0].ty))
                 || span.lo > function.span.lo || span.hi < function.span.hi || text(*span).is_none()
                 || implementation.is_some_and(|prev| prev != (owner, span) && prev.1.hi > span.lo)
             {
@@ -1127,7 +1143,12 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         let mut parameters = BTreeSet::new();
         for parameter in &function.parameters {
-            if link && !parameter.ty.scalar().has_direct_native_abi() {
+            if let InputType::Function { inputs, output, .. } = &parameter.ty
+                && (function.receiver.is_some() || inputs.len() > 64 || !output.direct_c_integer()
+                    || inputs.iter().any(|s| !s.direct_c_integer())) {
+                return Err(failure("callback requires a direct integer ABI"));
+            }
+            if link && parameter.ty.scalar().is_some_and(|s| !s.has_direct_native_abi()) {
                 return Err(failure("unrepresented linked integer parameter ABI"));
             }
             if !identifier(&parameter.name)

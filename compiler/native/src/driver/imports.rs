@@ -188,6 +188,7 @@ pub struct TraitImplementation {
 
 #[derive(PartialEq, Eq)]
 pub struct ScalarFunction {
+    pub extern_c: bool,
     pub module: Option<(String, def::DefPathHash, bool)>,
     pub const_body: Option<ty::defs::ScalarBody>,
     pub name: String,

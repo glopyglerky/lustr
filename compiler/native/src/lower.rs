@@ -4971,6 +4971,21 @@ impl<'p> Lower<'p> {
             self.call_into(CallTarget::NativeFn(def), ops, d, span);
             return;
         }
+        // These checked queries read only the length of immutable literal
+        // data. Avoid creating an array, slice, and helper for a constant.
+        if args.is_empty() && let Res::BuiltinMethod { b: op @ (Builtin::SliceLen | Builtin::SliceIsEmpty), .. } = self.ck.res(e)
+            && let Some((_, _, bytes)) = self.p.ast.byte_literal_view(recv)
+            && let TyKind::Ref(_, Mut::Shared, inner) = self.kind(self.ty(recv))
+            && let TyKind::Slice(item) | TyKind::Array(item, _) = self.kind(inner)
+            && self.kind(item) == TyKind::Int(IntTy::U8)
+        {
+            let value = match op {
+                Builtin::SliceLen => Const::Int(bytes.len() as u128, IntTy::Usize),
+                _ => Const::Bool(bytes.is_empty()),
+            };
+            self.set_or_temp(dest, Rvalue::Use(Operand::Const(value)), self.ty(e), span);
+            return;
+        }
         // A method call reports caller locations (track_caller builtins
         // such as unwrap and pow) at the method name, as rustc does, not
         // at the receiver. A qualified-path call (`Type::name(..)`) is a

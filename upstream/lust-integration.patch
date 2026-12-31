@@ -3181,7 +3181,7 @@ index b7f91805ee8699d8291e653034e2a0993274eb31..ad0fb6f7f6d53a0958d5f4baef87ef29
  
  def sock_path(work):
 diff --git a/src/ast.rs b/src/ast.rs
-index 670e98a505fa95b002d15457fbe55e717334133c..d06f1deb0d95624ade70c72977ad86934f405591 100644
+index 670e98a505fa95b002d15457fbe55e717334133c..20dade4287124abd291a4b0c02bddeecfb4cd83a 100644
 --- a/src/ast.rs
 +++ b/src/ast.rs
 @@ -59,6 +59,9 @@ pub struct Ast {
@@ -3194,7 +3194,22 @@ index 670e98a505fa95b002d15457fbe55e717334133c..d06f1deb0d95624ade70c72977ad8693
      /// Expressions that were written in parentheses, sorted by id.
      /// The parser drops the parens themselves; the distinction
      /// still matters for a const parameter used as a const
-@@ -464,6 +467,8 @@ pub struct FieldDef {
+@@ -185,6 +188,14 @@ impl Ast {
+     pub fn expr(&self, id: ExprId) -> &Expr {
+         &self.exprs[id.0 as usize]
+     }
++    /// The reference and backing expression of a byte literal, including
++    /// its optional unsizing cast. Callers check the resolved operation.
++    pub fn byte_literal_view(&self, recv: ExprId) -> Option<(ExprId, ExprId, &ByteBlob)> {
++        let view = if let Expr::Cast { expr, .. } = self.expr(recv) { *expr } else { recv };
++        let Expr::Ref { mutable: false, raw: false, expr } = self.expr(view) else { return None };
++        let Expr::ByteStr(id) = self.expr(*expr) else { return None };
++        Some((view, *expr, self.blobs.get(*id as usize)?))
++    }
+     pub fn expr_span(&self, id: ExprId) -> Span {
+         self.expr_spans[id.0 as usize]
+     }
+@@ -464,6 +475,8 @@ pub struct FieldDef {
  #[cfg_attr(test, derive(Debug))]
  #[derive(Clone)]
  pub struct StructDef {
@@ -3203,7 +3218,17 @@ index 670e98a505fa95b002d15457fbe55e717334133c..d06f1deb0d95624ade70c72977ad8693
      pub name: Sym,
      pub name_span: Span,
      pub generics: Generics,
-@@ -1644,6 +1649,7 @@ pub struct ChunkSpan {
+@@ -1374,7 +1387,8 @@ impl Shift {
+         xs.iter_mut().for_each(|x| *x = self.p(*x));
+     }
+     fn str_id(&self, x: &mut u32) {
+-        *x = x.wrapping_add(self.s);
++        // A bare extern uses a sentinel for the implicit C convention.
++        if *x != u32::MAX { *x = x.wrapping_add(self.s); }
+     }
+     fn trees(&self, trees: &mut [TokenTree]) {
+         for tree in trees {
+@@ -1644,6 +1658,7 @@ pub struct ChunkSpan {
      items: (u32, u32),
      inner_attrs: (u32, u32),
      use_traits: (u32, u32),
@@ -3211,7 +3236,7 @@ index 670e98a505fa95b002d15457fbe55e717334133c..d06f1deb0d95624ade70c72977ad8693
      paren_exprs: (u32, u32),
      paren_tys: (u32, u32),
      anon_consts: (u32, u32),
-@@ -1664,6 +1670,7 @@ impl ChunkSpan {
+@@ -1664,6 +1679,7 @@ impl ChunkSpan {
              items: next(self.items, lens.items),
              inner_attrs: next(self.inner_attrs, lens.inner_attrs),
              use_traits: next(self.use_traits, lens.use_traits),
@@ -3219,7 +3244,7 @@ index 670e98a505fa95b002d15457fbe55e717334133c..d06f1deb0d95624ade70c72977ad8693
              paren_exprs: next(self.paren_exprs, lens.paren_exprs),
              paren_tys: next(self.paren_tys, lens.paren_tys),
              anon_consts: next(self.anon_consts, lens.anon_consts),
-@@ -1757,6 +1764,7 @@ impl Ast {
+@@ -1757,6 +1773,7 @@ impl Ast {
              shipped: Vec::new(),
              lang_methods: (0, 0),
              use_traits: Vec::new(),
@@ -3227,7 +3252,7 @@ index 670e98a505fa95b002d15457fbe55e717334133c..d06f1deb0d95624ade70c72977ad8693
              paren_exprs: Vec::new(),
              paren_tys: Vec::new(),
              anon_consts: Vec::new(),
-@@ -1799,6 +1807,7 @@ impl Ast {
+@@ -1799,6 +1816,7 @@ impl Ast {
                  out.strings.append(&mut c.strings);
                  out.blobs.append(&mut c.blobs);
                  out.use_traits.append(&mut c.use_traits);
@@ -3235,7 +3260,7 @@ index 670e98a505fa95b002d15457fbe55e717334133c..d06f1deb0d95624ade70c72977ad8693
                  out.paren_exprs.append(&mut c.paren_exprs);
                  out.paren_tys.append(&mut c.paren_tys);
                  out.anon_consts.append(&mut c.anon_consts);
-@@ -1837,6 +1846,7 @@ impl Ast {
+@@ -1837,6 +1855,7 @@ impl Ast {
              items: n(self.items.len()),
              inner_attrs: n(self.inner_attrs.len()),
              use_traits: n(self.use_traits.len()),
@@ -3243,7 +3268,7 @@ index 670e98a505fa95b002d15457fbe55e717334133c..d06f1deb0d95624ade70c72977ad8693
              paren_exprs: n(self.paren_exprs.len()),
              paren_tys: n(self.paren_tys.len()),
              anon_consts: n(self.anon_consts.len()),
-@@ -1866,6 +1876,7 @@ impl Ast {
+@@ -1866,6 +1885,7 @@ impl Ast {
              shipped: Vec::new(),
              lang_methods: (0, 0),
              use_traits: part(&self.use_traits, at.use_traits),
@@ -3251,7 +3276,7 @@ index 670e98a505fa95b002d15457fbe55e717334133c..d06f1deb0d95624ade70c72977ad8693
              paren_exprs: part(&self.paren_exprs, at.paren_exprs),
              paren_tys: part(&self.paren_tys, at.paren_tys),
              anon_consts: part(&self.anon_consts, at.anon_consts),
-@@ -1924,6 +1935,7 @@ impl Ast {
+@@ -1924,6 +1944,7 @@ impl Ast {
          self.strings.append(&mut o.strings);
          self.blobs.append(&mut o.blobs);
          self.use_traits.append(&mut o.use_traits);
@@ -5915,7 +5940,7 @@ index ac6965592d3f4cc6ea1969df299fe33c974056b0..076cca3e406502581d402af3ce4d4c0d
          // locals 8.. hold &l2, &l5, &l6, &l7 for the four prints.
          let ref_i64 = body.tys.mk_ref(false, i64_ty);
 diff --git a/src/cgen/ll.rs b/src/cgen/ll.rs
-index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a77978d5359a 100644
+index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..77ac1363cfb381e30c0a128e84b8902327ff9cf8 100644
 --- a/src/cgen/ll.rs
 +++ b/src/cgen/ll.rs
 @@ -19,13 +19,17 @@
@@ -5983,7 +6008,31 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
      decls: BTreeSet<String>,
      body: String,
      /// The number of continuation blocks made so far.
-@@ -459,11 +486,16 @@ impl FnGen<'_, '_> {
+@@ -390,6 +417,10 @@ impl FnGen<'_, '_> {
+     /// the value name when it has one.
+     fn ll_call(&self, ll: &mut Ll, callee: &(String, String, String), unwind: Option<u32>) -> Option<String> {
+         let (name, ret, args) = callee;
++        self.ll_emit_call(ll, &format_args!("@{name}"), ret, args, unwind)
++    }
++
++    fn ll_emit_call(&self, ll: &mut Ll, target: &dyn std::fmt::Display, ret: &str, args: &str, unwind: Option<u32>) -> Option<String> {
+         let v = if ret == "void" {
+             None
+         } else {
+@@ -402,10 +433,10 @@ impl FnGen<'_, '_> {
+                 ll.conts += 1;
+                 let cont = format!("c{}", ll.conts);
+                 ll.pads.insert(u);
+-                let _ = writeln!(ll.body, "  {assign}invoke {ret} @{name}({args}) to label %{cont} unwind label %lp{u}\n{cont}:");
++                let _ = writeln!(ll.body, "  {assign}invoke {ret} {target}({args}) to label %{cont} unwind label %lp{u}\n{cont}:");
+             }
+             None => {
+-                let _ = writeln!(ll.body, "  {assign}call {ret} @{name}({args})");
++                let _ = writeln!(ll.body, "  {assign}call {ret} {target}({args})");
+             }
+         }
+         v
+@@ -459,11 +490,16 @@ impl FnGen<'_, '_> {
      /// Generates fn `fl_<id>` and its C side (helpers, the C ABI wrapper `f_<id>`, the
      /// trampoline) into `self.out`. Returns the LLVM definition and declarations, or an
      /// internal error.
@@ -6001,7 +6050,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          let n = self.body.blocks.len();
          let mut reachable = vec![false; n];
          let mut stack = vec![0usize];
-@@ -471,8 +503,14 @@ impl FnGen<'_, '_> {
+@@ -471,8 +507,14 @@ impl FnGen<'_, '_> {
              if std::mem::replace(&mut reachable[b], true) {
                  continue;
              }
@@ -6018,7 +6067,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          }
          let order: Vec<usize> = (0..n).filter(|&b| reachable[b]).collect();
          let cost = order
-@@ -486,10 +524,12 @@ impl FnGen<'_, '_> {
+@@ -486,10 +528,12 @@ impl FnGen<'_, '_> {
              .collect();
          let mut ll = Ll {
              tag: tag.clone(),
@@ -6031,7 +6080,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
              decls: BTreeSet::new(),
              body: String::new(),
              conts: 0,
-@@ -508,27 +548,46 @@ impl FnGen<'_, '_> {
+@@ -508,27 +552,46 @@ impl FnGen<'_, '_> {
              let block = self.body.block(Bb(bi as u32));
              let cleanup = self.cleanup.get(bi).copied().unwrap_or(false);
              let _ = writeln!(ll.body, "bb{bi}:");
@@ -6088,7 +6137,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          }
          if let Some(e) = ll.error.take() {
              return Err(e);
-@@ -544,7 +603,10 @@ impl FnGen<'_, '_> {
+@@ -544,7 +607,10 @@ impl FnGen<'_, '_> {
          // that holds strs adds literals and an entry write to the entry helper.
          let kdecls: Vec<Option<String>> = (0..self.local_cty.len()).map(|i| if ll.statics[i] { self.kstatic_decl(i) } else { None }).collect();
          let kstr_init = self.ll_kstr_init(&mut ll);
@@ -6100,7 +6149,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          // The C sides: the helpers with the macros and statics they read; then the C ABI
          // wrapper and the trampoline, which stay in the unit's plain C. A fn with no helpers
          // (and no literal or constant prologue) has no helper side: nothing in C reads its
-@@ -562,8 +624,10 @@ impl FnGen<'_, '_> {
+@@ -562,8 +628,10 @@ impl FnGen<'_, '_> {
              self.kstrs.clear();
              String::new()
          };
@@ -6113,7 +6162,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          ll.decls.insert("declare i32 @__gcc_personality_v0(...)".into());
          // The inline cost on a comment line above the fn, for reading the IR.
          let def = format!("; cost {cost}\n{def}");
-@@ -604,11 +668,30 @@ impl FnGen<'_, '_> {
+@@ -604,11 +672,37 @@ impl FnGen<'_, '_> {
                  if native_on() && {
                      let dest_clear = !ll.flags_at_term[bi][dest.local as usize];
                      let span = self.body.blocks[bi].term_span;
@@ -6126,6 +6175,13 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
 +            #[cfg(feature = "exclusive-native")]
 +            Terminator::Call { target: CallTarget::NativeFn(def), args, dest, next, unwind: call_unwind }
 +                if native_on() && self.ll_imported_scalar_call(ll, *def, args, dest,
++                    if cleanup || !self.unwind { None } else { call_unwind.map(|u| u.0) }) =>
++            {
++                let _ = writeln!(ll.body, "  br label %bb{}", next.0);
++            }
++            #[cfg(feature = "exclusive-native")]
++            Terminator::Call { target: CallTarget::Indirect(local), args, dest, next, unwind: call_unwind }
++                if ll.scalar_export && self.ll_scalar_callback(ll, *local, args, dest,
 +                    if cleanup || !self.unwind { None } else { call_unwind.map(|u| u.0) }) =>
 +            {
 +                let _ = writeln!(ll.body, "  br label %bb{}", next.0);
@@ -6145,7 +6201,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
              Terminator::Call { target: CallTarget::Builtin(b), args, dest, next, .. } if native_on() && self.ll_native_builtin(ll, *b, args, dest) => {
                  let _ = writeln!(ll.body, "  br label %bb{}", next.0);
              }
-@@ -620,10 +703,14 @@ impl FnGen<'_, '_> {
+@@ -620,10 +714,14 @@ impl FnGen<'_, '_> {
                  self.unw = None;
                  let text = std::mem::replace(&mut self.out, saved);
                  let h = self.ll_helper(ll, &text, None);
@@ -6161,7 +6217,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
              Terminator::Return => match pass_of(self.p, &self.local_cty[0]) {
                  Pass::Scalar(t, _) => {
                      ll.conts += 1;
-@@ -644,7 +731,8 @@ impl FnGen<'_, '_> {
+@@ -644,7 +742,8 @@ impl FnGen<'_, '_> {
                  }
                  _ => ll.body.push_str("  ret void\n"),
              },
@@ -6171,7 +6227,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
                  ll.conts += 1;
                  let _ = writeln!(ll.body, "  %v{0} = load {{ ptr, i32 }}, ptr %exn\n  resume {{ ptr, i32 }} %v{0}", ll.conts);
              }
-@@ -686,14 +774,14 @@ impl FnGen<'_, '_> {
+@@ -686,14 +785,14 @@ impl FnGen<'_, '_> {
      }
  
      /// The LLVM definition of `fl_<id>`.
@@ -6188,7 +6244,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          let (ret_size, ret_align) = c_size_align(p, &self.local_cty[0]);
          let ret_ll = match ret_pass {
              Pass::Scalar("ptr", _) => {
-@@ -720,7 +808,7 @@ impl FnGen<'_, '_> {
+@@ -720,7 +819,7 @@ impl FnGen<'_, '_> {
          for i in 1..=self.body.arg_count.min(self.local_cty.len() - 1) {
              let t = &self.local_cty[i];
              let (size, align) = c_size_align(p, t);
@@ -6197,7 +6253,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
                  Pass::Skip => {}
                  Pass::Scalar(ty, ext) => {
                      let mut ext = if ext.is_empty() { String::new() } else { format!("{ext} ") };
-@@ -730,8 +818,20 @@ impl FnGen<'_, '_> {
+@@ -730,8 +829,20 @@ impl FnGen<'_, '_> {
                              ext = format!("{facts} ");
                          }
                      }
@@ -6220,7 +6276,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
                      is_param[i] = true;
                  }
                  // No `noundef`: an aggregate's bits may hold padding or an inactive variant's
-@@ -811,9 +911,10 @@ impl FnGen<'_, '_> {
+@@ -811,9 +922,10 @@ impl FnGen<'_, '_> {
                  }
              }
          }
@@ -6234,7 +6290,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
              allocas.push_str("  %exn = alloca { ptr, i32 }\n");
          }
          allocas.push_str(&ll.allocas);
-@@ -831,20 +932,31 @@ impl FnGen<'_, '_> {
+@@ -831,20 +943,31 @@ impl FnGen<'_, '_> {
          } else {
              attrs.push_str(&source_fn_attrs(p, fid));
          }
@@ -6271,7 +6327,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          d.push_str(&allocas);
          d.push_str(&entry);
          d.push_str(&flags);
-@@ -987,7 +1099,10 @@ impl FnGen<'_, '_> {
+@@ -987,7 +1110,10 @@ impl FnGen<'_, '_> {
          let body = match (rp, large) {
              (Pass::Scalar(..), _) => format!("return {call};"),
              (Pass::Bits(n), _) => format!("{} rb = {call}; {rt} r; memcpy(&r, &rb, {n}); return r;", bits_types(n).1),
@@ -6283,7 +6339,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
              (Pass::Mem, true) => format!("{call};"),
              (Pass::Skip, true) => format!("(void)out; {call};"),
              _ => format!("{rt} r; {call}; return r;"),
-@@ -1391,11 +1506,26 @@ impl FnGen<'_, '_> {
+@@ -1391,11 +1517,26 @@ impl FnGen<'_, '_> {
                  let inst = match (op, float) {
                      (Add, false) if !self.p.overflow_checks && at != CTy::Bool => "add",
                      (Sub, false) if !self.p.overflow_checks && at != CTy::Bool => "sub",
@@ -6310,7 +6366,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
                      (BitAnd, false) => "and",
                      (BitOr, false) => "or",
                      (BitXor, false) => "xor",
-@@ -1408,6 +1538,30 @@ impl FnGen<'_, '_> {
+@@ -1408,6 +1549,30 @@ impl FnGen<'_, '_> {
                  ll.conts += 1;
                  let k = ll.conts;
                  match inst {
@@ -6341,7 +6397,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
                      "cmp" => {
                          let pred = if float {
                              match op {
-@@ -1722,7 +1876,8 @@ impl FnGen<'_, '_> {
+@@ -1722,7 +1887,8 @@ impl FnGen<'_, '_> {
          self.note_callee(f);
          let id = names::fn_tag(self.slots.of(f));
          self.ll_note_proto(f, &id);
@@ -6351,7 +6407,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          ll.conts += 1;
          let k = ll.conts;
          let mut vals: Vec<String> = Vec::new();
-@@ -1731,7 +1886,7 @@ impl FnGen<'_, '_> {
+@@ -1731,7 +1897,7 @@ impl FnGen<'_, '_> {
          let mut temps: Vec<(String, u64)> = Vec::new();
          ll.decls.insert("declare void @llvm.lifetime.start.p0(i64, ptr)".into());
          ll.decls.insert("declare void @llvm.lifetime.end.p0(i64, ptr)".into());
@@ -6360,7 +6416,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          // A moved whole local passed by pointer goes as itself: the caller never reads it
          // again (its flag is clear), so the callee may own that memory, as rustc does.
          let direct: Vec<bool> = args
-@@ -1765,10 +1920,10 @@ impl FnGen<'_, '_> {
+@@ -1765,10 +1931,10 @@ impl FnGen<'_, '_> {
              }
          }
          for (j, (a, pt)) in args.iter().zip(&pts).enumerate() {
@@ -6373,7 +6429,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
                      let ext = if ext.is_empty() { String::new() } else { format!("{ext} ") };
                      vals.push(format!("{t} {ext}{v}"));
                  }
-@@ -1830,7 +1985,7 @@ impl FnGen<'_, '_> {
+@@ -1830,7 +1996,7 @@ impl FnGen<'_, '_> {
              _ => "void".into(),
          };
          let assign = if ret_ty == "void" { String::new() } else { format!("%v{k} = ") };
@@ -6382,7 +6438,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          match unwind {
              Some(u) => {
                  ll.pads.insert(u);
-@@ -1874,7 +2029,11 @@ impl FnGen<'_, '_> {
+@@ -1874,7 +2040,11 @@ impl FnGen<'_, '_> {
          let (da, dalign) = self.ll_addr(ll, &dp);
          match rp {
              Pass::Scalar(t, _) => {
@@ -6395,7 +6451,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
              }
              Pass::Bits(n) => {
                  let _ = writeln!(ll.body, "  store {} %v{k}, ptr {da}, align {}", bits_types(n).0, dalign.min(n));
-@@ -1909,6 +2068,70 @@ impl FnGen<'_, '_> {
+@@ -1909,6 +2079,97 @@ impl FnGen<'_, '_> {
          true
      }
  
@@ -6412,6 +6468,33 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
 +        ll.conts += 1;
 +        let byte = format!("%byte{}", ll.conts);
 +        let _ = writeln!(ll.body, "  {byte} = zext i1 {value} to i8\n  store i8 {byte}, ptr {address}, align {align}");
++    }
++
++    /// Completion checked the callee's origin, ABI and signature. C and Rust
++    /// both pass these wide integers without extensions. Retain the normal
++    /// unwind edge for a Rust callback, and use no C helper or wrapper.
++    #[cfg(feature = "exclusive-native")]
++    fn ll_scalar_callback(&mut self, ll: &mut Ll, local: Local, args: &[Operand], dest: &Place, unwind: Option<u32>) -> bool {
++        let callee = Operand::Copy(Place::local(local));
++        let Some((CTy::FnPtr(inputs, output), _)) = self.ll_scalar_ok(ll, &callee) else { return false };
++        let Some(dp) = self.ll_plan(ll, dest) else { return false };
++        let wide = |t: &CTy| match t {
++            CTy::Int(k) if k.bits() == 32 => Some("i32"),
++            CTy::Int(k) if k.bits() == 64 => Some("i64"),
++            _ => None,
++        };
++        let Some(ret) = wide(&output) else { return false };
++        if dp.ty != *output || inputs.len() != args.len() || args.iter().zip(&inputs).any(|(arg, ty)| {
++            wide(ty).is_none() || self.ll_scalar_ok(ll, arg).is_none_or(|(actual, _)| actual != *ty)
++        }) { return false; }
++        let pointer = self.ll_scalar(ll, &callee);
++        let values = args.iter().zip(&inputs).map(|(arg, ty)| {
++            format!("{} {}", wide(ty).unwrap(), self.ll_scalar_operand_value(ll, arg))
++        }).collect::<Vec<_>>().join(", ");
++        let value = self.ll_emit_call(ll, &pointer, ret, &values, unwind).expect("integer result");
++        let (address, align) = self.ll_addr(ll, &dp);
++        let _ = writeln!(ll.body, "  store {ret} {value}, ptr {address}, align {align}");
++        true
 +    }
 +
 +    /// An independently checked Rust scalar signature has the already
@@ -6466,7 +6549,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
      /// For each block, the locals whose drop flag may be set at its terminator: a write to a
      /// local (an assign to it or a part, a call result) may set its flag; a move of the whole
      /// local or its drop clears it. A move this does not model counts as still set, so a
-@@ -2620,9 +2843,8 @@ impl FnGen<'_, '_> {
+@@ -2620,9 +2881,8 @@ impl FnGen<'_, '_> {
          true
      }
  
@@ -6478,7 +6561,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
      fn ll_native_builtin(&mut self, ll: &mut Ll, b: Builtin, args: &[Operand], dest: &Place) -> bool {
          use Builtin as B;
          let p = self.p;
-@@ -2630,10 +2852,89 @@ impl FnGen<'_, '_> {
+@@ -2630,10 +2890,89 @@ impl FnGen<'_, '_> {
              return false;
          }
          let Some(dp) = self.ll_plan(ll, dest) else { return false };
@@ -6569,7 +6652,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          let usize_dest = dp.ty == CTy::Int(IntTy::Usize);
          let bool_dest = dp.ty == CTy::Bool;
          // The value: `Word(i64 value)` or `Str(ptr, len)`.
-@@ -2939,7 +3240,7 @@ fn source_fn_attrs(p: &Program, f: LocalDefId) -> String {
+@@ -2939,7 +3278,7 @@ fn source_fn_attrs(p: &Program, f: LocalDefId) -> String {
                  if let crate::ast::AttrInput::List(_, trees) = &a.input {
                      for t in trees {
                          if let TokenTree::Token(t) = t
@@ -6578,7 +6661,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
                          {
                              match p.name(n) {
                                  "always" => how = " alwaysinline",
-@@ -3066,11 +3367,16 @@ fn ll_proto(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3066,11 +3405,16 @@ fn ll_proto(p: &Program, f: LocalDefId, id: &str) -> String {
  
  /// The LLVM declaration of written fn `f`'s internal ABI entry `fl_<id>`: the types and
  /// extension attributes of its definition (`FnGen::ll_define`).
@@ -6597,7 +6680,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
          Pass::Scalar(t, ext) => {
              if ext.is_empty() {
                  t.to_string()
-@@ -3087,7 +3393,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3087,7 +3431,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
          Pass::Skip => "void".into(),
      };
      for &t in &info.params {
@@ -6606,7 +6689,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
              Pass::Skip => {}
              Pass::Scalar(t, ext) => params.push(if ext.is_empty() { t.to_string() } else { format!("{t} {ext}") }),
              Pass::Bits(n) => params.push(bits_types(n).0.into()),
-@@ -3098,7 +3404,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
+@@ -3098,7 +3442,7 @@ fn ll_decl(p: &Program, f: LocalDefId, id: &str) -> String {
      if crate::check::caller::is_track_caller(p, f) {
          params.push("ptr, i64".into());
      }
@@ -6615,7 +6698,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
  }
  
  /// The line that ends an LLVM unit's plain C prelude (only its wrappers' types): what
-@@ -3253,6 +3559,16 @@ impl CRefs {
+@@ -3253,6 +3597,16 @@ impl CRefs {
          self.tramps.extend(&other.tramps);
      }
  
@@ -6632,7 +6715,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
      /// The C of LLVM fn `id`'s `code` this build needs: its wrapper when some text calls it
      /// or its trampoline is needed (the trampoline calls the wrapper), the trampoline when
      /// some text names it, the `fl_` prototype with the wrapper. Empty when neither.
-@@ -3351,6 +3667,11 @@ impl Adapters {
+@@ -3351,6 +3705,11 @@ impl Adapters {
  /// The `.ll` text of one release fn unit: the declarations its fns name (each once) and
  /// their definitions, then an `available_externally` copy of each fn in `inl`
  /// (`ll_inline_set`). Empty when no fn of the unit has LLVM IR.
@@ -6644,7 +6727,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
  pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> String {
      if slots.iter().all(|&s| fns[s].ll.is_empty()) {
          return String::new();
-@@ -3371,24 +3692,37 @@ pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> S
+@@ -3371,24 +3730,37 @@ pub fn ll_unit(fns: &[FnOut], slots: &[usize], inl: &[usize], triple: &str) -> S
          .iter()
          .chain(inl)
          .filter_map(|&s| {
@@ -6690,7 +6773,7 @@ index 297b2f25d66a931c0c9a05f8b6ef8c9ae1b278ad..f46cabb0780592870b810343b771a779
      }
      // `LUST_LL_COPY=internal` (measurement): copies are the unit's own internal fns instead,
      // as release C's static copies are, so a training build counts each unit's copy in its
-@@ -3467,6 +3801,36 @@ mod tests {
+@@ -3467,6 +3839,36 @@ mod tests {
          assert_eq!(out, want);
      }
  
@@ -8361,7 +8444,7 @@ index 2a727f2d7864b0a0817ec93f43a15ab4d397c142..9eda771bbae8786cb262c532730e652d
          S::AtomicI8 => "core::sync::atomic::Atomic<i8>".into(),
          S::AtomicU8 => "core::sync::atomic::Atomic<u8>".into(),
 diff --git a/src/check/closure.rs b/src/check/closure.rs
-index b345e1ed639e2ee95c51087067b2cda839893c6b..0799d90a7964e9191b9dd05919e21e244ad675be 100644
+index b345e1ed639e2ee95c51087067b2cda839893c6b..6e0ebdaa6d492e952fb791a5945a19ce1f4678e9 100644
 --- a/src/check/closure.rs
 +++ b/src/check/closure.rs
 @@ -893,13 +893,17 @@ impl<'p> Ctx<'p> {
@@ -8401,8 +8484,16 @@ index b345e1ed639e2ee95c51087067b2cda839893c6b..0799d90a7964e9191b9dd05919e21e24
              return ret;
          }
          let mut t = self.resolve(ct);
+@@ -2650,6 +2658,7 @@ impl<'p> Ctx<'p> {
+         if !matches!(self.kind(a), TyKind::Closure(..)) && !matches!(self.kind(b), TyKind::Closure(..)) {
+             return None;
+         }
++        if self.callable_is_c(a) || self.callable_is_c(b) { return None; }
+         let ((ia, oa), (ib, ob)) = (sig(self, a)?, sig(self, b)?);
+         if ia.len() != ib.len() {
+             return None;
 diff --git a/src/check/collect.rs b/src/check/collect.rs
-index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a1e2953ed 100644
+index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..227e9059fd8439cc69368c73cb8bfb9dbcea357f 100644
 --- a/src/check/collect.rs
 +++ b/src/check/collect.rs
 @@ -398,6 +398,14 @@ pub struct Program {
@@ -8512,7 +8603,43 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
      /// True for BTree `range`/`range_mut` iterators: std gives them the
      /// default `size_hint` of `(0, None)`, while their inner slice
      /// iterator is exact. Paths that would hint them as the inner
-@@ -2113,7 +2185,7 @@ pub(crate) fn disc_want_ty(interner: &Interner, attrs: &[ast::Attr]) -> IntTy {
+@@ -1377,6 +1449,16 @@ pub(crate) fn std_path_shadowed(interner: &Interner, name: Sym, span: Span) -> D
+     not_yet("L0505", span, &format!("the std path to `{n}` where a user type has the same name"))
+ }
+ 
++/// Only expose signatures that use the same direct integer ABI at every
++/// boundary. Other C parameter classes require their own lowering rules.
++pub(super) fn check_c_signature(tys: &impl TyIntern, inputs: &[Ty], ret: Ty, span: Span) -> Result<(), Diag> {
++    if inputs.iter().chain([&ret]).all(|&t| matches!(tys.kind(t), TyKind::Int(k) if matches!(k.bits(), 32 | 64))) {
++        Ok(())
++    } else {
++        Err(not_yet("L0810", span, "C signatures outside the direct 32/64-bit integer ABI"))
++    }
++}
++
+ /// Resolves a written type. `self_ty` is the type that `Self` means, inside an impl.
+ pub fn resolve_ty(
+     ast: &Ast,
+@@ -1691,7 +1773,7 @@ pub fn resolve_ty(
+         }
+         TyExpr::Paren(inner) => resolve_ty(ast, interner, known, type_names, aliases, tys, *inner, self_ty),
+         TyExpr::FnPtr { qual, inputs, variadic, ret, .. } => {
+-            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || qual.abi.is_some() {
++            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || (qual.abi.is_some() && !cfg!(feature = "exclusive-native")) {
+                 return Err(not_yet("L0602", span, "qualified or variadic function pointer types"));
+             }
+             // W-BORROW3: this resolver erases every region, but a fn pointer
+@@ -1715,7 +1797,8 @@ pub fn resolve_ty(
+                 return Err(not_yet("L0602", span, "a fn pointer type with a borrowed input here (it needs the scoped resolver)"));
+             }
+             let inputs = tys.intern_tys(&ins);
+-            let sig = tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig::plain(inputs, out)));
++            if qual.abi.is_some() { check_c_signature(tys, &ins, out, span)?; }
++            let sig = tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig { extern_c: qual.abi.is_some(), ..crate::ty::FnSig::plain(inputs, out) }));
+             Ok(tys.intern(TyKind::FnPtr(sig)))
+         }
+         _ => Err(not_yet("L0602", span, "this type form")),
+@@ -2113,7 +2196,7 @@ pub(crate) fn disc_want_ty(interner: &Interner, attrs: &[ast::Attr]) -> IntTy {
          let ast::AttrInput::List(_, trees) = &attr.input else { continue };
          for t in trees {
              let TokenTree::Token(t) = t else { continue };
@@ -8521,7 +8648,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
              let it = match interner.get(name) {
                  "u8" => IntTy::U8,
                  "u16" => IntTy::U16,
-@@ -3190,7 +3262,7 @@ fn parse_repr(interner: &Interner, attrs: &[ast::Attr]) -> Result<crate::ty::lay
+@@ -3190,7 +3273,7 @@ fn parse_repr(interner: &Interner, attrs: &[ast::Attr]) -> Result<crate::ty::lay
              match &trees[i] {
                  TokenTree::Token(t) if t.tok == Tok::Comma => i += 1,
                  TokenTree::Token(t) => {
@@ -8530,7 +8657,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
                          return Err(bad(".."));
                      };
                      let text = interner.get(name);
-@@ -3450,11 +3522,59 @@ pub fn collect_reuse(
+@@ -3450,11 +3533,59 @@ pub fn collect_reuse(
      reuse: &mut crate::driver::gen_reuse::GenReuse,
      std_routes: &[&'static crate::ty::lang::StdFnDef],
  ) -> Result<Program, Vec<Diag>> {
@@ -8591,7 +8718,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
          defs: Defs::new(),
          adts: Vec::new(),
          fns: Vec::new(),
-@@ -3484,6 +3604,9 @@ pub fn collect_reuse(
+@@ -3484,6 +3615,9 @@ pub fn collect_reuse(
          main: None,
          krate: crate_ids.local,
          stable_crate: crate_ids.stable,
@@ -8601,7 +8728,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
          fn_defs: Vec::new(),
          def_by_hash: Default::default(),
          std_fns: Vec::new(),
-@@ -3493,8 +3616,11 @@ pub fn collect_reuse(
+@@ -3493,8 +3627,11 @@ pub fn collect_reuse(
          record_reads: true,
          unwind: false,
          overflow_checks: true,
@@ -8613,7 +8740,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
          regions: Default::default(),
          fp_memo: Default::default(),
          const_goals: Vec::new(),
-@@ -3571,6 +3697,7 @@ pub fn collect_reuse(
+@@ -3571,6 +3708,7 @@ pub fn collect_reuse(
      }
      let mut errs = Vec::new();
      let dup = |span: Span, n: &str| Diag::new("L0106", span, format!("`{n}` is defined more than once"), "Rename one of the definitions.");
@@ -8621,7 +8748,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
      // Without resolver tables the file has no `use` at all (any `use`
      // routes to the resolver), so a non-prelude std type lust knows by
      // name cannot be in scope (W-STD-A; the resolver checks its paths).
-@@ -4172,7 +4299,9 @@ pub fn collect_reuse(
+@@ -4172,7 +4310,9 @@ pub fn collect_reuse(
              p.gx.adt_lifetimes.insert(def, lifetimes);
          }
          p.tys.register_adt(def, id);
@@ -8632,7 +8759,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
          let parent = stmt_idx.and_then(|si| stmt_parent_hashes[si]).map(|hash| DefId { krate: p.krate, hash });
          p.defs.insert_adt(def, id, DefData::skeleton(kind, parent, name, Vis::Priv, span));
          p.tys.intern(TyKind::Adt(def, EMPTY_ARGS));
-@@ -4487,7 +4616,9 @@ pub fn collect_reuse(
+@@ -4487,7 +4627,9 @@ pub fn collect_reuse(
              let name = p.adts[id.0 as usize].name;
              let is_enum_now = p.adts[id.0 as usize].is_enum;
              let mut data = DefData::skeleton(
@@ -8643,7 +8770,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
                  // Pass 1 recorded the parent (the enclosing fn of a
                  // type item inside a function body); keep it.
                  p.defs.get(def).and_then(|d| d.parent),
-@@ -4756,6 +4887,19 @@ pub fn collect_reuse(
+@@ -4756,6 +4898,19 @@ pub fn collect_reuse(
          adt.derives = d;
          adt.non_exhaustive = has_non_exhaustive(interner, &item.attrs);
          match parse_repr(interner, &item.attrs) {
@@ -8663,7 +8790,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
              Ok(r) => adt.repr = r,
              Err(dg) => errs.push(dg),
          }
-@@ -5057,7 +5201,18 @@ pub fn collect_reuse(
+@@ -5057,7 +5212,18 @@ pub fn collect_reuse(
      // The trait of each trait impl, by item index, for the trait-system
      // key (`gen_reuse::trait_key`).
      let mut impl_traits: HashMap<usize, (DefId, bool, DefId)> = HashMap::default();
@@ -8683,7 +8810,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
          match &item.kind {
              ItemKind::Fn(def) => {
                  let hash = crate::def::free_fn_hash(p.stable_crate, &[], interner.get(def.name));
-@@ -5086,7 +5241,7 @@ pub fn collect_reuse(
+@@ -5086,7 +5252,7 @@ pub fn collect_reuse(
                      errs.push(not_yet("L0614", imp.span, "negative impls"));
                      continue;
                  }
@@ -8692,7 +8819,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
                  let parent = ids.path.0;
                  for (k, def) in imp.fns.iter().enumerate() {
                      if let Some(b) = def.body {
-@@ -5165,7 +5320,12 @@ pub fn collect_reuse(
+@@ -5165,7 +5331,12 @@ pub fn collect_reuse(
                              p.regions.impl_regions.insert(impl_def, head);
                          }
                      }
@@ -8706,7 +8833,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
                      let item = crate::check::outlives::Item {
                          implied: impl_scope.header_regioned.clone(),
                          required,
-@@ -5266,8 +5426,11 @@ pub fn collect_reuse(
+@@ -5266,8 +5437,11 @@ pub fn collect_reuse(
                  // Rustc E0116: no inherent impl on a std type (W-STD-C).
                  if trait_ref.is_none()
                      && let Some(a) = owner
@@ -8720,7 +8847,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
                  {
                      errs.push(Diag::new(
                          "L0616",
-@@ -5493,6 +5656,9 @@ pub fn collect_reuse(
+@@ -5493,6 +5667,9 @@ pub fn collect_reuse(
                  }
              }
              ItemKind::Use(_) => {}
@@ -8730,7 +8857,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
              ItemKind::Const(_) | ItemKind::Static(_) => {}
              ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Type(_) => {}
              _ => {
-@@ -5645,9 +5811,7 @@ pub fn collect_reuse(
+@@ -5645,9 +5822,7 @@ pub fn collect_reuse(
  pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
      let Some(main) = p.main else { return };
      let f = p.fn_info(main);
@@ -8741,7 +8868,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
          errs.push(Diag::new(
              "L0110",
              f.def(&p.ast).name_span,
-@@ -5657,6 +5821,11 @@ pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
+@@ -5657,6 +5832,11 @@ pub(crate) fn check_main_termination(p: &Program, errs: &mut Vec<Diag>) {
      }
  }
  
@@ -8753,7 +8880,17 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
  /// The parts of field type `fty` of Adt `id` that rustc's derive bounds
  /// on top of `T: Trait` per type param: every path type whose first
  /// segment names a type param, with more segments (`T::Item`, also inside
-@@ -5999,7 +6168,7 @@ pub(crate) fn install_fn(p: &mut Program, rec: FnRecord, mode: Install) -> Local
+@@ -5870,6 +6050,9 @@ pub(crate) fn fn_record(
+         let owner = DefId { krate: p.krate, hash };
+         generics::resolve_fn_sig(ast, interner, known, &mut p.tys, &cx, def, generics, &scope, self_ty, Some(owner), errs)
+     };
++    if def.qual.abi.is_some() && let Err(err) = check_c_signature(&p.tys, &params, ret, def.name_span) {
++        errs.push(err);
++    }
+     let mut outlives = None;
+     {
+         let cx = p.gx.resolve_cx_in(&p.type_names, &p.aliases, std);
+@@ -5999,7 +6182,7 @@ pub(crate) fn install_fn(p: &mut Program, rec: FnRecord, mode: Install) -> Local
          }
      }
      let def_id = DefId { krate: p.krate, hash: site.hash };
@@ -8762,7 +8899,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
      let class = if is_template { generics::FnClass::Template } else { generics::FnClass::Plain };
      let scope = generics::FnScope { env, scope: body_scope };
      if let Install::Replace(f) = mode {
-@@ -6661,7 +6830,7 @@ pub(crate) fn top_fn_hashes(ast: &Ast, interner: &Interner, stable: crate::def::
+@@ -6661,7 +6844,7 @@ pub(crate) fn top_fn_hashes(ast: &Ast, interner: &Interner, stable: crate::def::
                  if imp.is_negative {
                      continue;
                  }
@@ -8771,7 +8908,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
                  for (k, def) in imp.fns.iter().enumerate() {
                      if let Some(b) = def.body {
                          out.insert(b, ids.methods[k].0);
-@@ -7124,14 +7293,17 @@ fn register_assoc_consts(
+@@ -7124,14 +7307,17 @@ fn register_assoc_consts(
      let ast_arc = p.ast.clone();
      let ast = &*ast_arc;
      // The impl paths the fn pass gave each impl (`def::impl_ids`).
@@ -8791,7 +8928,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
          let impl_def = DefId { krate: p.krate, hash: parent_hash };
          let owner = match ast.ty(imp.self_ty) {
              _ if imp.in_body => body_impl_owner(p, impl_def),
-@@ -8394,7 +8566,13 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
+@@ -8394,7 +8580,13 @@ impl<'a> crate::ty::consteval::ConstCx<'a> for CollectCx<'a> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,
@@ -8806,7 +8943,7 @@ index 2e10c71e2e73daf3132cabc36ffaa591a37f755d..65b7bbad40c3ea5e3fe75ba488dcb26a
              }
          } else if segs.len() == 2 {
              // `Self::f(..)` names the impl type `Self` means here.
-@@ -10514,13 +10692,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
+@@ -10514,13 +10706,13 @@ impl crate::ty::layout::AdtShapes for UserLayout<'_> {
          // `OnceCell<T>` is std's `UnsafeCell<Option<T>>`: its source
          // fields (the `Option<T>` and a `PhantomData`) with the niche
          // hidden.
@@ -9066,7 +9203,7 @@ index f31b8af0e01c3261fd76f2a4e82954e9de656aca..33dde10767b55b059896934c34f1d2a8
          })
      }
 diff --git a/src/check/generics.rs b/src/check/generics.rs
-index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491fccd7b18f 100644
+index 084f420a96af81551cafc7aa39f3f8c23edf4d25..e6115f3a2953aa252adb40534a4cb6602f5c82d1 100644
 --- a/src/check/generics.rs
 +++ b/src/check/generics.rs
 @@ -1365,6 +1365,9 @@ pub struct Scope {
@@ -9197,7 +9334,22 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
                              ast::BindingKind::EqConst(e) => {
                                  GenericArg::Const(resolve_const_arg(ast, interner, known, tys, scope, *e, *bspan)?)
                              }
-@@ -3622,6 +3693,33 @@ pub fn resolve_scoped(
+@@ -3577,7 +3648,7 @@ pub fn resolve_scoped(
+             keep_object_lifetime(interner, tys, scope, ty, bounds, *lifetime, span)
+         }
+         TyExpr::FnPtr { qual, inputs, variadic, ret, binder } => {
+-            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || qual.abi.is_some() {
++            if *variadic || qual.is_unsafe || qual.is_async || qual.is_const || (qual.abi.is_some() && !cfg!(feature = "exclusive-native")) {
+                 return Err(not_yet("L0602", span, "qualified or variadic function pointer types"));
+             }
+             binder_shadow(interner, scope, binder)?;
+@@ -3618,10 +3689,38 @@ pub fn resolve_scoped(
+             };
+             let (own_out, out_slots) = if free_slots == 0 { fn_ptr_own_output(ast, interner, known, cx, tys, outer, &in_tys, *ret, out) } else { (0, u8::MAX) };
+             let inputs = tys.intern_tys(&ins);
+-            let sig = tys.intern_sig(Binder::plain(FnSig { free_slots, free_region, own_out, out_slots, ..FnSig::plain(inputs, out) }));
++            if qual.abi.is_some() { super::collect::check_c_signature(tys, &ins, out, span)?; }
++            let sig = tys.intern_sig(Binder::plain(FnSig { extern_c: qual.abi.is_some(), free_slots, free_region, own_out, out_slots, ..FnSig::plain(inputs, out) }));
              Ok(tys.intern(TyKind::FnPtr(sig)))
          }
          TyExpr::QPath { self_ty, trait_path, segs } => {
@@ -9231,7 +9383,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              let base = resolve_scoped(ast, interner, known, cx, tys, *self_ty, scope)?;
              if trait_path.is_empty() {
                  return assoc_projection(cx, tys, scope, base, segs, span, interner);
-@@ -3629,6 +3727,34 @@ pub fn resolve_scoped(
+@@ -3629,6 +3728,34 @@ pub fn resolve_scoped(
              let trait_def = trait_def_of_path(cx, interner, known, trait_path, span)?;
              let seg = trait_path.last().unwrap();
              let tr = resolve_trait_path_args(ast, interner, known, cx, tys, scope, trait_def, seg, base, span)?;
@@ -9266,7 +9418,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              projection_of(cx, tys, tr, segs, span, interner)
          }
          TyExpr::Path(segs) => resolve_path_ty(ast, interner, known, cx, tys, scope, segs, span),
-@@ -3636,6 +3762,28 @@ pub fn resolve_scoped(
+@@ -3636,6 +3763,28 @@ pub fn resolve_scoped(
      }
  }
  
@@ -9295,7 +9447,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
  /// `<T>::Assoc` and `T::Assoc`: the trait comes from the scope's
  /// associated sources for that Self type. Exactly one source may
  /// name the assoc item, as in Rust without disambiguation.
-@@ -3685,7 +3833,7 @@ fn assoc_projection(
+@@ -3685,7 +3834,7 @@ fn assoc_projection(
      }
  }
  
@@ -9304,7 +9456,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
  /// through its supertraits as rustc does for a trait reference's
  /// binding (`ExactSizeIterator<Item = ..>` names
  /// `Iterator::Item`). A qualified path must name the defining
-@@ -3693,8 +3841,8 @@ fn assoc_projection(
+@@ -3693,8 +3842,8 @@ fn assoc_projection(
  /// this. None when no supertrait path names it, or when two
  /// different items of the name are reachable (rustc reports
  /// that binding ambiguous).
@@ -9315,7 +9467,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
      let mut seen: Vec<DefId> = Vec::new();
      let mut stack = vec![trait_def];
      while let Some(def) = stack.pop() {
-@@ -3705,8 +3853,8 @@ fn assoc_in_supers(cx: &ResolveCx, tys: &impl TyIntern, trait_def: DefId, name:
+@@ -3705,8 +3854,8 @@ fn assoc_in_supers(cx: &ResolveCx, tys: &impl TyIntern, trait_def: DefId, name:
          let rec = cx.index.trait_record(def)?;
          if let Some(d) = rec.assoc_by_name(name) {
              match found {
@@ -9326,7 +9478,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
                  Some(_) => return None,
              }
          }
-@@ -3741,6 +3889,12 @@ fn projection_of(
+@@ -3741,6 +3890,12 @@ fn projection_of(
              "Check the spelling against the trait definition.",
          )
      })?;
@@ -9339,7 +9491,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
      Ok(tys.intern(TyKind::Projection(AssocId(assoc), tr.args)))
  }
  
-@@ -4537,7 +4691,10 @@ pub(crate) fn resolve_path_ty(
+@@ -4537,7 +4692,10 @@ pub(crate) fn resolve_path_ty(
                              })
                              .collect()
                      })
@@ -9351,7 +9503,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
                  let min = g_ast.map_or(n_params, crate::check::defaults::required);
                  resolve_generic_args(
                      ast,
-@@ -4563,6 +4720,27 @@ pub(crate) fn resolve_path_ty(
+@@ -4563,6 +4721,27 @@ pub(crate) fn resolve_path_ty(
                  _ => &[],
              };
              check_const_arg_types(ast, interner, known, cx, tys, scope, g, written, &gargs, span)?;
@@ -9379,7 +9531,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
          }
          // Omitted trailing params take their defaults.
          let n_written = gargs.iter().filter(|g| !matches!(g, GenericArg::Lifetime(_))).count();
-@@ -4912,7 +5090,7 @@ pub(crate) fn bound_predicates(
+@@ -4912,7 +5091,7 @@ pub(crate) fn bound_predicates(
              Ok(_) if interner.get(lt.name) == "static" => out.push(Predicate::TypeOutlives(lhs, Region::Static)),
              // `T: 'a` on a fn or inherent method: its calls prove it.
              Ok(_) if scope.type_outlives
@@ -9388,7 +9540,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
                  && let Some(&(_, i)) = scope.lifetimes.iter().find(|(n, _)| *n == lt.name) =>
              {
                  out.push(Predicate::TypeOutlives(lhs, Region::Param(i)))
-@@ -5391,11 +5569,124 @@ pub struct FnScope {
+@@ -5391,11 +5570,124 @@ pub struct FnScope {
  #[derive(Clone, Debug)]
  pub struct FnTemplate {
      pub generics: Generics,
@@ -9513,7 +9665,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
  /// One trait method in template form. Trait methods are not AST
  /// fns in the driver's count, so they live here, not in `fns`;
  /// mono materializes them into `fns` per instance when an impl
-@@ -5562,10 +5853,251 @@ pub struct InstanceInfo {
+@@ -5562,10 +5854,251 @@ pub struct InstanceInfo {
  /// by check, mono, and the driver. Parallel vecs are indexed by
  /// the session-local `AdtId` / `LocalDefId` of the compat tables
  /// in `Program`, including the instances mono appends.
@@ -9765,7 +9917,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
      pub trait_scopes: FxMap<DefId, Scope>,
      pub trait_methods: FxMap<DefId, TraitMethodTemplate>,
      /// Signatures of the lang trait methods, by method def
-@@ -5575,6 +6107,8 @@ pub struct GenTables {
+@@ -5575,6 +6108,8 @@ pub struct GenTables {
      /// Associated type defaults from trait definitions, in trait
      /// signature form (over the trait's params, Self at 0).
      pub trait_assoc_defaults: FxMap<DefId, Ty>,
@@ -9774,7 +9926,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
      /// User traits written `unsafe trait`: their impls must be
      /// `unsafe impl`, and no other impl may be.
      pub trait_unsafe: FxMap<DefId, bool>,
-@@ -5833,10 +6367,14 @@ impl Default for GenTables {
+@@ -5833,10 +6368,14 @@ impl Default for GenTables {
              lang: LangTraits::new(),
              index: ImplIndex::new(),
              trait_names: crate::driver::read_cover::NameMap::new("trait"),
@@ -9789,7 +9941,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              trait_unsafe: FxMap::default(),
              trait_assoc_consts: FxMap::default(),
              wf_headers: Vec::new(),
-@@ -5929,8 +6467,13 @@ impl GenTables {
+@@ -5929,8 +6468,13 @@ impl GenTables {
          ResolveCx {
              type_names: &NO_ADTS,
              adt_info: &self.adt_info,
@@ -9803,7 +9955,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              aliases: &NO_TYS,
              generic_aliases: &NO_ALIASES,
              index: &self.index,
-@@ -5944,8 +6487,13 @@ impl GenTables {
+@@ -5944,8 +6488,13 @@ impl GenTables {
          ResolveCx {
              type_names,
              adt_info: &self.adt_info,
@@ -9817,7 +9969,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              aliases,
              generic_aliases: &self.generic_aliases,
              index: &self.index,
-@@ -5976,7 +6524,8 @@ pub fn ty_uses_param(tys: &impl TyIntern, t: Ty, idx: u32) -> bool {
+@@ -5976,7 +6525,8 @@ pub fn ty_uses_param(tys: &impl TyIntern, t: Ty, idx: u32) -> bool {
  /// def table. Runs first in generic collection.
  pub fn init_lang(p: &mut Program) {
      let records = lang_trait_records(&p.gx.lang, &p.interner, &mut p.tys);
@@ -9827,7 +9979,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
      for rec in records {
          let mut data =
              crate::ty::defs::DefData::skeleton(crate::ty::defs::DefKind::Trait, None, rec.name, crate::ty::defs::Vis::Pub, Span::default());
-@@ -6051,16 +6600,6 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -6051,16 +6601,6 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
              .collect();
          if !lts.is_empty() {
              p.gx.adt_lifetimes.insert(def, lts);
@@ -9844,7 +9996,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
          }
          // Associated items: types live in the type namespace, consts and
          // methods in the value namespace. A second item of one name in one
-@@ -6076,7 +6615,11 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -6076,7 +6616,11 @@ pub fn collect_trait_defs(p: &mut Program, errs: &mut Vec<Diag>) {
                  ));
                  continue;
              }
@@ -9857,7 +10009,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
          }
          for ac in &tdef.consts {
              if assoc_items.iter().any(|&(_, n, is_ty)| !is_ty && n == ac.name) || tdef.fns.iter().any(|f| f.name == ac.name) {
-@@ -6154,6 +6697,25 @@ fn valid_receiver(tys: &impl TyIntern, t: Ty, self_ty: Ty) -> bool {
+@@ -6154,6 +6698,25 @@ fn valid_receiver(tys: &impl TyIntern, t: Ty, self_ty: Ty) -> bool {
      }
  }
  
@@ -9883,7 +10035,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
  /// Resolves one fn signature in template form: self parameter,
  /// params, and return, under the combined scope. Handles
  /// `impl Trait` argument sugar by growing the generics. Returns
-@@ -6236,7 +6798,7 @@ pub fn resolve_fn_sig(
+@@ -6236,7 +6799,7 @@ pub fn resolve_fn_sig(
              let lhs = apit_param(ast, interner, known, cx, tys, &mut generics, &mut scope, bounds, ast.ty_span(n), errs);
              scope.apit.push((n, lhs));
          }
@@ -9892,7 +10044,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              // No Sized check here: a declaration with no body may
              // name unsized params (rustc allows it). The value
              // positions of a fn with a body are `check_written_wf`'s.
-@@ -6254,7 +6816,12 @@ pub fn resolve_fn_sig(
+@@ -6254,7 +6817,12 @@ pub fn resolve_fn_sig(
      let ret = match (def.ret, owner) {
          (None, _) => UNIT,
          (Some(t), owner) if matches!(ast.ty(t), TyExpr::ImplTrait { .. }) => {
@@ -9906,7 +10058,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              match owner {
                  None => {
                      errs.push(not_yet("L0602", ast.ty_span(t), "`impl Trait` in a trait method's return type"));
-@@ -6308,7 +6875,7 @@ pub fn resolve_fn_sig(
+@@ -6308,7 +6876,7 @@ pub fn resolve_fn_sig(
                  }
              }
          }
@@ -9915,7 +10067,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              errs.push(d);
              ERROR
          }),
-@@ -6580,7 +7147,7 @@ fn region_sig(
+@@ -6580,7 +7148,7 @@ fn region_sig(
          let t = if let TyExpr::ImplTrait { .. } = ast.ty(param.ty) {
              *params.get(skip + i)?
          } else {
@@ -9924,7 +10076,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
          };
          for _ in names.len()..counter.load(Ordering::Relaxed) as usize {
              names.push(format!("the lifetime of parameter {}", i + 1));
-@@ -6615,7 +7182,7 @@ fn region_sig(
+@@ -6615,7 +7183,7 @@ fn region_sig(
          // goes to `RegionTables::opaque_sigs`, whose rules never read
          // the return.
          Some(t) if opaque_caps.is_some() || matches!(ast.ty(t), TyExpr::ImplTrait { .. }) => UNIT,
@@ -9933,7 +10085,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              Ok(t) => t,
              Err(d) => {
                  if d.code == "L0202" {
-@@ -7198,9 +7765,6 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7198,9 +7766,6 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
          for (at_i, assoc_def) in assoc_defs {
              let ast::ItemKind::Trait(tdef) = &p.ast.items[item_i].kind else { unreachable!() };
              let at = &tdef.types[at_i];
@@ -9943,7 +10095,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              let self_args: Vec<GenericArg> = (0..generics.params.len() as u32)
                  .map(|i| {
                      let t = p.tys.intern(TyKind::Param(ParamId(i)));
-@@ -7211,13 +7775,43 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7211,13 +7776,43 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
              let proj = p.tys.intern(TyKind::Projection(AssocId(assoc_def), trait_args));
              let at_bounds = at.bounds.clone();
              let at_where = at.where_clause.clone();
@@ -9988,7 +10140,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
                  }
                  // An associated type has an implicit `Sized` bound
                  // unless the trait writes `type A: ?Sized` (rustc
-@@ -7230,8 +7824,36 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7230,8 +7825,36 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
                      let args = p.tys.intern_args(&[GenericArg::Ty(proj)]);
                      preds.push(Predicate::Trait(Binder::plain(TraitRef { def: cx.lang.sized, args, bindings: EMPTY_BINDINGS })));
                  }
@@ -10026,7 +10178,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
                  if at_default.is_some() {
                      // Associated type defaults are unstable in
                      // rustc (E0658); rule zero rejects them.
-@@ -7245,6 +7867,16 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
+@@ -7245,6 +7868,16 @@ pub fn build_trait_tables(p: &mut Program, errs: &mut Vec<Diag>) {
                          Err(diag) => errs.push(diag),
                      }
                  }
@@ -10043,7 +10195,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              }
          }
          // Associated consts: resolve and store the type for impl
-@@ -7469,7 +8101,15 @@ pub(crate) fn insert_synthetic(
+@@ -7469,7 +8102,15 @@ pub(crate) fn insert_synthetic(
  fn static_header_regions(p: &mut Program, imp: &ast::ImplDef, rec: &TraitRecord, scope: &Scope, errs: &mut Vec<Diag>) {
      let self_param = p.tys.intern(TyKind::Param(ParamId(0)));
      let mut wants: Vec<Ty> = Vec::new();
@@ -10060,7 +10212,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
          let Predicate::TypeOutlives(x, Region::Static) = *pred else { continue };
          if x == self_param {
              wants.extend(scope.self_ty_regioned);
-@@ -7558,19 +8198,82 @@ pub fn finish_trait_impl(
+@@ -7558,19 +8199,82 @@ pub fn finish_trait_impl(
              ));
              continue;
          };
@@ -10145,7 +10297,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              }
              None => errs.push(Diag::new(
                  "L0110",
-@@ -10583,7 +11286,7 @@ fn add_trait_method_stubs(p: &mut Program) {
+@@ -10583,7 +11287,7 @@ fn add_trait_method_stubs(p: &mut Program) {
              ret_borrows_from,
              is_const: false,
          });
@@ -10154,7 +10306,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
          p.gx.fn_scopes.push(FnScope::default());
          p.gx.fn_class.push(FnClass::Stub);
          p.gx.trait_method_stubs.insert(method_def, id);
-@@ -10663,7 +11366,8 @@ pub(crate) fn check_template(p: &mut Program, t: LocalDefId, reuse: &mut crate::
+@@ -10663,7 +11367,8 @@ pub(crate) fn check_template(p: &mut Program, t: LocalDefId, reuse: &mut crate::
      // definer always rechecks: its check sets the hidden types.
      crate::driver::graph::FpMemo::sync(p);
      let defines_opaque = p.gx.opaques.contains_key(&opaque_def(p.def_id(t)));
@@ -10164,7 +10316,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
          reuse.note_template_out(p, t, &picks, &calls, &[]);
          p.gx.trait_picks.extend(picks);
          record_template_closures(p, t, Vec::new(), calls);
-@@ -10724,6 +11428,7 @@ pub(crate) fn check_template(p: &mut Program, t: LocalDefId, reuse: &mut crate::
+@@ -10724,6 +11429,7 @@ pub(crate) fn check_template(p: &mut Program, t: LocalDefId, reuse: &mut crate::
  /// `closure_fns`. The derive delta runs several at once
  /// (driver/kept_derive.rs); `finish_template` writes the result.
  pub(crate) struct TemplateBody {
@@ -10172,7 +10324,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
      errs: Vec<Diag>,
      picks: Vec<(ast::ExprId, crate::check::picks::TraitPick)>,
      calls: Vec<(ast::ExprId, crate::check::closure::ClosureKind)>,
-@@ -10743,6 +11448,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
+@@ -10743,6 +11449,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
      // Lowering, borrowck and check_fn's tail passes read derive lists too
      // (Copy operands, moves): their notes join the stored reads, as in the
      // compile tail, so a derive toggle checks the template again.
@@ -10180,7 +10332,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
      let ((errs, picks, calls, mut reads, hidden), noted) = crate::check::derive_delta::scoped(p.record_reads, || {
          let (c, mut e) = crate::check::check_fn(p, t);
          let picks = c.trait_picks.clone();
-@@ -10753,6 +11459,11 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
+@@ -10753,6 +11460,11 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
          if e.is_empty() {
              let body = crate::lower::lower(p, t, c);
              e.extend(crate::borrowck::borrowck(p, &body));
@@ -10192,7 +10344,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              for &cf in closure_fns {
                  let (cc, _) = crate::check::check_fn(p, cf);
                  cc.reads.iter(crate::driver::graph::ReadKeys::none()).for_each(|(k, r)| reads.record(*k, r.fingerprint, r.failed));
-@@ -10763,7 +11474,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
+@@ -10763,7 +11475,7 @@ pub(crate) fn template_body(p: &Program, t: LocalDefId, closure_fns: &[LocalDefI
          (e, picks, calls, reads, hidden)
      });
      crate::check::derive_delta::record(p, &mut reads, &noted);
@@ -10201,7 +10353,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
  }
  
  /// Writes one template body check into the program and the reuse cache
-@@ -10777,7 +11488,8 @@ pub(crate) fn finish_template(
+@@ -10777,7 +11489,8 @@ pub(crate) fn finish_template(
      closure_fns: &[LocalDefId],
      template_shapes: &ClosureShapes,
  ) -> Vec<Diag> {
@@ -10211,7 +10363,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
      for (od, owned) in hidden {
          let h = build_owned_ty(p, &owned);
          p.gx.opaque_hidden.insert(od, h);
-@@ -11002,7 +11714,11 @@ fn instance_adt_id(p: &mut Program, def: DefId, args: ArgsId) -> AdtId {
+@@ -11002,7 +11715,11 @@ fn instance_adt_id(p: &mut Program, def: DefId, args: ArgsId) -> AdtId {
      let mut key = p.instance_key_hash(&crate::driver::graph::InstanceKey { def, args }).0;
      let at = loop {
          let at = (p.gx.inst_order.base + p.gx.inst_order.place_of(key)) as usize;
@@ -10224,7 +10376,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              break at;
          }
          key = key.rotate_left(17) ^ 0x9e37_79b9_7f4a_7c15;
-@@ -13176,6 +13892,12 @@ fn made_among(p: &Program, t: Ty, before: &[AdtId], depth: u32) -> bool {
+@@ -13176,6 +13893,12 @@ fn made_among(p: &Program, t: Ty, before: &[AdtId], depth: u32) -> bool {
  
  /// `ensure_adt_instances_in` for types already in the global
  /// store (signatures and fields at collect time).
@@ -10237,7 +10389,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
  fn ensure_global_adt_instances(p: &mut Program, t: Ty, depth: u32) {
      if depth > 32 {
          return;
-@@ -13248,7 +13970,7 @@ pub fn append_trait_default_templates(p: &mut Program) {
+@@ -13248,7 +13971,7 @@ pub fn append_trait_default_templates(p: &mut Program) {
              env.push(own);
              env = body_env(&mut p.tys, &p.gx.index, &env);
          }
@@ -10246,7 +10398,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
          p.gx.fn_scopes.push(FnScope { env, scope: tmpl.scope.clone() });
          p.gx.fn_class.push(FnClass::Template);
      }
-@@ -13415,10 +14137,12 @@ fn prove_trait_ref(
+@@ -13415,10 +14138,12 @@ fn prove_trait_ref(
              // The solver has no records for these heads.
              TyKind::FnPtr(_) if !is_default => Some(Vec::new()),
              TyKind::RawPtr(..) => Some(Vec::new()),
@@ -10262,7 +10414,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
                      return false;
                  }
                  Some(Vec::new())
-@@ -13697,15 +14421,153 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13697,15 +14422,153 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
          .collect();
      for rec in records {
          let Some(trec) = p.gx.index.trait_record(rec.trait_def).cloned() else { continue };
@@ -10420,7 +10572,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              // `trait Tr: 'static`: the impl's Self type must be `'static`;
              // `type Req: 'static`: the impl's binding of `Req` must be.
              if let Predicate::TypeOutlives(t, Region::Static) = pred {
-@@ -13739,15 +14601,15 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13739,15 +14602,15 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
              goals.push(TraitRef { def: b.value.def, args, bindings });
          }
          if goals.is_empty() && statics.is_empty() {
@@ -10439,7 +10591,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
                  format!("this impl of `{tname}` does not satisfy the `'static` bound the trait requires"),
                  "Implement the trait for a type without references, or add `'static` bounds to the impl's type parameters.",
              ));
-@@ -13758,13 +14620,13 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
+@@ -13758,13 +14621,13 @@ fn check_impl_obligations(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&
                  let tname = p.display_path(trec.name);
                  errs.push(Diag::new(
                      "L0612",
@@ -10456,7 +10608,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
  }
  
  /// Supertrait cycles among user traits (rustc E0391): an edge
-@@ -14472,6 +15334,15 @@ fn wf_goals(p: &mut Program, adt_idx: &FxMap<DefId, usize>, t: Ty, seen: &mut Ve
+@@ -14472,6 +15335,15 @@ fn wf_goals(p: &mut Program, adt_idx: &FxMap<DefId, usize>, t: Ty, seen: &mut Ve
              if let Some(def) = p.gx.index.trait_of_assoc(assoc.0) {
                  out.push(TraitRef { def, args: a, bindings: EMPTY_BINDINGS });
              }
@@ -10472,7 +10624,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
              in_args(p, seen, out, sized, a);
          }
          TyKind::FnDef(_, a) | TyKind::Closure(_, a) | TyKind::Opaque(_, a) => in_args(p, seen, out, sized, a),
-@@ -14703,9 +15574,16 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
+@@ -14703,9 +15575,16 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
          if rec.synthetic != Synthetic::None || !rec.local {
              continue;
          }
@@ -10491,7 +10643,7 @@ index 084f420a96af81551cafc7aa39f3f8c23edf4d25..9c32762ff58a4f0922fdcfdb7201491f
      }
      for (ty, generics, span) in &p.gx.wf_headers {
          items.push((vec![(*ty, *span)], Vec::new(), generics.clone(), *span));
-@@ -14728,6 +15606,25 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
+@@ -14728,6 +15607,25 @@ fn check_written_wf(p: &mut Program, errs: &mut Vec<Diag>, reach: Option<&crate:
              .collect();
          let args = p.tys.intern_args(&own);
          generics.predicates.push(Predicate::Trait(Binder::plain(TraitRef { def: rec.def, args, bindings: EMPTY_BINDINGS })));
@@ -10643,7 +10795,7 @@ index 44fc562364c245ec0789e8b5ecf02b3ce889d8d1..c409302f8c709ec18a3cee890f2ac2aa
      // body end), two are ambiguous between traits (rustc E0034).
      if hits.is_empty() && deferred.len() == 1 {
 diff --git a/src/check/mod.rs b/src/check/mod.rs
-index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587aad3aa7ed 100644
+index 87ea220eacbf1765bd853a0afe6c1deb3a405988..9a7a4b8becf75aa1469b5f36c8193ed706e8779f 100644
 --- a/src/check/mod.rs
 +++ b/src/check/mod.rs
 @@ -1367,6 +1367,11 @@ pub enum Res {
@@ -10729,17 +10881,24 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
      };
      if let Some(sibs) = p.fn_siblings.get(&fid) {
          let layer: Vec<((Sym, CtxtId), u32)> = sibs
-@@ -2734,6 +2750,9 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode,
+@@ -2734,6 +2750,16 @@ fn check_fn_mode<'p>(p: &'p Program, fid: LocalDefId, mode: opaque::OpaqueMode,
      // A template body keeps its `Param` types: the store answers
      // the structural trait queries on them from the env (`Tys::env`).
      cx.tys.env = p.gx.fn_scopes.get(fid.0 as usize).map_or(&[], |fs| fs.env.as_slice());
++    if def.attrs.iter().any(|a| a.path.len() == 1 && p.interner.get(a.path[0].name) == "no_mangle") {
++        if cx.unsafe_denied() {
++            cx.errs.push(crate::parser::unsafe_lint(def.name_span, "declaration of a no_mangle function"));
++        } else if !p.native_provider {
++            cx.errs.push(not_yet("L0522", def.name_span, "unmangled exports outside a native library"));
++        }
++    }
 +    if def.qual.is_unsafe && cx.unsafe_denied() {
 +        cx.errs.push(crate::parser::unsafe_lint(def.name_span, "declaration of an unsafe function"));
 +    }
      let mut pi = 0;
      if let Some(sp) = &def.self_param {
          let l = cx.add_local(p.known.self_value, f.params[0], sp.mutable, sp.span);
-@@ -3020,7 +3039,7 @@ pub fn allow_attr(attr: &ast::Attr, interner: &Interner, name: &str) -> bool {
+@@ -3020,7 +3046,7 @@ pub fn allow_attr(attr: &ast::Attr, interner: &Interner, name: &str) -> bool {
      let ast::AttrInput::List(_, trees) = &attr.input else { return false };
      fn has(trees: &[crate::lexer::TokenTree], interner: &Interner, name: &str) -> bool {
          trees.iter().any(|t| match t {
@@ -10748,7 +10907,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
              crate::lexer::TokenTree::Delim(_, inner, _) => has(inner, interner, name),
          })
      }
-@@ -3223,6 +3242,14 @@ impl<'p> Ctx<'p> {
+@@ -3223,6 +3249,14 @@ impl<'p> Ctx<'p> {
          deny_lints::leveled(self.p, &self.f.def(&self.p.ast).attrs, names)
      }
  
@@ -10763,7 +10922,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
      fn tn(&self, t: Ty) -> String {
          let t = self.resolve(t);
          match self.tys.kind(t) {
-@@ -3300,8 +3327,10 @@ impl<'p> Ctx<'p> {
+@@ -3300,8 +3334,10 @@ impl<'p> Ctx<'p> {
      /// of its scope (`const_floor`).
      fn in_const<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
          let outer = std::mem::replace(&mut self.const_floor, self.out.locals.len() as u32);
@@ -10774,7 +10933,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          r
      }
  
-@@ -3717,6 +3746,10 @@ impl<'p> Ctx<'p> {
+@@ -3717,6 +3753,10 @@ impl<'p> Ctx<'p> {
      /// visibility (driver/graph.rs `hash_vis_facts`), so the dirty walk
      /// rechecks this body when a visibility it asked about changes.
      fn check_field_vis(&mut self, a: AdtId, field: Sym, span: Span) {
@@ -10785,7 +10944,40 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          let p = self.p;
          // std's own bodies (`Result::map` calling a user constructor
          // passed as a value) reach user items only through generics,
-@@ -3967,6 +4000,10 @@ impl<'p> Ctx<'p> {
+@@ -3939,9 +3979,30 @@ impl<'p> Ctx<'p> {
+ 
+     /// The `fn(params) -> ret` pointer type for a signature.
+     fn fn_ptr_ty(&mut self, params: &[Ty], ret: Ty) -> Ty {
++        self.fn_ptr_abi(params, ret, false)
++    }
++
++    // Function item reification, joins and explicit casts must retain the
++    // ABI. Equal input/output types alone do not make pointers compatible.
++    fn callable_is_c(&self, ty: Ty) -> bool {
++        match self.kind(ty) {
++            TyKind::FnPtr(sig) => self.tys.sig(sig).value.extern_c,
++            TyKind::FnDef(def, _) => {
++                if let Some(local) = self.p.local_def(def.hash).filter(|&l| self.p.def_id(l) == def) {
++                    self.p.fn_def(local).qual.abi.is_some()
++                } else {
++                    self.p.native_fn(def).is_some_and(|(_, _, link)| link.extern_c)
++                }
++            }
++            _ => false,
++        }
++    }
++
++    fn fn_ptr_abi(&mut self, params: &[Ty], ret: Ty, extern_c: bool) -> Ty {
+         let inputs = self.tys.intern_tys(params);
+-        let sig =
+-            self.tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig::plain(inputs, ret)));
++        let sig = self.tys.intern_sig(crate::ty::Binder::plain(crate::ty::FnSig {
++            extern_c, ..crate::ty::FnSig::plain(inputs, ret)
++        }));
+         self.tys.intern(TyKind::FnPtr(sig))
+     }
+ 
+@@ -3967,6 +4028,10 @@ impl<'p> Ctx<'p> {
      /// mono), and its `FnDef` carries those args. Qualified paths
      /// (`<S as Tr>::mk`) to generic fns are not supported yet.
      fn fn_value_ty(&mut self, e: ExprId, f: LocalDefId, span: Span) -> Ty {
@@ -10796,7 +10988,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          self.reject_track_caller_value(f, span);
          self.reject_type_outlives_value(f, span);
          if let Some(Some(tmpl)) = self.p.gx.fn_templates.get(f.0 as usize).cloned() {
-@@ -3985,6 +4022,27 @@ impl<'p> Ctx<'p> {
+@@ -3985,6 +4050,27 @@ impl<'p> Ctx<'p> {
          self.tys.intern(TyKind::FnDef(self.p.def_id(f), EMPTY_ARGS))
      }
  
@@ -10824,7 +11016,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
      /// An inherent fn as a value through a qualified path (`<W<u16>>::get`):
      /// a generic impl's fn instantiates as on a plain path, with the
      /// written Self type fixing the impl's params.
-@@ -4327,6 +4385,7 @@ impl<'p> Ctx<'p> {
+@@ -4327,6 +4413,7 @@ impl<'p> Ctx<'p> {
              }
              _ => return None,
          };
@@ -10832,7 +11024,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          let recv = match autoref {
              Autoref::None => self_ty,
              Autoref::Ref => self.tys.mk_ref(false, self_ty),
-@@ -4528,7 +4587,11 @@ impl<'p> Ctx<'p> {
+@@ -4528,7 +4615,11 @@ impl<'p> Ctx<'p> {
                      let params = fields.into_iter().map(|t| self.subst_settled(t, &adt_args)).collect();
                      Some((params, self.tys.mk_adt(def, &adt_args)))
                  } else {
@@ -10845,7 +11037,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                      let fargs: Vec<GenericArg> = self.tys.args(args).to_vec();
                      match p.sig_of(&mut self.out.reads, def) {
                          SigOf::Fn(info) if fargs.is_empty() => Some((info.params.clone(), p.ret_view(f))).map(|(ps, r)| (ps, self.callee_ret(r))),
-@@ -4680,7 +4743,7 @@ impl<'p> Ctx<'p> {
+@@ -4680,7 +4771,7 @@ impl<'p> Ctx<'p> {
      /// The free fn a value binding names, if it names one.
      fn binding_fn(&mut self, name: Sym) -> Option<LocalDefId> {
          match self.binding(Namespace::Value, name) {
@@ -10854,7 +11046,16 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
              _ => None,
          }
      }
-@@ -5651,7 +5714,19 @@ impl<'p> Ctx<'p> {
+@@ -4711,7 +4802,7 @@ impl<'p> Ctx<'p> {
+     /// rolls its bindings back.
+     fn fn_item_ptr_unifies(&mut self, item: Ty, ptr: Ty) -> bool {
+         let Some((params, ret)) = self.callable_sig(item) else { return false };
+-        let fp = self.fn_ptr_ty(&params, ret);
++        let fp = self.fn_ptr_abi(&params, ret, self.callable_is_c(item));
+         let snap = self.snapshot_vars();
+         if self.unify(fp, ptr) {
+             return true;
+@@ -5651,7 +5742,19 @@ impl<'p> Ctx<'p> {
                                  let bound_old = self.trail.get(trail..).unwrap_or(&[]).iter().any(|&v| {
                                      if v >= generics::INFER_MARKER_BASE { v < consts } else { (v as usize) < vars }
                                  });
@@ -10875,7 +11076,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                                      progress = true;
                                  } else {
                                      self.obl.truncate(queued);
-@@ -5709,13 +5784,12 @@ impl<'p> Ctx<'p> {
+@@ -5709,13 +5812,12 @@ impl<'p> Ctx<'p> {
                          // still-unbound parameter is the step-4
                          // error, everything else is annotation.
                          let mut sel = self.select_obligation(trait_ref);
@@ -10891,7 +11092,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                              sel = self.select_obligation(trait_ref);
                          }
                          match sel {
-@@ -6274,6 +6348,8 @@ impl<'p> Ctx<'p> {
+@@ -6274,6 +6376,8 @@ impl<'p> Ctx<'p> {
                      I32
                  } else if v.is_float() {
                      self.tys.float_ty(FloatTy::F64)
@@ -10900,7 +11101,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                  } else {
                      ERROR
                  };
-@@ -6647,7 +6723,9 @@ impl<'p> Ctx<'p> {
+@@ -6647,7 +6751,9 @@ impl<'p> Ctx<'p> {
          } else {
              format!("Change the value to type `{e}`, or change the expected type.")
          };
@@ -10911,7 +11112,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
      }
      /// Checks `found` against `expected` at a coercion site. Records the coercion on `e`.
      fn coerce_at(&mut self, found: Ty, expected: Ty, span: Span, e: Option<ExprId>) -> bool {
-@@ -8751,21 +8829,11 @@ impl<'p> Ctx<'p> {
+@@ -8751,21 +8857,11 @@ impl<'p> Ctx<'p> {
          }
      }
  
@@ -10938,7 +11139,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          // More written generic arguments than the item has
          // parameters is an arity error (rustc E0107); `explicit`
          // is aligned to `generics.params` at every call site. The
-@@ -8806,6 +8874,25 @@ impl<'p> Ctx<'p> {
+@@ -8806,6 +8902,25 @@ impl<'p> Ctx<'p> {
          if self.check_const_args(generics, &args, span) {
              self.check_written_const_tys(e, generics, explicit, span);
          }
@@ -10964,7 +11165,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          let params: Vec<Ty> = info.params.iter().map(|&t| subst(&mut self.tys, t, &args)).collect();
          let ret = subst(&mut self.tys, info.ret, &args);
          let ret = self.callee_ret(ret);
-@@ -9168,6 +9255,10 @@ impl<'p> Ctx<'p> {
+@@ -9168,6 +9283,10 @@ impl<'p> Ctx<'p> {
      fn check_chain(&mut self, cond: ExprId) {
          let mut elems = Vec::new();
          self.split_and(cond, &mut elems);
@@ -10975,7 +11176,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          for el in elems {
              match self.p.ast.expr(el) {
                  Expr::Let { pat, scrut } => {
-@@ -9244,6 +9335,15 @@ impl<'p> Ctx<'p> {
+@@ -9244,6 +9363,15 @@ impl<'p> Ctx<'p> {
                  self.lifetime_turbofish(segs);
                  self.path_expr(e, segs, span)
              }
@@ -10991,7 +11192,15 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
              Expr::Block(b) => {
                  if let Some(tail) = p.ast.block(*b).tail
                      && self.hinted.contains(&e)
-@@ -10012,6 +10112,18 @@ impl<'p> Ctx<'p> {
+@@ -9896,6 +10024,7 @@ impl<'p> Ctx<'p> {
+                             self.fn_item_ptr_unifies(t, target) && self.coerce_at(t, target, span, Some(*expr))
+                         }
+                     }
++                    (TyKind::FnPtr(_), TyKind::FnPtr(_)) if self.callable_is_c(t) != self.callable_is_c(target) => false,
+                     (TyKind::FnPtr(_), TyKind::FnPtr(_)) => match (self.callable_sig(t), self.callable_sig(target)) {
+                         (Some((pa, ra)), Some((pb, rb))) => {
+                             if self.has_unbound_deep(target) {
+@@ -10012,6 +10141,18 @@ impl<'p> Ctx<'p> {
                  let t = self.resolve(t);
                  match self.kind(t) {
                      TyKind::Ref(_, _, x) => x,
@@ -11010,7 +11219,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                      TyKind::Error => ERROR,
                      // `String` and `Vec<T>` deref to `str` and
                      // `[T]` (their std `Deref` impls), as a method
-@@ -10568,7 +10680,7 @@ impl<'p> Ctx<'p> {
+@@ -10568,7 +10709,7 @@ impl<'p> Ctx<'p> {
              }
              Expr::QPath { self_ty, trait_path, segs } => self.qpath_value(e, *self_ty, trait_path, segs, span),
              // AST v2 expression forms the parser still rejects.
@@ -11019,7 +11228,41 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          }
      }
  
-@@ -12117,12 +12229,15 @@ impl<'p> Ctx<'p> {
+@@ -10901,7 +11042,7 @@ impl<'p> Ctx<'p> {
+                     let Some((params, ret)) = self.callable_sig(elt) else {
+                         return ERROR;
+                     };
+-                    let fp = self.fn_ptr_ty(&params, ret);
++                    let fp = self.fn_ptr_abi(&params, ret, self.callable_is_c(elt));
+                     // A fn path takes the pointer type (lowering then
+                     // makes its trampoline); a constructor or builtin
+                     // method item coerces.
+@@ -11097,13 +11238,13 @@ impl<'p> Ctx<'p> {
+         // signature join as a function pointer.
+         if self.reifies(a) || self.reifies(b) || matches!(self.kind(a), TyKind::FnPtr(_)) {
+             if let (Some(sa), Some(sb)) = (self.callable_sig(a), self.callable_sig(b))
+-                && sa == sb
++                && sa == sb && self.callable_is_c(a) == self.callable_is_c(b)
+             {
+                 // rustc keeps the earlier side's signature, and the later
+                 // one must be a subtype of it (`lub_out`): `if c { stat }
+                 // else { tied }` is E0308, the other order joins as tied.
+                 let out = self.deep(sa.1);
+-                let mut fp = self.fn_ptr_ty(&sa.0, sa.1);
++                let mut fp = self.fn_ptr_abi(&sa.0, sa.1, self.callable_is_c(a));
+                 if crate::check::closure::holds_region_slots(&self.p.gx.adt_lifetimes, &self.tys, out)
+                     && let (Some(false), Some(true)) = (self.out_tied(a), self.out_tied(b))
+                 {
+@@ -11114,7 +11255,7 @@ impl<'p> Ctx<'p> {
+                     && self.lub_out(a, b) == Some(false)
+                     && let Some(st) = crate::check::closure::static_output(&self.p.gx.adt_lifetimes, &mut self.tys, out)
+                 {
+-                    fp = self.fn_ptr_ty(&sa.0, st);
++                    fp = self.fn_ptr_abi(&sa.0, st, self.callable_is_c(a));
+                 }
+                 if let Some(be) = be {
+                     self.coerce_expr(be, b, fp);
+@@ -12117,12 +12258,15 @@ impl<'p> Ctx<'p> {
              let bound = self.binding(Namespace::Value, name);
              if let BindingRes::Def(def) = bound
                  && p.binding_kind(def) == Some(DefsKind::Fn)
@@ -11036,7 +11279,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                  match p.binding_kind(def) {
                      Some(DefsKind::Const) => {
                          if let Some(idx) = p.const_by_def(def) {
-@@ -12262,7 +12377,7 @@ impl<'p> Ctx<'p> {
+@@ -12262,7 +12406,7 @@ impl<'p> Ctx<'p> {
              }
              if self.name(segs[1].name) == "UNICODE_VERSION" {
                  use crate::ty::consteval::ConstValue;
@@ -11045,7 +11288,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                  let u8t = int(IntTy::U8);
                  let ts = self.tys.intern_tys(&[u8t, u8t, u8t]);
                  let ty = self.tys.intern(TyKind::Tuple(ts));
-@@ -12904,6 +13019,13 @@ impl<'p> Ctx<'p> {
+@@ -12904,6 +13048,13 @@ impl<'p> Ctx<'p> {
              return Some(Res::Builtin(b));
          }
          if ty_name == k.Box {
@@ -11059,7 +11302,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
              if item == k.new {
                  return Some(Res::Builtin(Builtin::BoxNew));
              }
-@@ -13062,12 +13184,18 @@ impl<'p> Ctx<'p> {
+@@ -13062,12 +13213,18 @@ impl<'p> Ctx<'p> {
          let adt = adt.or_else(|| self.local_adt_of(ty_name));
          let adt = adt.or_else(|| self.alias_adt_seg(&segs[segs.len() - 2], span).map(|(a, ..)| a));
          let Some(a) = adt else {
@@ -11083,7 +11326,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
              return None;
          };
          self.adt_assoc(a, ty_name, item, segs, span, std_ty)
-@@ -13204,9 +13332,14 @@ impl<'p> Ctx<'p> {
+@@ -13204,9 +13361,14 @@ impl<'p> Ctx<'p> {
      /// One trait's fn `name` for trait ref `tr` (see `trait_fn_value`):
      /// selection must confirm a written impl with every impl param known.
      fn trait_fn_of(&mut self, tr: TraitRef, name: Sym, generic: bool, span: Span) -> Option<(LocalDefId, Vec<GenericArg>)> {
@@ -11099,7 +11342,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          let rec_impl = p.gx.index.get(id);
          if !unbound.is_empty() || rec_impl.synthetic != Synthetic::None {
              return None;
-@@ -14195,7 +14328,8 @@ impl<'p> Ctx<'p> {
+@@ -14195,7 +14357,8 @@ impl<'p> Ctx<'p> {
                      .builtin_item_res(def, cargs)
                      .or_else(|| self.prim_item_res(def, cargs))
                      .map(|(r, _, _)| r)
@@ -11109,7 +11352,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
              },
              _ => None,
          }
-@@ -14450,6 +14584,35 @@ impl<'p> Ctx<'p> {
+@@ -14450,6 +14613,35 @@ impl<'p> Ctx<'p> {
          matches!(self.binding(Namespace::Value, name), BindingRes::Def(def) if matches!(self.p.binding_kind(def), Some(DefsKind::Const | DefsKind::Static)))
      }
  
@@ -11145,7 +11388,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
      fn call(&mut self, e: ExprId, callee: ExprId, args: &[ExprId], span: Span, expected: Option<Ty>) -> Ty {
          let p = self.p;
          // A callee that names a local (or is not a path at all)
-@@ -14464,6 +14627,57 @@ impl<'p> Ctx<'p> {
+@@ -14464,6 +14656,57 @@ impl<'p> Ctx<'p> {
          if is_value {
              return self.value_call(e, callee, args, span);
          }
@@ -11203,7 +11446,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          // `std::mem::drop(value)`: move the value and drop it now.
          // A user fn or body item named `drop` shadows the prelude
          // name, so the one-segment form checks those first.
-@@ -14920,6 +15134,10 @@ impl<'p> Ctx<'p> {
+@@ -14920,6 +15163,10 @@ impl<'p> Ctx<'p> {
                  BOOL
              }
              Res::Fn(f) => {
@@ -11214,7 +11457,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                  // Path calls such as `Type::method(x)` pass `self` explicitly, so all params apply.
                  if let Some(Some(tmpl)) = p.gx.fn_templates.get(f.0 as usize).cloned() {
                      let explicit = self.explicit_path_args(callee, f);
-@@ -16621,6 +16839,29 @@ impl<'p> Ctx<'p> {
+@@ -16621,6 +16868,29 @@ impl<'p> Ctx<'p> {
      ) -> Ty {
          let p = self.p;
          let k = &*p.known;
@@ -11244,7 +11487,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          // `Box` is a builtin deref step for method calls, as in
          // Rust. Its own `clone` is found before the step (it is
          // the one Box method this wave resolves at step zero),
-@@ -16638,7 +16879,13 @@ impl<'p> Ctx<'p> {
+@@ -16638,7 +16908,13 @@ impl<'p> Ctx<'p> {
                      self.check_args(&[], args, name_span);
                      return self.tys.mk_vec(el);
                  }
@@ -11259,7 +11502,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                  "into_iter" => {
                      self.set_res(e, Res::BuiltinMethod { b: Builtin::BoxSliceIntoIter, derefs: 0, autoref: Autoref::None });
                      self.check_args(&[], args, name_span);
-@@ -16727,6 +16974,20 @@ impl<'p> Ctx<'p> {
+@@ -16727,6 +17003,20 @@ impl<'p> Ctx<'p> {
                  _ => None,
              })
              .collect();
@@ -11280,7 +11523,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          // A call the template check resolved through a trait keeps
          // that trait in every other check of the body (ARCH 4.1):
          // selection on this body's Self type picks the impl, and no
-@@ -17542,7 +17803,7 @@ impl<'p> Ctx<'p> {
+@@ -17542,7 +17832,7 @@ impl<'p> Ctx<'p> {
              (_, TyKind::Error) => return ERROR,
              _ => None,
          };
@@ -11289,7 +11532,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
              Some((b, autoref, params, ret)) => {
                  if autoref != Autoref::None {
                      self.check_packed_borrow(recv, name_span);
-@@ -17635,6 +17896,20 @@ impl<'p> Ctx<'p> {
+@@ -17635,6 +17925,20 @@ impl<'p> Ctx<'p> {
      /// predicates, encoding; TRIAGE T8/T12). The receiver form
      /// follows std: ASCII predicates and case maps take `&self`,
      /// the Unicode predicates take `self`.
@@ -11310,7 +11553,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
      fn char_method(&mut self, name: Sym) -> Option<(Builtin, Autoref, Vec<Ty>, Ty)> {
          use Builtin as B;
          let k = &*self.p.known;
-@@ -19163,11 +19438,21 @@ impl<'p> Ctx<'p> {
+@@ -19163,11 +19467,21 @@ impl<'p> Ctx<'p> {
      }
  
      /// `assert_eq!`/`assert_ne!` operand types `a` and `b`: one type with
@@ -11333,7 +11576,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          } else if self.unify(a, b) {
              let a = self.deep(a);
              if !has_eq(self.p, &self.tys, a) || !has_debug(self.p, &self.tys, a) {
-@@ -19532,6 +19817,10 @@ impl<'p> Ctx<'p> {
+@@ -19532,6 +19846,10 @@ impl<'p> Ctx<'p> {
              self.err("L0102", span, "unknown struct", "Check the struct name.");
              return ERROR;
          };
@@ -11344,7 +11587,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          self.set_res(e, Res::Variant(a, v));
          self.check_ne_lit(a, v, span);
          // A generic Adt literal instantiates its parameters from any
-@@ -19566,13 +19855,18 @@ impl<'p> Ctx<'p> {
+@@ -19566,13 +19884,18 @@ impl<'p> Ctx<'p> {
          }
          let mut seen = vec![false; variant.fields.len()];
          for &(fname, fspan, fe) in fields {
@@ -11365,7 +11608,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                      let want = if gen_args.is_empty() { variant.fields[i].ty } else { self.subst_norm(variant.fields[i].ty, &gen_args, fspan) };
                      self.expect_expr(fe, want);
                      self.reject_unsized_value(fe);
-@@ -20177,7 +20471,7 @@ impl<'p> Ctx<'p> {
+@@ -20177,7 +20500,7 @@ impl<'p> Ctx<'p> {
          // Edition 2024: once a pattern is implicitly borrowing (a default
          // binding mode shift happened above it), an explicit `ref` borrow
          // in it is an error.
@@ -11374,7 +11617,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
              self.err(
                  "L0122",
                  span,
-@@ -20185,7 +20479,9 @@ impl<'p> Ctx<'p> {
+@@ -20185,7 +20508,9 @@ impl<'p> Ctx<'p> {
                  "Remove `ref`: the binding already borrows by default. To borrow explicitly, dereference with `&` at the top of the pattern first.",
              );
          }
@@ -11385,7 +11628,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          let lty = match mode {
              BindMode::Move => t,
              BindMode::Ref(m) => self.tys.mk_ref(m, t),
-@@ -21627,7 +21923,7 @@ impl<'p> Ctx<'p> {
+@@ -21627,7 +21952,7 @@ impl<'p> Ctx<'p> {
                  TyKind::Ref(_, m, inner_ty) => {
                      // Edition 2024: an explicit `&` dereference inside an
                      // implicitly-borrowing pattern is an error.
@@ -11394,7 +11637,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                          self.err(
                              "L0122",
                              span,
-@@ -24947,8 +25243,8 @@ impl<'p> Ctx<'p> {
+@@ -24947,8 +25272,8 @@ impl<'p> Ctx<'p> {
                  self.err(
                      "L0640",
                      span,
@@ -11405,7 +11648,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
                  );
              }
          }
-@@ -25150,7 +25446,29 @@ impl<'p> Ctx<'p> {
+@@ -25150,7 +25475,29 @@ impl<'p> Ctx<'p> {
                  self.out.generic_args[ei] = zargs.clone();
              }
              self.out.generic_site_args.push((ei, template, zargs.clone()));
@@ -11436,7 +11679,7 @@ index 87ea220eacbf1765bd853a0afe6c1deb3a405988..8ac1a8b6247ac812f3221bc4ef9f587a
          }
          self.hidden_fn_uses();
          // A generic Adt constructor names the template Adt; the
-@@ -25536,7 +25854,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
+@@ -25536,7 +25883,14 @@ impl<'p> crate::ty::consteval::ConstCx<'p> for CheckCx<'_, 'p> {
                  // A body const or static of this name shadows any
                  // module fn: the call names no fn here.
                  Some(_) => return CallTarget::Unknown,
@@ -17451,10 +17694,10 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..ab903cfb5b14c48173dd58e6d415c37d
      /// clear code 2, not a host build under a foreign name.
 diff --git a/src/driver/field_type.rs b/src/driver/field_type.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..51237387516b56de49e2907caa7629476c4f11a5
+index 0000000000000000000000000000000000000000..89f0458fe8f66a01abd82a073ff5ae731af87d5a
 --- /dev/null
 +++ b/src/driver/field_type.rs
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,112 @@
 +//! Checked, by-value field types shared by the native declaration and
 +//! metadata layers. Each supplies its own scalar identities. Record slots
 +//! always refer to the defining crate, never to a session-local AdtId.
@@ -17464,21 +17707,26 @@ index 0000000000000000000000000000000000000000..51237387516b56de49e2907caa762947
 +/// The binder of a borrowed argument is local to one signature. Each
 +/// elided Rust input lifetime is a distinct universal in parameter order.
 +/// An explicit, shared or escaping lifetime needs additional region facts.
-+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[derive(Clone, Debug, PartialEq, Eq)]
 +pub enum InputType<T> {
 +    Value(T),
 +    Borrow { referent: T, mutable: bool },
++    /// Safe, non-variadic function pointer with no bound regions.
++    Function { extern_c: bool, inputs: Box<[T]>, output: T },
 +}
 +
-+impl<T> InputType<T> {
++impl<T: Copy> InputType<T> {
 +    pub fn borrowed(&self) -> bool { matches!(self, Self::Borrow { .. }) }
-+    pub fn scalar(self) -> T {
-+        match self { Self::Value(t) | Self::Borrow { referent: t, .. } => t }
++    pub fn scalar(&self) -> Option<T> {
++        match *self { Self::Value(t) | Self::Borrow { referent: t, .. } => Some(t), Self::Function { .. } => None }
 +    }
-+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> InputType<U> {
-+        match self {
++    pub fn map<U>(&self, mut f: impl FnMut(T) -> U) -> InputType<U> {
++        match *self {
 +            Self::Value(t) => InputType::Value(f(t)),
 +            Self::Borrow { referent, mutable } => InputType::Borrow { referent: f(referent), mutable },
++            Self::Function { extern_c, ref inputs, output } => InputType::Function {
++                extern_c, inputs: inputs.iter().copied().map(&mut f).collect(), output: f(output),
++            },
 +        }
 +    }
 +}
@@ -17614,7 +17862,7 @@ index a985aebad215015e7099d8f75e73a0f0735078cb..f76c33302b3ebe85cd762709ca258025
      // recorded read (check/where_overflow.rs `recursion_limit`), so a change
      // checks every body again.
 diff --git a/src/driver/graph.rs b/src/driver/graph.rs
-index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ddc7e5878efc318e35a637c87f30f5a8c7c0567b 100644
+index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..e78eee5a83b5c0abc4a8fdac9b7b8858204ab7e3 100644
 --- a/src/driver/graph.rs
 +++ b/src/driver/graph.rs
 @@ -481,6 +481,24 @@ impl Reads {
@@ -17704,6 +17952,15 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ddc7e5878efc318e35a637c87f30f5a8
      (rec.assoc_tys.len() as u64).hash(&mut h);
      for (d, t) in &rec.assoc_tys {
          hash_def_pub(&mut h, p, *d);
+@@ -1480,7 +1520,7 @@ fn lang_impl_shape(p: &Program, rec: &crate::traits::index::ImplRecord) -> u64 {
+         }
+         hash_ty(&mut h, p, tys, f.ret);
+         let def = f.def(&p.ast);
+-        (def.qual.is_const, def.qual.is_async, def.qual.is_unsafe, def.variadic).hash(&mut h);
++        (def.qual.is_const, def.qual.is_async, def.qual.is_unsafe, def.qual.abi.is_some(), def.variadic).hash(&mut h);
+         crate::check::caller::is_track_caller(p, l).hash(&mut h);
+         match p.gx.fn_templates.get(l.0 as usize) {
+             Some(Some(t)) => hash_generics(&mut h, p, &t.generics),
 @@ -2036,6 +2076,7 @@ fn impl_content(p: &Program, def: DefId) -> u64 {
          }
      }
@@ -17739,7 +17996,16 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ddc7e5878efc318e35a637c87f30f5a8
  /// Folds one visibility into `h`: its form, and for `pub(in path)` the
  /// written path by name (never by `Sym` id).
  fn hash_vis(h: &mut FxHasher, p: &Program, vis: &VisKind) {
-@@ -2344,7 +2405,35 @@ fn sig_fingerprint(p: &Program, def: DefId) -> Fingerprint {
+@@ -2269,7 +2330,7 @@ fn sig_fingerprint(p: &Program, def: DefId) -> Fingerprint {
+         // names and patterns are not: they bind only the body's own
+         // locals, and the driver guards those with its per-slot head
+         // hash, so a param rename reuses callers.
+-        (f.def(&p.ast).qual.is_const, f.def(&p.ast).qual.is_async, f.def(&p.ast).qual.is_unsafe, f.def(&p.ast).variadic).hash(&mut h);
++        (f.def(&p.ast).qual.is_const, f.def(&p.ast).qual.is_async, f.def(&p.ast).qual.is_unsafe, f.def(&p.ast).qual.abi.is_some(), f.def(&p.ast).variadic).hash(&mut h);
+         // The written visibility and the defining module: a caller of an
+         // `impl dyn Tr` method checks access against them at the call
+         // (`Ctx::check_dyn_method_vis`). Methods have no `def_info`
+@@ -2344,7 +2405,36 @@ fn sig_fingerprint(p: &Program, def: DefId) -> Fingerprint {
          2u8.hash(&mut h);
          // Const and static payloads are found by def; aliases by flat
          // name, which the def record carries.
@@ -17769,6 +18035,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ddc7e5878efc318e35a637c87f30f5a8
 +            3u8.hash(&mut h);
 +            link.id.krate.0.hash(&mut h);
 +            link.symbol.hash(&mut h);
++            link.extern_c.hash(&mut h);
 +            (params.len() as u64).hash(&mut h);
 +            for &t in params { hash_ty(&mut h, p, &p.tys, t); }
 +            hash_ty(&mut h, p, &p.tys, ret);
@@ -17776,7 +18043,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ddc7e5878efc318e35a637c87f30f5a8
              0u8.hash(&mut h);
              hash_ty_deep(&mut h, p, &p.tys, item.ty, &mut seen);
              value_fp(p, &item.value, &item.value_fp).hash(&mut h);
-@@ -4121,6 +4210,39 @@ fn main() {}
+@@ -4121,6 +4211,39 @@ fn main() {}
          assert_ne!(a, changed, "a parameter type edit does");
      }
  
@@ -17816,7 +18083,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ddc7e5878efc318e35a637c87f30f5a8
      /// Non-generic instance keys hash exactly like today's disk-def slot
      /// keys, and lifetime args never enter the hash (section 4.2).
      #[test]
-@@ -4187,7 +4309,7 @@ fn main() {}
+@@ -4187,7 +4310,7 @@ fn main() {}
                  if let Terminator::Call { target, unwind, .. } = &b.term {
                      assert!(unwind.is_some(), "every call carries a cleanup edge (W-CORELANG)");
                      match target {
@@ -17827,10 +18094,10 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..ddc7e5878efc318e35a637c87f30f5a8
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d15d00f22b7f4ab29be1137b6d2f58fa8800c0a5
+index 0000000000000000000000000000000000000000..9918f45dff9d80419ad3239fed2cac11e67f9470
 --- /dev/null
 +++ b/src/driver/imports.rs
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,294 @@
 +//! Imported semantic definitions for one owned native request.
 +//!
 +//! The provider installs resolved definitions before collection checks any
@@ -18021,6 +18288,7 @@ index 0000000000000000000000000000000000000000..d15d00f22b7f4ab29be1137b6d2f58fa
 +
 +#[derive(PartialEq, Eq)]
 +pub struct ScalarFunction {
++    pub extern_c: bool,
 +    pub module: Option<(String, def::DefPathHash, bool)>,
 +    pub const_body: Option<ty::defs::ScalarBody>,
 +    pub name: String,
@@ -22700,7 +22968,7 @@ index 379cd03b29cd1295b2df1e5d1189e48c597701cb..a275b0e0afda125f8775f8c558693f1d
              op_indexed(ptr)
          }
 diff --git a/src/lexer.rs b/src/lexer.rs
-index fcafe901776537f1806d71104b397fb537a3cf27..66d0d7434dc9d49032f20bc4ebacc3e1d714ee41 100644
+index fcafe901776537f1806d71104b397fb537a3cf27..9305619b62b5fa7122b9523e4fc7d99199cb723a 100644
 --- a/src/lexer.rs
 +++ b/src/lexer.rs
 @@ -2,11 +2,16 @@
@@ -22878,20 +23146,12 @@ index fcafe901776537f1806d71104b397fb537a3cf27..66d0d7434dc9d49032f20bc4ebacc3e1
 -        && (HANGUL_T_BASE + 1..HANGUL_T_BASE + HANGUL_T_COUNT).contains(&y)
 -    {
 -        return char::from_u32(x + (y - HANGUL_T_BASE));
-+/// The declared Rust compiler's NFC implementation, including its quick check.
-+/// The exact crate and its dependency closure are pinned in both native lockfiles.
-+/// Source spans and literal text stay unchanged; only identifier symbols normalize.
-+fn nfc_of(s: &str) -> Cow<'_, str> {
-+    use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
-+    match is_nfc_quick(s.chars()) {
-+        IsNormalized::Yes => Cow::Borrowed(s),
-+        _ => Cow::Owned(s.chars().nfc().collect()),
-     }
+-    }
 -    xid_table::COMPOSE_PAIRS
 -        .binary_search_by(|e| (e.0, e.1).cmp(&(x, y)))
 -        .map_or(None, |idx| char::from_u32(xid_table::COMPOSE_PAIRS[idx].2))
- }
- 
+-}
+-
 -/// Pushes the full canonical decomposition of `c` into `out`.
 -fn decompose_into(c: char, out: &mut Vec<char>) {
 -    let cp = c as u32;
@@ -22912,9 +23172,15 @@ index fcafe901776537f1806d71104b397fb537a3cf27..66d0d7434dc9d49032f20bc4ebacc3e1
 -            }
 -        }
 -        None => out.push(c),
--    }
-+fn intern_ident(interner: &Interner, name: &str, non_ascii: bool) -> Sym {
-+    if non_ascii { interner.intern(&nfc_of(name)) } else { interner.intern(name) }
++/// The declared Rust compiler's NFC implementation, including its quick check.
++/// The exact crate and its dependency closure are pinned in both native lockfiles.
++/// Source spans and literal text stay unchanged; only identifier symbols normalize.
++fn nfc_of(s: &str) -> Cow<'_, str> {
++    use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
++    match is_nfc_quick(s.chars()) {
++        IsNormalized::Yes => Cow::Borrowed(s),
++        _ => Cow::Owned(s.chars().nfc().collect()),
+     }
  }
  
 -/// The NFC form of `s` (Unicode 17). Returns the input unchanged
@@ -22962,8 +23228,10 @@ index fcafe901776537f1806d71104b397fb537a3cf27..66d0d7434dc9d49032f20bc4ebacc3e1
 -    }
 -    let normalized: String = out.into_iter().collect();
 -    if normalized == s { Cow::Borrowed(s) } else { Cow::Owned(normalized) }
--}
--
++fn intern_ident(interner: &Interner, name: &str, non_ascii: bool) -> Sym {
++    if non_ascii { interner.intern(&nfc_of(name)) } else { interner.intern(name) }
+ }
+ 
 -/// True when `s` is already in Unicode normal form C (NFC).
 -fn is_nfc(s: &str) -> bool {
 -    matches!(nfc_of(s), Cow::Borrowed(_))
@@ -23094,7 +23362,79 @@ index fcafe901776537f1806d71104b397fb537a3cf27..66d0d7434dc9d49032f20bc4ebacc3e1
                  return Err(err(start, start + 2, "reserved multi-hash token is forbidden"));
              }
              let two = if i + 1 < b.len() { &b[i..i + 2] } else { &b[i..i + 1] };
-@@ -1573,7 +1467,7 @@ mod tests {
+@@ -1375,15 +1269,21 @@ pub fn decode_byte_str(text: &str) -> Option<Vec<u8>> {
+ fn byte_str_tok(strings: &mut Vec<String>, text: &str) -> Option<Tok> {
+     let i = push_text(strings, text);
+     let t = &strings[i as usize];
+-    let ok = if t.starts_with('c') { c_str_ok(t) } else { decode_byte_str(t).is_some() };
++    let ok = if t.starts_with('c') { visit_c_string(t, |_| {}) } else { decode_byte_str(t).is_some() };
+     ok.then_some(Tok::ByteStr(i))
+ }
+ 
+-/// True when a C string literal's text (`c".."`, `cr#".."#`) is one rustc
+-/// accepts: known escapes (bytes up to `\xFF`, `\u{..}`) and no NUL.
+-fn c_str_ok(text: &str) -> bool {
+-    if text.starts_with("cr") {
+-        return !text.contains('\0');
++/// Validate and visit the payload, excluding the trailing NUL. The
++/// lexer uses an empty sink, including in macro input. A byte projection
++/// can then fill its single literal blob without a UTF-8 round trip.
++pub(crate) fn visit_c_string(text: &str, mut emit: impl FnMut(u8)) -> bool {
++    if let Some(rest) = text.strip_prefix("cr") {
++        let hashes = rest.bytes().take_while(|&c| c == b'#').count();
++        let Some(inner) = rest[hashes..].strip_prefix('"')
++            .and_then(|body| body.strip_suffix(&format!("\"{}", "#".repeat(hashes)))) else { return false; };
++        if inner.contains('\0') { return false; }
++        inner.bytes().for_each(emit);
++        return true;
+     }
+     let Some(inner) = text.strip_prefix("c\"").and_then(|t| t.strip_suffix('"')) else { return false };
+     let b = inner.as_bytes();
+@@ -1394,25 +1294,37 @@ fn c_str_ok(text: &str) -> bool {
+             b'\\' => match b.get(i + 1) {
+                 Some(b'\n') => {
+                     i += 2;
+-                    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r') {
+-                        i += 1;
+-                    }
++                    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r') { i += 1; }
+                 }
+                 Some(b'x') => match inner.get(i + 2..i + 4).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+-                    Some(v) if v != 0 && inner.as_bytes()[i + 2].is_ascii_hexdigit() => i += 4,
++                    Some(v) if v != 0 && b[i + 2].is_ascii_hexdigit() => { emit(v); i += 4; }
+                     _ => return false,
+                 },
+                 _ => match lex_escape(inner, &mut i) {
+-                    Some(c) if c != '\0' => {}
++                    Some(c) if c != '\0' => c.encode_utf8(&mut [0; 4]).bytes().for_each(&mut emit),
+                     _ => return false,
+                 },
+             },
+-            _ => i += 1,
++            v => { emit(v); i += 1; }
+         }
+     }
+     true
+ }
+ 
++#[test]
++fn c_string_payload_and_validation_agree() {
++    let decode = |s| {
++        let mut bytes = Vec::new();
++        visit_c_string(s, |b| bytes.push(b)).then_some(bytes)
++    };
++    assert_eq!(decode(r#"c"中\xff\u{1F600}""#).unwrap(), b"\xe4\xb8\xad\xff\xf0\x9f\x98\x80");
++    assert_eq!(decode("cr#\"a\\nb\"#").unwrap(), b"a\\nb");
++    assert_eq!(decode("c\"a\\\n  b\"").unwrap(), b"ab");
++    for s in [r#"c"\0""#, r#"c"\x00""#, r#"c"\u{0}""#, "cr\"a\0b\""] {
++        assert_eq!(decode(s), None);
++    }
++}
++
+ /// If a raw string opening (`#` run plus `"`) starts at `i`, returns the `#` count.
+ fn raw_open(b: &[u8], i: usize) -> Option<usize> {
+     let mut hashes = 0;
+@@ -1573,7 +1485,7 @@ mod tests {
          }
      }
  
@@ -23103,7 +23443,7 @@ index fcafe901776537f1806d71104b397fb537a3cf27..66d0d7434dc9d49032f20bc4ebacc3e1
      /// decides them: emoji and circled letters are not identifier
      /// chars, a combining mark continues but does not start, and a
      /// char that Unicode 18 added to XID_Start does not start.
-@@ -1598,8 +1492,7 @@ mod tests {
+@@ -1598,8 +1510,7 @@ mod tests {
          }
      }
  
@@ -23114,7 +23454,7 @@ index fcafe901776537f1806d71104b397fb537a3cf27..66d0d7434dc9d49032f20bc4ebacc3e1
      /// letter, out-of-order marks, and Hangul jamo are not.
      #[test]
 diff --git a/src/lower.rs b/src/lower.rs
-index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..a423cb6a97cd0fee0815bb55442e6b645690f885 100644
+index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..efec7024e09d48b4a1270566f19c1684282a5fac 100644
 --- a/src/lower.rs
 +++ b/src/lower.rs
 @@ -31,6 +31,9 @@ struct Lower<'p> {
@@ -23482,7 +23822,7 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..a423cb6a97cd0fee0815bb55442e6b64
                  let parts = if prim {
                      // A format argument is a reference to the value.
                      let dbg = FmtSpec { kind: FmtKind::Debug, ..FmtSpec::default() };
-@@ -4829,7 +4908,69 @@ impl<'p> Lower<'p> {
+@@ -4829,7 +4908,84 @@ impl<'p> Lower<'p> {
          Some(t)
      }
  
@@ -23549,10 +23889,25 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..a423cb6a97cd0fee0815bb55442e6b64
 +            self.call_into(CallTarget::NativeFn(def), ops, d, span);
 +            return;
 +        }
++        // These checked queries read only the length of immutable literal
++        // data. Avoid creating an array, slice, and helper for a constant.
++        if args.is_empty() && let Res::BuiltinMethod { b: op @ (Builtin::SliceLen | Builtin::SliceIsEmpty), .. } = self.ck.res(e)
++            && let Some((_, _, bytes)) = self.p.ast.byte_literal_view(recv)
++            && let TyKind::Ref(_, Mut::Shared, inner) = self.kind(self.ty(recv))
++            && let TyKind::Slice(item) | TyKind::Array(item, _) = self.kind(inner)
++            && self.kind(item) == TyKind::Int(IntTy::U8)
++        {
++            let value = match op {
++                Builtin::SliceLen => Const::Int(bytes.len() as u128, IntTy::Usize),
++                _ => Const::Bool(bytes.is_empty()),
++            };
++            self.set_or_temp(dest, Rvalue::Use(Operand::Const(value)), self.ty(e), span);
++            return;
++        }
          // A method call reports caller locations (track_caller builtins
          // such as unwrap and pow) at the method name, as rustc does, not
          // at the receiver. A qualified-path call (`Type::name(..)`) is a
-@@ -4971,12 +5112,14 @@ impl<'p> Lower<'p> {
+@@ -4971,12 +5127,14 @@ impl<'p> Lower<'p> {
          /// What a method call calls once its receiver is in place.
          enum Callee {
              Fn(LocalDefId),
@@ -23567,7 +23922,7 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..a423cb6a97cd0fee0815bb55442e6b64
              Res::Method { f, derefs, autoref } => (Callee::Fn(f), derefs, autoref),
              Res::BuiltinMethod { b, derefs, autoref } => (Callee::Builtin(b), derefs, autoref),
              Res::DynMethod { owner, cand, slot, derefs, autoref } => (Callee::Dyn(owner, cand, slot), derefs, autoref),
-@@ -5197,6 +5340,7 @@ impl<'p> Lower<'p> {
+@@ -5197,6 +5355,7 @@ impl<'p> Lower<'p> {
              ops.push(Operand::Copy(Place::local(l)));
          }
          let target = match callee {
@@ -23575,7 +23930,7 @@ index 683a99e32a5ee2ef6f71e6ed568405cee685ede2..a423cb6a97cd0fee0815bb55442e6b64
              Callee::Fn(f) => CallTarget::Fn(self.resolve_generic_fn(e, f)),
              Callee::Builtin(b) => CallTarget::Builtin(b),
              Callee::Dyn(owner, cand, slot) => {
-@@ -7627,8 +7771,24 @@ impl<'p> Lower<'p> {
+@@ -7627,8 +7786,24 @@ impl<'p> Lower<'p> {
                              _ => unreachable!("borrow_of gives a place operand"),
                          };
                          let (pa, pb) = (place_of(&a), place_of(&b));
@@ -24091,7 +24446,7 @@ index 20f43a0f0b85fac8b27e4569d433f3cf101f05eb..a90da0ec50b3f2c573552888eef8196c
 +    protocol::finish(result, false, &req.out, &run_args)
 +}
 diff --git a/src/parser.rs b/src/parser.rs
-index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164106a256d 100644
+index 804532cf1694c50fff28771d72bde34d998afb59..6eabc5fe141ab8cb4e1c07da595d8da7c3501644 100644
 --- a/src/parser.rs
 +++ b/src/parser.rs
 @@ -5,7 +5,7 @@
@@ -24417,16 +24772,30 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                          path.push(PathSeg::plain(s));
                          bi += 1;
                          if body.get(bi).map(|t| t.tok) == Some(Tok::PathSep) {
-@@ -1722,7 +1815,7 @@ impl<'a> Parser<'a> {
-             // no unsafe code, so none of them is supported yet.
+@@ -1718,11 +1811,19 @@ impl<'a> Parser<'a> {
+                 self.cfg_attr_grammar(start, body_start, body_end)?;
+                 continue;
+             }
+-            // Rust 2024 unsafe attributes (`#[unsafe(no_mangle)]`): lust has
+-            // no unsafe code, so none of them is supported yet.
++            // Only the exact outer form marks an export. Bare no_mangle
++            // and other unsafe attributes retain their own diagnostics.
              if path.is_empty() && body.first().map(|t| t.tok) == Some(Tok::Unsafe) && body.get(1).map(|t| t.tok) == Some(Tok::LParen) {
++                if cfg!(feature = "exclusive-native") && item_level && !inner && body.len() == 4
++                    && let Tok::Ident(name, _) = body[2].tok
++                    && self.interner.get(name) == "no_mangle" && body[3].tok == Tok::RParen {
++                    if self.forbid_unsafe { return Err(unsafe_lint(start, "declaration of a no_mangle function")); }
++                    out.attrs.push(Attr { style: AttrStyle::Outer, path: vec![PathSeg::plain(name)],
++                        input: AttrInput::None, span: start.to(self.prev_span()) });
++                    continue;
++                }
                  let inner = match body.get(2).map(|t| t.tok) {
 -                    Some(Tok::Ident(s)) => self.interner.get(s).to_string(),
 +                    Some(Tok::Ident(s, _)) => self.interner.get(s).to_string(),
                      _ => "..".to_string(),
                  };
                  return Err(not_yet(C_ATTR, start, &format!("the `#[unsafe({inner})]` attribute")));
-@@ -1773,6 +1866,13 @@ impl<'a> Parser<'a> {
+@@ -1773,6 +1874,13 @@ impl<'a> Parser<'a> {
              let k = self.known;
              if path.len() == 1 {
                  attrs::check_input(&name_text, &attr, self.interner)?;
@@ -24440,7 +24809,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  // A part of an item takes only the attributes its kind
                  // permits (`what` and `flags` say which part this is).
                  if !item_level {
-@@ -1808,7 +1908,7 @@ impl<'a> Parser<'a> {
+@@ -1808,7 +1916,7 @@ impl<'a> Parser<'a> {
                      }
                      for t in &body[bi + 1..] {
                          match t.tok {
@@ -24449,7 +24818,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                              Tok::Comma | Tok::PathSep => {}
                              Tok::RParen => break,
                              _ => return Err(syntax(t.span, "expected a trait name in `derive`")),
-@@ -1915,7 +2015,7 @@ impl<'a> Parser<'a> {
+@@ -1915,7 +2023,7 @@ impl<'a> Parser<'a> {
              i += 1;
          }
          loop {
@@ -24458,7 +24827,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  return Err(syntax(if i < hi { self.toks[i].span } else { start }, "expected an attribute name"));
              }
              i += 1;
-@@ -2048,7 +2148,7 @@ impl<'a> Parser<'a> {
+@@ -2048,7 +2156,7 @@ impl<'a> Parser<'a> {
          let vis_span = if vis == Vis::Private { vis_start } else { vis_start.to(self.prev_span()) };
          // A `const` item (`const NAME: Ty = ...;`), told apart from a
          // `const fn` qualifier by the name and colon after it.
@@ -24467,18 +24836,20 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              let kind = ItemKind::Const(self.const_def()?);
              self.check_derive_test(&parsed, false, false)?;
              attrs::check_target(&parsed.attrs, "constants", 0, self.interner)?;
-@@ -2090,7 +2190,9 @@ impl<'a> Parser<'a> {
+@@ -2090,7 +2198,11 @@ impl<'a> Parser<'a> {
          }
          let has_qual = qual.is_const || qual.is_async || qual.is_unsafe || qual.abi.is_some();
          let kind = match self.peek() {
 -            Tok::Fn if has_qual && !(qual.is_const && !qual.is_async && !qual.is_unsafe && qual.abi.is_none()) && !self.cfg_syntax => {
 +            Tok::Fn if has_qual && !((qual.is_const != qual.is_async) && !qual.is_unsafe && qual.abi.is_none())
 +                && !(cfg!(feature = "exclusive-native") && qual.is_unsafe && !qual.is_const && !qual.is_async && qual.abi.is_none())
++                && !(cfg!(feature = "exclusive-native") && !qual.is_const && !qual.is_async && !qual.is_unsafe
++                    && qual.abi.is_some_and(|i| i == u32::MAX || self.ast.strings[i as usize] == "C"))
 +                && !self.cfg_syntax => {
                  return Err(if qual.is_async {
                      async_error(start)
                  } else if qual.is_unsafe {
-@@ -2100,7 +2202,13 @@ impl<'a> Parser<'a> {
+@@ -2100,7 +2212,17 @@ impl<'a> Parser<'a> {
                  });
              }
              Tok::Fn => {
@@ -24490,10 +24861,14 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
 +                        return Err(not_yet(C_CORE, start, "unsafe entry points, test functions or generic signatures"));
 +                    }
 +                }
++                if qual.abi.is_some() && !self.cfg_syntax && (parsed.is_test || self.interner.get(def.name) == "main"
++                    || !def.generics.params.is_empty() || def.variadic) {
++                    return Err(not_yet(C_EXTERN, start, "foreign entry points, tests, generic or variadic functions"));
++                }
                  def.is_test = parsed.is_test;
                  def.vis = vis.clone();
                  // `fn_def` seeded `attrs` with the enclosing scopes' allows.
-@@ -2144,13 +2252,18 @@ impl<'a> Parser<'a> {
+@@ -2144,13 +2266,18 @@ impl<'a> Parser<'a> {
              _ if qual.is_const => return Err(not_yet(C_CONST, start, "const and static items")),
              _ if qual.is_async => return Err(async_error(start)),
              _ if qual.is_unsafe => return Err(unsafe_error(start)),
@@ -24513,7 +24888,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      name,
                      name_span,
                      generics,
-@@ -2159,16 +2272,16 @@ impl<'a> Parser<'a> {
+@@ -2159,16 +2286,16 @@ impl<'a> Parser<'a> {
                      derives: derives.clone(),
                  })
              }
@@ -24533,7 +24908,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  return Err(macro_error(start));
              }
              Tok::Reserved(_) => return Err(self.reserved_error(start)),
-@@ -2182,6 +2295,7 @@ impl<'a> Parser<'a> {
+@@ -2182,6 +2309,7 @@ impl<'a> Parser<'a> {
              match &kind {
                  ItemKind::Impl(_) if trait_impl && !self.lint_allowed(&parsed.attrs, "useless_deprecated") => attrs::T_TRAIT_IMPL,
                  ItemKind::Fn(_) => attrs::T_FN,
@@ -24541,7 +24916,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  ItemKind::Struct(_) | ItemKind::Enum(_) => attrs::T_ADT,
                  ItemKind::Union(_) => attrs::T_UNION,
                  ItemKind::Static(_) => attrs::T_STATIC,
-@@ -2221,7 +2335,7 @@ impl<'a> Parser<'a> {
+@@ -2221,7 +2349,7 @@ impl<'a> Parser<'a> {
          let mut prefix = Vec::new();
          loop {
              let name = match self.peek() {
@@ -24550,7 +24925,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  Tok::SelfLower => {
                      self.bump();
                      self.known.self_value
-@@ -2291,7 +2405,7 @@ impl<'a> Parser<'a> {
+@@ -2291,7 +2419,7 @@ impl<'a> Parser<'a> {
                      let _generics = self.generics(true)?;
                      self.expect(Tok::Semi, "`;`")?;
                  }
@@ -24559,7 +24934,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      self.skip_macro_invocation()?;
                      self.eat(Tok::Semi);
                  }
-@@ -2488,9 +2602,9 @@ impl<'a> Parser<'a> {
+@@ -2488,9 +2616,9 @@ impl<'a> Parser<'a> {
      /// One written lifetime ('a, 'static, '_) at the current token.
      fn lifetime_here(&mut self) -> PResult<Lifetime> {
          match self.peek() {
@@ -24571,7 +24946,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  Ok(Lifetime { name, span })
              }
              t => Err(syntax(self.span(), format!("expected a lifetime, found {}", tok_name(t)))),
-@@ -2502,9 +2616,9 @@ impl<'a> Parser<'a> {
+@@ -2502,9 +2630,9 @@ impl<'a> Parser<'a> {
      /// on, as in rustc, so the error is deferred: fragment probes, which
      /// ignore deferred errors, read such names the way rustc's parser does.
      /// Added for fx-lex-small (W-CORELANG owns the parser).
@@ -24583,7 +24958,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              self.defer(d);
          }
      }
-@@ -2527,7 +2641,7 @@ impl<'a> Parser<'a> {
+@@ -2527,7 +2655,7 @@ impl<'a> Parser<'a> {
              }
              let pattrs = self.part_attributes("type parameters", 0)?;
              match self.peek() {
@@ -24592,7 +24967,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      if !allow_lifetimes {
                          return Err(lifetime_error(self.span()));
                      }
-@@ -2539,7 +2653,7 @@ impl<'a> Parser<'a> {
+@@ -2539,7 +2667,7 @@ impl<'a> Parser<'a> {
                              if !self.eat(Tok::Plus) {
                                  break;
                              }
@@ -24601,7 +24976,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                                  break;
                              }
                          }
-@@ -2554,7 +2668,7 @@ impl<'a> Parser<'a> {
+@@ -2554,7 +2682,7 @@ impl<'a> Parser<'a> {
                      let default = if self.eat(Tok::Eq) { Some(self.const_arg_expr()?) } else { None };
                      params.push(GenericParam::Const { name, span, ty, default, attrs: pattrs.attrs });
                  }
@@ -24610,7 +24985,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      let (name, span) = self.ident()?;
                      let bounds = if self.eat(Tok::Colon) { self.bounds()? } else { Vec::new() };
                      let default = if self.eat(Tok::Eq) { Some(self.ty()?) } else { None };
-@@ -2619,7 +2733,7 @@ impl<'a> Parser<'a> {
+@@ -2619,7 +2747,7 @@ impl<'a> Parser<'a> {
      fn trait_bound(&mut self) -> PResult<TraitBound> {
          let binder = self.opt_binder()?;
          let maybe = self.eat(Tok::Question);
@@ -24619,7 +24994,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              return Ok(TraitBound::Lifetime(self.lifetime_here()?));
          }
          // The legacy `~const` and `async` bound modifiers are not
-@@ -2686,7 +2800,7 @@ impl<'a> Parser<'a> {
+@@ -2686,7 +2814,7 @@ impl<'a> Parser<'a> {
          let mut args = Vec::new();
          while self.peek() != Tok::Gt {
              match self.peek() {
@@ -24628,7 +25003,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      let lt = self.lifetime_here()?;
                      if self.interner.get(lt.name) == "static" {
                          return Err(syntax(lt.span, "expected lifetime parameter in `use<...>` precise captures list, found `'static`"));
-@@ -2717,7 +2831,7 @@ impl<'a> Parser<'a> {
+@@ -2717,7 +2845,7 @@ impl<'a> Parser<'a> {
              if matches!(self.peek(), Tok::LBrace | Tok::Semi) {
                  break;
              }
@@ -24637,7 +25012,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  let lt = self.lifetime_here()?;
                  self.expect(Tok::Colon, "`:`")?;
                  let mut bounds = Vec::new();
-@@ -2726,7 +2840,7 @@ impl<'a> Parser<'a> {
+@@ -2726,7 +2854,7 @@ impl<'a> Parser<'a> {
                      if !self.eat(Tok::Plus) {
                          break;
                      }
@@ -24646,7 +25021,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                          break;
                      }
                  }
-@@ -2752,6 +2866,10 @@ impl<'a> Parser<'a> {
+@@ -2752,6 +2880,10 @@ impl<'a> Parser<'a> {
      /// A fn definition. With `sig_only`, a trailing `;` instead of a
      /// body is a bodyless declaration (a trait method signature).
      fn fn_def_inner(&mut self, sig_only: bool) -> PResult<FnDef> {
@@ -24657,7 +25032,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
          self.expect(Tok::Fn, "`fn`")?;
          let (name, name_span) = self.ident()?;
          let generics = self.generics(true)?;
-@@ -2788,10 +2906,10 @@ impl<'a> Parser<'a> {
+@@ -2788,10 +2920,10 @@ impl<'a> Parser<'a> {
                  (Tok::Mut, Tok::SelfLower, _, _) => Some((SelfKind::Value, true, 2, None)),
                  (Tok::Amp, Tok::SelfLower, _, _) => Some((SelfKind::Ref, false, 2, None)),
                  (Tok::Amp, Tok::Mut, Tok::SelfLower, _) => Some((SelfKind::RefMut, false, 3, None)),
@@ -24670,7 +25045,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      Some((SelfKind::RefMut, false, 4, Some(Lifetime { name: lt, span: self.toks[self.pos + 1].span })))
                  }
                  _ => None,
-@@ -2799,7 +2917,7 @@ impl<'a> Parser<'a> {
+@@ -2799,7 +2931,7 @@ impl<'a> Parser<'a> {
          };
          if let Some((kind, mutable, n, lifetime)) = self_form {
              if let Some(lt) = lifetime {
@@ -24679,7 +25054,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              }
              for _ in 0..n {
                  self.bump();
-@@ -2829,12 +2947,12 @@ impl<'a> Parser<'a> {
+@@ -2829,12 +2961,12 @@ impl<'a> Parser<'a> {
              // The plain `name: Ty` and `mut name: Ty` forms keep
              // the exact name span: hygiene reads the name token's
              // context as the binding's context (ARCH 6.3).
@@ -24695,7 +25070,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      Tok::Reserved(_) => return Err(self.reserved_error(self.span())),
                      _ => unreachable!(),
                  };
-@@ -2867,7 +2985,9 @@ impl<'a> Parser<'a> {
+@@ -2867,7 +2999,9 @@ impl<'a> Parser<'a> {
              None
          } else {
              let outer = std::mem::replace(&mut self.in_body, true);
@@ -24705,7 +25080,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              self.in_body = outer;
              Some(body?)
          };
-@@ -2898,6 +3018,50 @@ impl<'a> Parser<'a> {
+@@ -2898,6 +3032,50 @@ impl<'a> Parser<'a> {
                  ));
              }
          }
@@ -24756,7 +25131,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
          let exprs = (e0, self.ast.exprs.len() as u32);
          let pats = (p0, self.ast.pats.len() as u32);
          Ok(FnDef {
-@@ -2985,7 +3149,7 @@ impl<'a> Parser<'a> {
+@@ -2985,7 +3163,7 @@ impl<'a> Parser<'a> {
              }
              _ => VariantFields::Struct(self.fields()?),
          };
@@ -24765,7 +25140,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
      }
  
      fn enum_def(&mut self, derives: Vec<(Sym, Span)>) -> PResult<EnumDef> {
-@@ -3024,8 +3188,19 @@ impl<'a> Parser<'a> {
+@@ -3024,8 +3202,19 @@ impl<'a> Parser<'a> {
          let (name, name_span) = self.ident()?;
          let generics = self.generics(true)?;
          let bounds = if self.eat(Tok::Colon) { self.bounds()? } else { Vec::new() };
@@ -24786,7 +25161,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
          self.expect(Tok::Semi, "`;`")?;
          Ok(AssocTypeDef {
              name,
-@@ -3096,7 +3271,7 @@ impl<'a> Parser<'a> {
+@@ -3096,7 +3285,7 @@ impl<'a> Parser<'a> {
                      fns.push(def);
                  }
                  Tok::Type => types.push(self.assoc_type()?),
@@ -24795,7 +25170,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  Tok::Const | Tok::Unsafe | Tok::Async | Tok::Extern if self.cfg_syntax => {
                      while matches!(self.peek(), Tok::Const | Tok::Unsafe | Tok::Async) {
                          self.bump();
-@@ -3121,11 +3296,11 @@ impl<'a> Parser<'a> {
+@@ -3121,11 +3310,11 @@ impl<'a> Parser<'a> {
                  Tok::Const => return Err(self.reject(C_CONST, "const functions")),
                  Tok::Unsafe => return Err(unsafe_error(self.span())),
                  Tok::Async => return Err(async_error(self.span())),
@@ -24809,7 +25184,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  t => return Err(syntax(self.span(), format!("expected a trait item, found {}", tok_name(t)))),
              }
              self.scope_allows.truncate(item_mark);
-@@ -3159,7 +3334,7 @@ impl<'a> Parser<'a> {
+@@ -3159,7 +3348,7 @@ impl<'a> Parser<'a> {
          // `::` (`impl crate::a::Trait for T`): `path` reads the anchor as
          // a first segment and the resolver rewrites it, as in a bound.
          // An inherent impl's Self type may start the same way.
@@ -24818,7 +25193,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
          let (trait_ref, self_ty) = if path_start {
              let header_start = self.span();
              let path = self.trait_path()?;
-@@ -3200,9 +3375,20 @@ impl<'a> Parser<'a> {
+@@ -3200,9 +3389,20 @@ impl<'a> Parser<'a> {
              if trait_ref.is_some() && vis != Vis::Private && !self.cfg_syntax {
                  return Err(vis_not_permitted(vis_start.to(self.prev_span())));
              }
@@ -24840,7 +25215,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      def.vis = vis;
                      let mut attrs = parsed.attrs;
                      attrs.extend(def.attrs);
-@@ -3211,7 +3397,7 @@ impl<'a> Parser<'a> {
+@@ -3211,7 +3411,7 @@ impl<'a> Parser<'a> {
                  }
                  Tok::Type if trait_ref.is_some() || self.cfg_syntax => types.push(self.assoc_type()?),
                  Tok::Type => return Err(self.reject(C_ASSOC, "associated types in inherent impls")),
@@ -24849,7 +25224,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      let mut def = self.assoc_const()?;
                      def.vis = vis;
                      consts.push(def);
-@@ -3247,11 +3433,11 @@ impl<'a> Parser<'a> {
+@@ -3247,11 +3447,11 @@ impl<'a> Parser<'a> {
                  Tok::Const => return Err(self.reject(C_CONST, "const functions")),
                  Tok::Unsafe => return Err(unsafe_error(self.span())),
                  Tok::Async => return Err(async_error(self.span())),
@@ -24863,7 +25238,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  t => return Err(syntax(self.span(), format!("expected an impl item, found {}", tok_name(t)))),
              }
          }
-@@ -3299,7 +3485,7 @@ impl<'a> Parser<'a> {
+@@ -3299,7 +3499,7 @@ impl<'a> Parser<'a> {
                  // Written lifetimes are recorded; regions are erased
                  // in this milestone, and collect decides which
                  // written forms the subset accepts.
@@ -24872,7 +25247,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      let lt = self.lifetime_here()?;
                      Some(lt)
                  } else {
-@@ -3408,8 +3594,8 @@ impl<'a> Parser<'a> {
+@@ -3408,8 +3608,8 @@ impl<'a> Parser<'a> {
                          break;
                      }
                      let pstart = self.span();
@@ -24883,7 +25258,31 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                          self.bump();
                          Some(n)
                      } else {
-@@ -3502,11 +3688,11 @@ impl<'a> Parser<'a> {
+@@ -3474,6 +3674,23 @@ impl<'a> Parser<'a> {
+                 }
+                 self.ty()
+             }
++            Tok::Extern if cfg!(feature = "exclusive-native") => {
++                self.bump();
++                let abi = match self.peek() {
++                    Tok::Str(i, _) if self.ast.strings[(i + self.str_base) as usize] == "C" => {
++                        self.bump();
++                        i + self.str_base
++                    }
++                    Tok::Fn => u32::MAX,
++                    _ => return Err(not_yet(C_TY, start, "non-C function pointer ABI")),
++                };
++                if self.peek() != Tok::Fn { return Err(syntax(self.span(), "expected fn after ABI")); }
++                let t = self.ty()?;
++                let TyExpr::FnPtr { qual, .. } = &mut self.ast.tys[t.0 as usize] else { unreachable!() };
++                qual.abi = Some(abi);
++                self.ast.ty_spans[t.0 as usize] = start.to(self.prev_span());
++                Ok(t)
++            }
+             Tok::Extern => Err(not_yet(C_TY, start, "extern function types")),
+             Tok::Lt | Tok::Shl => {
+                 let (self_ty, trait_path, segs) = self.qpath_parts()?;
+@@ -3502,11 +3719,11 @@ impl<'a> Parser<'a> {
                  Ok(t)
              }
              Tok::For => Err(not_yet(C_TRAIT, start, "higher-ranked (`for<..>`) types and bounds")),
@@ -24897,7 +25296,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              _ => {
                  let path = self.path(true)?;
                  Ok(self.push_ty(TyExpr::Path(path), start.to(self.prev_span())))
-@@ -3540,7 +3726,7 @@ impl<'a> Parser<'a> {
+@@ -3540,7 +3757,7 @@ impl<'a> Parser<'a> {
          match self.peek() {
              Tok::Minus => self.prefix(false),
              Tok::LBrace => self.block_like_expr(false),
@@ -24906,7 +25305,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  self.primary(false, false)
              }
              // A token that starts no expression is a grammar error, also
-@@ -3560,8 +3746,8 @@ impl<'a> Parser<'a> {
+@@ -3560,8 +3777,8 @@ impl<'a> Parser<'a> {
          let mut args = Vec::new();
          while self.peek() != Tok::Gt {
              match self.peek() {
@@ -24917,7 +25316,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      let span = self.span();
                      self.bump();
                      self.bump();
-@@ -3573,7 +3759,7 @@ impl<'a> Parser<'a> {
+@@ -3573,7 +3790,7 @@ impl<'a> Parser<'a> {
                      };
                      args.push(GenericArg::Binding { name, span, kind });
                  }
@@ -24926,7 +25325,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      let span = self.span();
                      self.bump();
                      self.bump();
-@@ -3631,7 +3817,7 @@ impl<'a> Parser<'a> {
+@@ -3631,7 +3848,7 @@ impl<'a> Parser<'a> {
              };
              segs.push(PathSeg { name, args });
              if self.peek() == Tok::PathSep
@@ -24935,7 +25334,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              {
                  self.bump();
              } else {
-@@ -3707,7 +3893,7 @@ impl<'a> Parser<'a> {
+@@ -3707,7 +3924,7 @@ impl<'a> Parser<'a> {
              Some(Tok::Fn | Tok::Struct | Tok::Enum | Tok::Impl | Tok::Mod | Tok::Trait | Tok::Static | Tok::Type | Tok::Extern) => true,
              Some(Tok::Const) => self.toks.get(j + 1).map(|t| t.tok) != Some(Tok::LBrace),
              // `union` is a contextual keyword: an item only when a name follows.
@@ -24944,7 +25343,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              _ => false,
          }
      }
-@@ -3865,7 +4051,7 @@ impl<'a> Parser<'a> {
+@@ -3865,7 +4082,7 @@ impl<'a> Parser<'a> {
                  stmts.push(Stmt::Let { pat, ty, init, els, attrs: stmt_attrs.attrs, span: s.to(self.prev_span()) });
                  continue;
              }
@@ -24953,7 +25352,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              // An inline `const { .. }` block is block-like too: as a
              // statement it needs no `;` and ends at its `}` (rustc).
              let const_block = self.peek() == Tok::Const && self.peek_at(1) == Tok::LBrace;
-@@ -3874,6 +4060,7 @@ impl<'a> Parser<'a> {
+@@ -3874,6 +4091,7 @@ impl<'a> Parser<'a> {
              let brace_mac = self.cfg_syntax && self.at_brace_macro_call();
              let mut block_like = labeled
                  || const_block
@@ -24961,7 +25360,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  || brace_mac
                  || matches!(self.peek(), Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For | Tok::LBrace);
              // A statement (or block tail) block may carry inner attributes.
-@@ -3881,7 +4068,7 @@ impl<'a> Parser<'a> {
+@@ -3881,7 +4099,7 @@ impl<'a> Parser<'a> {
              let expr = if block_like {
                  // A labeled block-like statement ends at its block too:
                  // `'a: { .. } [x]` is two statements, not an index.
@@ -24970,7 +25369,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      self.primary(false, true)?
                  } else if brace_mac {
                      self.primary(false, false)?
-@@ -4014,7 +4201,7 @@ impl<'a> Parser<'a> {
+@@ -4014,7 +4232,7 @@ impl<'a> Parser<'a> {
      /// `at_bound_start` at lookahead `n`.
      fn at_bound_start_at(&self, n: usize) -> bool {
          self.at_literal_start_at(n)
@@ -24979,7 +25378,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
      }
  
      /// Parses one range pattern bound: a literal (possibly negated) or
-@@ -4025,7 +4212,7 @@ impl<'a> Parser<'a> {
+@@ -4025,7 +4243,7 @@ impl<'a> Parser<'a> {
              let (self_ty, trait_path, segs) = self.qpath_parts()?;
              let span = start.to(self.prev_span());
              Ok(self.push_expr(Expr::QPath { self_ty, trait_path, segs }, span))
@@ -24988,7 +25387,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              let path = self.path(false)?;
              let span = start.to(self.prev_span());
              Ok(self.push_expr(Expr::Path(path), span))
-@@ -4113,15 +4300,15 @@ impl<'a> Parser<'a> {
+@@ -4113,15 +4331,15 @@ impl<'a> Parser<'a> {
                      Pat::QPath { self_ty, trait_path, segs }
                  }
              }
@@ -25007,7 +25406,46 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  let anchored = matches!(self.peek(), Tok::Crate | Tok::Super | Tok::SelfLower | Tok::PathSep);
                  let path = self.path(false)?;
                  if self.peek() == Tok::DotDotEq || self.peek() == Tok::DotDot {
-@@ -4461,6 +4648,287 @@ impl<'a> Parser<'a> {
+@@ -4339,7 +4557,9 @@ impl<'a> Parser<'a> {
+     /// holding the bytes, which is its Rust type. The bytes stay one
+     /// buffer, never one element node per byte, so a megabyte
+     /// `include_bytes!` costs one node. C string literals share the
+-    /// token and stay rejected.
++    /// token. The immediate CStr byte views use the same backing blob
++    /// and a checked array-to-slice coercion. A CStr itself is distinct
++    /// from either a Rust string or a reference to a byte array.
+     fn byte_str_expr(&mut self, i: u32, start: Span) -> PResult<Expr> {
+         let text = self.ast.strings[(i + self.str_base) as usize].clone();
+         if text.starts_with('c') {
+@@ -4347,7 +4567,26 @@ impl<'a> Parser<'a> {
+                 let arr = self.push_expr(Expr::Array(Vec::new()), start);
+                 return Ok(Expr::Ref { mutable: false, raw: false, expr: arr });
+             }
+-            return Err(not_yet(C_LIT, start, "C string literals"));
++            if cfg!(feature = "exclusive-native") && self.peek() == Tok::Dot
++                && let Tok::Ident(name, _) = self.peek_at(1)
++                && matches!(self.interner.get(name), "to_bytes" | "to_bytes_with_nul")
++                && self.peek_at(2) == Tok::LParen && self.peek_at(3) == Tok::RParen {
++                let mut bytes = Vec::with_capacity(text.len());
++                if !crate::lexer::visit_c_string(&text, |v| bytes.push(v)) {
++                    return Err(syntax(start, "invalid C string literal"));
++                }
++                if self.interner.get(name) == "to_bytes_with_nul" { bytes.push(0); }
++                for _ in 0..4 { self.bump(); }
++                let id = self.ast.blobs.len() as u32;
++                self.ast.blobs.push(crate::ast::ByteBlob::new(bytes));
++                let array = self.push_expr(Expr::ByteStr(id), start);
++                let expr = self.push_expr(Expr::Ref { mutable: false, raw: false, expr: array }, start);
++                let element = self.push_ty(TyExpr::Path(vec![PathSeg::plain(self.known.u8)]), start);
++                let inner = self.push_ty(TyExpr::Slice(element), start);
++                let ty = self.push_ty(TyExpr::Ref { lifetime: None, mutable: false, inner }, start);
++                return Ok(Expr::Cast { expr, ty });
++            }
++            return Err(not_yet(C_LIT, start, "unprojected C string literals"));
+         }
+         let Some(bytes) = decode_byte_str(&text) else { return Err(syntax(start, "invalid byte string literal")) };
+         let id = self.ast.blobs.len() as u32;
+@@ -4461,6 +4700,287 @@ impl<'a> Parser<'a> {
          self.push_expr(Expr::Closure { is_move: false, is_async: false, params, ret: None, body }, span)
      }
  
@@ -25295,7 +25733,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
      fn closure_expr(&mut self, start: Span) -> PResult<ExprId> {
          let is_move = self.eat(Tok::Move);
          let mut params: Vec<ClosureParam> = Vec::new();
-@@ -4489,7 +4957,10 @@ impl<'a> Parser<'a> {
+@@ -4489,7 +5009,10 @@ impl<'a> Parser<'a> {
          if ret.is_some() && self.peek() != Tok::LBrace {
              return Err(syntax(self.span(), "expected `{` after the closure return type"));
          }
@@ -25307,7 +25745,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
          let span = start.to(self.prev_span());
          Ok(self.push_expr(Expr::Closure { is_move, is_async: false, params, ret, body }, span))
      }
-@@ -4799,6 +5270,11 @@ impl<'a> Parser<'a> {
+@@ -4799,6 +5322,11 @@ impl<'a> Parser<'a> {
                          continue;
                      }
                      if self.peek() == Tok::Await {
@@ -25319,7 +25757,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                          if self.cfg_syntax {
                              self.bump();
                              continue;
-@@ -4982,7 +5458,7 @@ impl<'a> Parser<'a> {
+@@ -4982,7 +5510,7 @@ impl<'a> Parser<'a> {
                      // `match`, a loop, `const { .. }`) ends the arm at its
                      // `}` and needs no `,`, as in rustc; a `.` or `?`
                      // after it continues one expression that does.
@@ -25328,7 +25766,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      let const_block = self.peek() == Tok::Const && self.peek_at(1) == Tok::LBrace;
                      let mut block_body =
                          labeled || const_block || matches!(self.peek(), Tok::LBrace | Tok::If | Tok::Match | Tok::While | Tok::Loop | Tok::For);
-@@ -5233,10 +5709,10 @@ impl<'a> Parser<'a> {
+@@ -5233,10 +5761,10 @@ impl<'a> Parser<'a> {
                  let val = if self.can_start_expr() { Some(self.expr()?) } else { None };
                  Expr::Return(val)
              }
@@ -25341,7 +25779,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  self.expect(Tok::Colon, "`:` after a label")?;
                  let label = Label { name, span };
                  return self.block_like_labeled(Some(label), inner_ok);
-@@ -5255,6 +5731,11 @@ impl<'a> Parser<'a> {
+@@ -5255,6 +5783,11 @@ impl<'a> Parser<'a> {
                  self.bump();
                  Expr::Block(self.block()?)
              }
@@ -25353,7 +25791,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              Tok::Unsafe => return Err(unsafe_error(start)),
              Tok::Async if self.cfg_syntax => {
                  self.bump();
-@@ -5267,7 +5748,18 @@ impl<'a> Parser<'a> {
+@@ -5267,7 +5800,18 @@ impl<'a> Parser<'a> {
                      return self.closure_expr(start);
                  }
              }
@@ -25373,7 +25811,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              Tok::Const => {
                  self.bump();
                  if self.peek() == Tok::LBrace {
-@@ -5309,7 +5801,7 @@ impl<'a> Parser<'a> {
+@@ -5309,7 +5853,7 @@ impl<'a> Parser<'a> {
                  self.bump();
                  Expr::Underscore
              }
@@ -25382,7 +25820,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  if self.peek_at(1) == Tok::Bang {
                      return self.macro_call();
                  }
-@@ -5353,10 +5845,10 @@ impl<'a> Parser<'a> {
+@@ -5353,10 +5897,10 @@ impl<'a> Parser<'a> {
      /// An optional label after `break` or `continue` (no colon follows it there).
      fn break_label(&mut self) -> Option<Label> {
          match self.peek() {
@@ -25395,7 +25833,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                  Some(Label { name, span })
              }
              _ => None,
-@@ -5460,7 +5952,7 @@ impl<'a> Parser<'a> {
+@@ -5460,7 +6004,7 @@ impl<'a> Parser<'a> {
      /// True at a `std::mem::offset_of!` or `core::mem::offset_of!` path call.
      fn at_offset_of_path(&self) -> bool {
          let name_at = |j: usize| match self.toks.get(j).map(|t| t.tok) {
@@ -25404,7 +25842,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              _ => None,
          };
          matches!(name_at(self.pos), Some("std" | "core"))
-@@ -5482,7 +5974,7 @@ impl<'a> Parser<'a> {
+@@ -5482,7 +6026,7 @@ impl<'a> Parser<'a> {
          let mut last_text = String::new();
          loop {
              match self.peek() {
@@ -25413,7 +25851,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                      last_text = self.interner.get(s).to_string();
                      self.bump();
                  }
-@@ -5497,7 +5989,7 @@ impl<'a> Parser<'a> {
+@@ -5497,7 +6041,7 @@ impl<'a> Parser<'a> {
          }
          self.expect(Tok::Bang, "`!` after a macro name")?;
          // A definition names the macro before its group.
@@ -25422,7 +25860,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
              self.bump();
          }
          let close_of = |t: Tok| match t {
-@@ -5642,7 +6134,7 @@ impl<'a> Parser<'a> {
+@@ -5642,7 +6186,7 @@ impl<'a> Parser<'a> {
                      if self.peek() == close {
                          break;
                      }
@@ -25431,7 +25869,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
                          && self.peek_at(1) == Tok::Eq
                      {
                          let name_span = self.bump().span;
-@@ -5842,6 +6334,10 @@ fn macro_error(span: Span) -> Diag {
+@@ -5842,6 +6386,10 @@ fn macro_error(span: Span) -> Diag {
  }
  
  #[cfg(test)]
@@ -25442,7 +25880,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
  mod tests {
      use super::*;
      use crate::diag::FileId;
-@@ -5894,16 +6390,21 @@ mod tests {
+@@ -5894,16 +6442,21 @@ mod tests {
      /// the error is L9001, not a parser stack overflow (fx-parsehang).
      #[test]
      fn right_recursion_depth_cap() {
@@ -25476,7 +25914,7 @@ index 804532cf1694c50fff28771d72bde34d998afb59..f79bd34394a8daf33d6898f3592dd164
      }
  }
 diff --git a/src/parser/attrs.rs b/src/parser/attrs.rs
-index c4b23e007d746b984e392919dcf1bc9bc87a265e..95388151c9549970f5d6266ffbc45cdb14fa5f82 100644
+index c4b23e007d746b984e392919dcf1bc9bc87a265e..042a5ef87aa361af17b80c344c9461d05490204a 100644
 --- a/src/parser/attrs.rs
 +++ b/src/parser/attrs.rs
 @@ -27,7 +27,7 @@ pub(super) fn check_input(name: &str, attr: &Attr, interner: &Interner) -> PResu
@@ -25488,7 +25926,15 @@ index c4b23e007d746b984e392919dcf1bc9bc87a265e..95388151c9549970f5d6266ffbc45cdb
              }
              _ => false,
          },
-@@ -149,7 +149,7 @@ fn comma_pieces(trees: &[TokenTree]) -> Vec<&[TokenTree]> {
+@@ -85,6 +85,7 @@ pub(super) fn check_target(attrs: &[Attr], what: &str, flags: u8, interner: &Int
+         }
+         let name = interner.get(a.path[0].name);
+         let bad = match name {
++            "no_mangle" => flags & T_FN == 0,
+             "inline" => flags & (T_FN | T_FIELD) == 0,
+             "cold" => flags & T_PARAM != 0,
+             // The test harness attributes only warn on wrong item
+@@ -149,7 +150,7 @@ fn comma_pieces(trees: &[TokenTree]) -> Vec<&[TokenTree]> {
  fn key_str(piece: &[TokenTree], interner: &Interner) -> Option<String> {
      match piece {
          [TokenTree::Token(k), TokenTree::Token(e), TokenTree::Token(v)] if e.tok == Tok::Eq && matches!(v.tok, Tok::Str(..)) => match k.tok {
@@ -25497,7 +25943,7 @@ index c4b23e007d746b984e392919dcf1bc9bc87a265e..95388151c9549970f5d6266ffbc45cdb
              _ => None,
          },
          _ => None,
-@@ -194,8 +194,8 @@ fn lint_list(level: &str, attr: &Attr, interner: &Interner) -> PResult<()> {
+@@ -194,8 +195,8 @@ fn lint_list(level: &str, attr: &Attr, interner: &Interner) -> PResult<()> {
                  "Lust knows the `clippy` and `rustdoc` lint tools.",
              ));
          }
@@ -25508,7 +25954,7 @@ index c4b23e007d746b984e392919dcf1bc9bc87a265e..95388151c9549970f5d6266ffbc45cdb
          if matches!(level, "deny" | "forbid") && tool.is_none() && path != "unsafe_code" {
              return Err(Diag::new(
                  "L0531",
-@@ -214,7 +214,7 @@ fn lint_path(piece: &[TokenTree], interner: &Interner) -> Option<String> {
+@@ -214,7 +215,7 @@ fn lint_path(piece: &[TokenTree], interner: &Interner) -> Option<String> {
      for (i, t) in piece.iter().enumerate() {
          let TokenTree::Token(t) = t else { return None };
          match (i % 2, t.tok) {
@@ -25517,7 +25963,7 @@ index c4b23e007d746b984e392919dcf1bc9bc87a265e..95388151c9549970f5d6266ffbc45cdb
              (1, Tok::PathSep) => out.push_str("::"),
              _ => return None,
          }
-@@ -222,3 +222,9 @@ fn lint_path(piece: &[TokenTree], interner: &Interner) -> Option<String> {
+@@ -222,3 +223,9 @@ fn lint_path(piece: &[TokenTree], interner: &Interner) -> Option<String> {
      (!out.is_empty() && !out.ends_with("::")).then_some(out)
  }
  
@@ -32076,10 +32522,10 @@ index 22458d8e8e678b885bef0622eeb976c9e96041fa..b10e2d9c6a5f0dc18a0de1af036608a5
              "to_ascii_uppercase" if args.is_empty() => Ok((ConstValue::Char(c.to_ascii_uppercase()), CHAR)),
              "len_utf8" if args.is_empty() => Ok((ConstValue::Int(c.len_utf8() as i128), USIZE)),
 diff --git a/src/ty/defs.rs b/src/ty/defs.rs
-index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..f4d27f259e5f73b01420327f5d392a0ec1883dfe 100644
+index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..185beb891919b34f9150af3c77bf4062c0e57a35 100644
 --- a/src/ty/defs.rs
 +++ b/src/ty/defs.rs
-@@ -81,6 +81,33 @@ pub enum SigData {
+@@ -81,6 +81,34 @@ pub enum SigData {
      Fn { params: Vec<Ty>, ret: Ty },
  }
  
@@ -32105,6 +32551,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..f4d27f259e5f73b01420327f5d392a0e
 +/// The provider owns format, ABI, generation and code-closure qualification.
 +#[derive(Clone, Debug)]
 +pub struct NativeLinkage {
++    pub extern_c: bool,
 +    pub const_body: Option<ScalarBody>,
 +    pub id: crate::def::DiskDefId,
 +    pub symbol: String,
@@ -32113,7 +32560,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..f4d27f259e5f73b01420327f5d392a0e
  /// One definition record (ARCH 2.2 `DefData`).
  #[allow(dead_code)] // Name, module, vis, and span are read by resolution and diagnostics in later waves.
  #[derive(Clone, Debug)]
-@@ -93,13 +120,17 @@ pub struct DefData {
+@@ -93,13 +121,17 @@ pub struct DefData {
      pub generics: Generics,
      pub span: Span,
      pub sig: SigData,
@@ -32132,7 +32579,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..f4d27f259e5f73b01420327f5d392a0e
      }
  }
  
-@@ -131,7 +162,7 @@ impl Defs {
+@@ -131,7 +163,7 @@ impl Defs {
      /// generic parameters' spans (check/prog_shift.rs moves them).
      pub fn for_each_span(&mut self, f: &mut dyn FnMut(&mut Span)) {
          for (_, d) in &mut self.data {
@@ -32141,7 +32588,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..f4d27f259e5f73b01420327f5d392a0e
              f(span);
              generics.params.iter_mut().for_each(|p| f(&mut p.span));
          }
-@@ -168,6 +199,14 @@ impl Defs {
+@@ -168,6 +200,14 @@ impl Defs {
  
      /// Records one user Adt def and its session-local index, in both directions.
      pub fn insert_adt(&mut self, def: DefId, local: AdtId, data: DefData) {
@@ -32156,7 +32603,7 @@ index de742cbbaa061c33c832cf7c498c1a89b59ff9a5..f4d27f259e5f73b01420327f5d392a0e
          spec::wrote(spec::tab::DEF_ADT_LOCALS, &def);
          self.adt_locals.insert(def, local);
          let i = local.0 as usize;
-@@ -176,7 +215,6 @@ impl Defs {
+@@ -176,7 +216,6 @@ impl Defs {
          }
          spec::wrote(spec::tab::DEF_ADT_DEFS, &i);
          self.adt_defs[i] = def;

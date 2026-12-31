@@ -2658,6 +2658,7 @@ impl<'p> Ctx<'p> {
         if !matches!(self.kind(a), TyKind::Closure(..)) && !matches!(self.kind(b), TyKind::Closure(..)) {
             return None;
         }
+        if self.callable_is_c(a) || self.callable_is_c(b) { return None; }
         let ((ia, oa), (ib, ob)) = (sig(self, a)?, sig(self, b)?);
         if ia.len() != ib.len() {
             return None;

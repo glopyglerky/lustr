@@ -1317,8 +1317,8 @@ impl Parameter {
     pub(crate) fn span(&self) -> diag::Span {
         self.span
     }
-    pub(crate) fn ty(&self) -> InputType<ScalarType> {
-        self.ty
+    pub(crate) fn ty(&self) -> &InputType<ScalarType> {
+        &self.ty
     }
 }
 
@@ -1335,6 +1335,8 @@ pub(crate) struct DocComment {
 /// context must create those identities and retain an explicit mapping.
 #[derive(Clone)]
 pub(crate) struct Function {
+    pub(crate) extern_c: bool,
+    pub(crate) no_mangle: bool,
     pub(crate) module: Option<u32>,
     pub(crate) receiver: Option<(String, diag::Span)>,
     definition: def::DiskDefId,
@@ -1404,6 +1406,7 @@ pub(crate) struct AcceptedBody {
     pub(crate) bindings: std::sync::Arc<[Option<u32>]>,
     // A request for arithmetic analysis, never an authorization to emit.
     pub(crate) needs_totality: bool,
+    pub(crate) lowered_callbacks: Vec<usize>,
     pub(crate) lowered_calls: Option<BTreeSet<def::DiskDefId>>,
     pub(crate) generated_uses: Option<BTreeSet<def::DiskDefId>>,
 }
@@ -1426,6 +1429,8 @@ pub(crate) enum ExpressionResolution {
     LiteralInteger(ty::IntTy),
     Constant(ScalarType, u64),
     LayoutValue(u64),
+    SliceQuery,
+    Indirect,
     Other,
 }
 
@@ -1595,8 +1600,11 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         if !covered_items.insert((item_index, method)) || function.body != Some(body.body()) || function.name != info.name {
             return Err(Error::Failed("native body/declaration joining is not one-to-one"));
         }
+        let extern_c = function.qual.abi.is_some();
         if function.is_test
-            || function.qual != (ast::FnQual { is_const: info.is_const, ..Default::default() })
+            || function.qual != (ast::FnQual { is_const: info.is_const, abi: function.qual.abi, ..Default::default() })
+            || extern_c && (method.is_some() || info.is_const || function.qual.abi.is_some_and(|at|
+                at != u32::MAX && syntax.strings.get(at as usize).is_none_or(|s| s != "C")))
             || function.variadic
             || !function.generics.params.is_empty()
             || !function.where_clause.preds.is_empty()
@@ -1612,8 +1620,16 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         };
         let mut docs = Vec::new();
         let mut inline_never = false;
+        let mut no_mangle = false;
         for attr in &function.attrs {
-            if single_word_attribute(p, attr, diag::CtxtId::ROOT, "inline", "never") {
+            if attr.path.len() == 1 && p.interner.get(attr.path[0].name) == "no_mangle" {
+                if no_mangle || method.is_some() || visibility != Visibility::Public || info.is_const
+                    || attr.style != ast::AttrStyle::Outer || !matches!(attr.input, ast::AttrInput::None)
+                    || attr.span.ctxt != diag::CtxtId::ROOT || attr.span.file != diag::FileId(0) {
+                    return Err(Error::Unintegrated("unmangled export requires one public root function"));
+                }
+                no_mangle = true;
+            } else if single_word_attribute(p, attr, diag::CtxtId::ROOT, "inline", "never") {
                 if inline_never {
                     return Err(Error::Unintegrated("duplicate inlining attribute lint diagnostics"));
                 }
@@ -1660,6 +1676,20 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                 ty::TyKind::Ref(_, m, inner) if !generated && !info.is_const
                     && matches!(syntax.ty(parameter.ty), ast::TyExpr::Ref { lifetime: None, mutable, .. } if *mutable == m.is_mut()) =>
                     InputType::Borrow { referent: scalar_type(p.tys.kind(inner))?, mutable: m.is_mut() },
+                ty::TyKind::FnPtr(id) if !info.is_const && method.is_none() => {
+                    let binder = p.tys.sig(id);
+                    let sig = binder.value;
+                    let inputs = p.tys.tys_of(sig.inputs);
+                    let direct = |ty| match p.tys.kind(ty) {
+                        ty::TyKind::Int(k) if has_direct_integer_abi(k) => Ok(ScalarType::Integer(k)),
+                        _ => Err(Error::Unintegrated("function pointer requires a direct integer signature")),
+                    };
+                    if binder.count != 0 || sig.is_unsafe || sig.free_slots != 0 || inputs.len() > 64 {
+                        return Err(Error::Unintegrated("function pointer binder or safety"));
+                    }
+                    InputType::Function { extern_c: sig.extern_c,
+                        inputs: inputs.iter().copied().map(direct).collect::<Result<_,_>>()?, output: direct(sig.output)? }
+                }
                 kind => InputType::Value(scalar_type(kind)?),
             };
             parameters.push(Parameter { name: name.into(), span, ty });
@@ -1710,6 +1740,12 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
                 return Err(Error::Unintegrated("linear call does not match the published template"));
             }
         }
+        // Callback occurrences are parameter slots, never static
+        // dependencies. Retain multiplicity even for repeated calls.
+        reads.callbacks.sort_unstable();
+        if body.lowered_callbacks != reads.callbacks {
+            return Err(Error::Unintegrated("checked and lowered callback parameters differ"));
+        }
         let calls = reads.calls;
         if body.lowered_calls() != Some(&calls) {
             return Err(Error::Unintegrated("checked and lowered body call graphs do not have the same represented edges"));
@@ -1719,7 +1755,12 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
         if generated && body.generated_uses() != Some(&generated_uses) {
             return Err(Error::Unintegrated("generated source-function graph has unrepresented instance edges"));
         }
+        if extern_c && (!matches!(result, ScalarType::Integer(k) if has_direct_integer_abi(k))
+            || parameters.iter().any(|p| !matches!(p.ty, InputType::Value(ScalarType::Integer(k)) if has_direct_integer_abi(k)))) {
+            return Err(Error::Unintegrated("C calling convention needs direct integer parameters and result"));
+        }
         functions.push(Function {
+            extern_c, no_mangle,
             module,
             definition: body.definition(),
             local: id,
@@ -1779,14 +1820,29 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
     let source = prepared.source();
     let content = source.strip_prefix('\u{feff}').unwrap_or(source);
     if !content.is_ascii() {
-        // The admitted comments have no identifier or lint obligations.
-        // Non-ASCII code still requires the corresponding source records.
+        // Checked literal payloads and docs introduce no identifier or lint
+        // obligations. Functions can occur out of source order after collection.
+        let mut payloads = Vec::new();
+        for function in functions.iter().filter(|f| f.module.is_none()) {
+            payloads.extend(function.docs.iter().map(|doc| doc.span));
+            let (lo, hi) = p.fn_def(function.local()).exprs;
+            for index in lo..hi {
+                let expr = ast::ExprId(index);
+                if matches!(p.ast.expr(expr), ast::Expr::ByteStr(_)) {
+                    let span = p.ast.expr_span(expr);
+                    if span.file == diag::FileId(0) && span.ctxt == diag::CtxtId::ROOT {
+                        payloads.push(span);
+                    }
+                }
+            }
+        }
+        payloads.sort_unstable_by_key(|s| s.lo);
         let mut cursor = source.len() - content.len();
-        for doc in functions.iter().filter(|f| f.module.is_none()).flat_map(|function| &function.docs) {
-            if source.get(cursor..doc.span.lo as usize).is_none_or(|text| !text.is_ascii()) {
+        for span in payloads {
+            if source.get(cursor..span.lo as usize).is_none_or(|text| !text.is_ascii()) {
                 return Err(Error::Unintegrated("Unicode source outside completed function documentation"));
             }
-            cursor = doc.span.hi as usize;
+            cursor = span.hi as usize;
         }
         if source.get(cursor..).is_none_or(|text| !text.is_ascii()) {
             return Err(Error::Unintegrated("Unicode source outside completed function documentation"));
@@ -1806,11 +1862,27 @@ pub(crate) fn complete(prepared: View<'_>, inventory: Option<&Inventory>, types:
     }
     let mut ready: Vec<_> = incoming.iter().enumerate().filter_map(|(i, &n)| (n == 0).then_some(i)).collect();
     let mut acyclic = 0;
+    // A Rust panic cannot unwind out of extern "C". Propagate the
+    // boundary through local helpers using the existing caller-first
+    // order. Until a terminate pad is available, reject any escaping
+    // edge without an unwind guarantee, including imports.
+    let mut no_escape: Vec<_> = functions.iter().map(|f| p.unwind && f.extern_c).collect();
     while let Some(index) = ready.pop() {
         acyclic += 1;
+        let protected = no_escape[index];
+        if protected && (!functions[index].overflow.is_empty()
+            || functions[index].parameters.iter().any(|p| matches!(p.ty, InputType::Function { extern_c: false, .. }))) {
+            return Err(Error::Unintegrated("C boundary requires panic termination"));
+        }
         for call in &functions[index].calls {
-            if imported(call) { continue; }
+            if imported(call) {
+                if protected && p.totality.get().is_none() {
+                    return Err(Error::Unintegrated("C boundary requires an imported unwind guarantee"));
+                }
+                continue;
+            }
             let target = by_identity[call];
+            no_escape[target] |= protected;
             incoming[target] -= 1;
             if incoming[target] == 0 {
                 ready.push(target);
@@ -1879,7 +1951,7 @@ fn scalar_const(
         (ast::Expr::Path(path), Some(ExpressionResolution::Parameter(slot)))
             if path.len() == 1 && !path[0].has_args() =>
         {
-            Ok((slot, params.get(slot).ok_or(unsupported)?.ty.scalar()))
+            Ok((slot, params.get(slot).and_then(|p| p.ty.scalar()).ok_or(unsupported)?))
         }
         (ast::Expr::MethodCall { recv, .. }, Some(ExpressionResolution::CeilingHalf)) => {
             let (a, kind) = scalar_const(syntax, body, params, *recv, ops, checked, path)?;
@@ -2021,7 +2093,7 @@ pub(crate) fn require_library_scalar_abi(functions: &[Function]) -> Result<(), E
     }
     if functions.iter().any(|function| {
         matches!(function.result, ScalarType::Integer(kind) if kind.bits() > 64)
-            || function.parameters.iter().any(|param| matches!(param.ty.scalar(), ScalarType::Integer(kind) if kind.bits() > 64))
+            || function.parameters.iter().any(|param| matches!(param.ty.scalar(), Some(ScalarType::Integer(kind)) if kind.bits() > 64))
     }) {
         return Err(Error::Unintegrated("unrepresented linked integer ABI"));
     }
@@ -2034,7 +2106,8 @@ pub(crate) fn require_library_scalar_abi(functions: &[Function]) -> Result<(), E
 /// immediate native callers through the existing LLVM scalar library path.
 pub(crate) fn llvm_scalar_bodies(p: &check::collect::Program, functions: &[Function]) -> BTreeSet<def::LocalDefId> {
     let mut rust_abi: BTreeSet<_> = functions.iter().filter(|function| {
-        !function.overflow.is_empty() || function.receiver.is_some() || function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.borrowed() || param.ty.scalar().needs_llvm_abi())
+        !function.overflow.is_empty() || function.receiver.is_some() || function.result.needs_llvm_abi() || function.parameters.iter().any(|param| param.ty.borrowed()
+            || matches!(param.ty, InputType::Function { .. }) || param.ty.scalar().is_some_and(|s| s.needs_llvm_abi()))
     }).map(Function::definition).collect();
     // A library can import a narrow Rust ABI even when its own signatures
     // are wide. Select only actual callers, using their checked callee IDs.
@@ -2062,6 +2135,7 @@ pub(crate) fn llvm_scalar_bodies(p: &check::collect::Program, functions: &[Funct
 
 #[derive(Default)]
 struct BodyReads {
+    callbacks: Vec<usize>,
     transfers: BTreeSet<def::DiskDefId>,
     overflow: BTreeSet<&'static str>,
     expressions: BTreeSet<u32>,
@@ -2235,6 +2309,17 @@ fn expression(
             expression(p, body, *rhs, depth + 1, Position::Operand, reads)?;
         }
         ast::Expr::MethodCall { recv, generic_args, args, .. }
+            if generic_args.is_empty() && args.is_empty() && actual == Resolution::SliceQuery => {
+            // Only checked views of immutable literal storage. Every node
+            // still participates in expression ownership and invalidation.
+            let Some((view, expr, _)) = p.ast.byte_literal_view(*recv)
+                else { return Err(Error::Unintegrated("non-literal slice query")); };
+            if (view != *recv && !reads.expressions.insert(recv.0))
+                || !reads.expressions.insert(view.0) || !reads.expressions.insert(expr.0) {
+                return Err(Error::Unintegrated("unrepresented slice backing storage"));
+            }
+        }
+        ast::Expr::MethodCall { recv, generic_args, args, .. }
             if generic_args.is_empty() && (actual == Resolution::IntegerMethod(args.len())
                 || actual == Resolution::CeilingHalf && p.totality.get().is_some()) =>
         {
@@ -2265,6 +2350,19 @@ fn expression(
                 || !matches!(p.ast.exprs.get(callee.0 as usize), Some(ast::Expr::Path(path)) if path.len() == 1 && !path[0].has_args())
             {
                 return Err(Error::Unintegrated("indirect, generic or qualified call metadata"));
+            }
+            // A pointer parameter is an effectful input, never a local
+            // definition or evidence that the callback is pure.
+            if let (Some(Resolution::Parameter(slot)), Resolution::Indirect) = (body.expression(*callee), actual) {
+                let ty = p.fn_info(body.local()).params.get(slot).ok_or(Error::Failed("missing callback parameter"))?;
+                if !matches!(p.tys.kind(*ty), ty::TyKind::FnPtr(s) if p.tys.tys_of(p.tys.sig(s).value.inputs).len() == args.len())
+                    || p.totality.get().is_some() {
+                    return Err(Error::Unintegrated("callback signature or effect proof"));
+                }
+                reads.parameters.insert(slot);
+                reads.callbacks.push(slot);
+                for argument in args { expression(p, body, *argument, depth + 1, Position::Value, reads)?; }
+                return Ok(());
             }
             let function = match (body.expression(*callee), actual) {
                 (Some(Resolution::Function(function)), _) => function,

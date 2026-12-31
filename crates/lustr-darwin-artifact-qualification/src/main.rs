@@ -22,7 +22,7 @@ fn empty(sdk: &metadata::Sdk) -> Vec<u8> {
     let function = metadata::Function {
         module:None,receiver:None,definition:metadata::NativeId {krate:1,path:2},name:"answer".into(),
         name_span:span(name,name+6),span:span(source.find("pub fn").unwrap(),source.rfind('}').unwrap()+1),
-        public:true,docs:vec![],inline_never:false,const_body:None,
+        no_mangle:false,extern_c:false,public:true,docs:vec![],inline_never:false,const_body:None,
         parameters:vec![metadata::Parameter {name:"x".into(),span:span(parameter,parameter+1),
             ty:metadata::InputType::Value(metadata::ScalarType::Integer(metadata::IntegerType::U64))}],
         result:metadata::ScalarType::Integer(metadata::IntegerType::U64),calls:vec![],

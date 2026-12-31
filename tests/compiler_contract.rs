@@ -10444,3 +10444,165 @@ fn main() {
     assert_eq!(rejected.status.code(), Some(101));
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("a union field must implement Copy"));
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_c_functions_preserve_the_calling_convention_across_edits() {
+    let f = Fixture::new("abi-c-fns");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let oracle = std::env::var_os("LUSTR_TEST_ORACLE").expect("independent SDK");
+    let path = "model/src/lib.rs";
+    let provider = r#"#![no_std]
+pub extern "C" fn mask(n: u64) -> u64 { n ^ 19 }
+pub extern "C" fn join(a: i32, b: i32) -> i32 { a | b }
+"#;
+    let client = r#"fn apply(cb: extern "C" fn(u64) -> u64, x: u64) -> u64 { cb(x) }
+fn main() {
+    let cb: extern "C" fn(i32, i32) -> i32 = model::join;
+    println!("{} {}", apply(model::mask, 57), cb(-8, 3));
+}
+"#;
+    let exe = f.root.join("target/debug/calls");
+    for (phase, c) in [("initial", true), ("changed", false), ("restored", true)] {
+        let rust = |s: &str| s.replace("extern \"C\" ", "");
+        f.source(path, &if c { provider.to_owned() } else { rust(provider) });
+        let main = f.source("src/main.rs", &if c { client.to_owned() } else { rust(client) });
+        f.compare_library_readers(phase, "model", "model", &main, &exe, b"42 -5\n");
+        let check = f.succeeds(&format!("{phase}-provider"), f.native_cargo()
+            .args(["check", "--offline", "-p", "model", "--message-format=json"]));
+        let artifact = cargo_library_artifact(&check, "model", ".rmeta");
+        f.source("src/main.rs", &if c { rust(client) } else { client.to_owned() });
+        let mismatch = f.invoke(&format!("{phase}-mismatch"), f.native_cargo().args(["check", "--offline"]));
+        assert_eq!(mismatch.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("E0308"));
+        let mismatch = f.invoke(&format!("{phase}-sdk-mismatch"), Command::new(&oracle)
+            .current_dir(&f.root).env_remove("LD_LIBRARY_PATH").args(["--edition=2024", "--emit=metadata", "--extern"])
+            .arg(format!("model={}", artifact.display())).arg(&main));
+        assert!(!mismatch.status.success());
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("E0308"));
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_callback_abi_survives_library_edits() {
+    let f = Fixture::new("abi-callbacks");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let provider = r#"#![no_std]
+pub fn apply(call: extern "C" fn(u64) -> u64, value: u64) -> u64 { call(value) }
+pub fn combine(x: i32, f: extern "C" fn(i32, i32) -> i32, y: i32) -> i32 { f(x, y) }
+"#;
+    let client = r#"extern "C" fn mask(x: u64) -> u64 { x ^ 19 }
+extern "C" fn join(x: i32, y: i32) -> i32 { x | y }
+fn main() {
+    println!("{} {}", model::apply(mask, 57), model::combine(-8, join, 3));
+}
+"#;
+    let exe = f.root.join("target/debug/calls");
+    for (phase, c) in [("initial", true), ("changed", false), ("restored", true)] {
+        let adapt = |s: &str| if c { s.to_owned() } else { s.replace("extern \"C\" ", "") };
+        f.source("model/src/lib.rs", &adapt(provider));
+        if phase != "initial" {
+            let mismatch = f.invoke(&format!("{phase}-mismatch"), f.native_cargo().args(["check", "--offline"]));
+            assert_eq!(mismatch.status.code(), Some(101));
+            assert!(String::from_utf8_lossy(&mismatch.stderr).contains("E0308"));
+        }
+        let main = f.source("src/main.rs", &adapt(client));
+        f.compare_library_readers(phase, "model", "model", &main, &exe, b"42 -5\n");
+    }
+    // An unconstrained callback can carry effects even with an integer ABI.
+    let log = f.root.join("callback.jsonl");
+    let denied = f.invoke("pure", f.native_cargo().args(["check", "--offline", "-p", "model"])
+        .env("CARGO_ENCODED_RUSTFLAGS", "--lustr-verify=pure")
+        .env("CARGO_TARGET_DIR", f.root.join("checked")).env("LUSTR_PROOF_PATH", &log));
+    assert_eq!(denied.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("verification failed for pure contract: apply"));
+    assert!(!log.try_exists().unwrap() || std::fs::read(&log).unwrap().is_empty());
+
+    let plain = f.succeeds("no-debug", f.native_cargo().args(["run", "--offline", "--quiet"])
+        .env("CARGO_TARGET_DIR", f.root.join("plain")).env("CARGO_PROFILE_DEV_DEBUG", "0"));
+    assert_eq!(plain.stdout, b"42 -5\n");
+
+    f.source("model/src/lib.rs", r#"#![no_std]
+fn increment(i: u64) -> u64 { i + 1 }
+pub extern "C" fn forward(i: u64) -> u64 { increment(i) }
+"#);
+    let unwinding = f.invoke("overflow", f.native_cargo().args(["build", "--offline", "-p", "model"])
+        .env("CARGO_TARGET_DIR", f.root.join("unwinding")));
+    assert_eq!(unwinding.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&unwinding.stderr).contains("C boundary requires panic termination"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_symbol_names_follow_checked_export_attributes() {
+    let f = Fixture::new("abi-export");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "model/src/lib.rs";
+    let provider = r#"#![no_std]
+#[unsafe(no_mangle)]
+pub fn exported_mask(x: u64) -> u64 { x ^ 19 }
+#[unsafe(no_mangle)]
+pub extern "C" fn exported_union(x: i32, y: i32) -> i32 { x | y }
+"#;
+    let main = f.source("src/main.rs", r#"fn main() {
+    println!("{} {}", model::exported_mask(57), model::exported_union(-8, 3));
+}
+"#);
+    let exe = f.root.join("target/debug/calls");
+    for (phase, exposed) in [("initial", true), ("mangled", false), ("repair", true)] {
+        f.source(path, &if exposed { provider.to_owned() } else { provider.replace("#[unsafe(no_mangle)]", "") });
+        f.compare_library_readers(phase, "model", "model", &main, &exe, b"42 -5\n");
+        let output = f.succeeds(&format!("{phase}-artifact"), f.native_cargo()
+            .args(["build", "--offline", "--message-format=json", "-p", "model"]));
+        let lib = cargo_library_artifact(&output, "model", ".rlib");
+        let nm = f.succeeds(&format!("{phase}-nm"), Command::new("nm").args(["--defined-only", "-g"]).arg(lib));
+        for name in ["exported_mask", "exported_union"] {
+            let count = String::from_utf8_lossy(&nm.stdout).lines().filter(|line| line.split_whitespace().last() == Some(name)).count();
+            assert_eq!(count, usize::from(exposed), "{phase} {name}");
+        }
+    }
+    f.source(path, &format!("#![forbid(unsafe_code)]\n{provider}"));
+    let disallowed = f.invoke("forbidden", f.native_cargo().args(["check", "--offline", "-p", "model"]));
+    assert_eq!(disallowed.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&disallowed.stderr).contains("no_mangle"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_c_literal_views_preserve_raw_utf8_bytes_and_terminators() {
+    let f = Fixture::new("abi-c-bytes");
+    f.source("Cargo.toml", "[package]\nname='calls'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={path='model'}\n");
+    f.source("model/Cargo.toml", "[package]\nname='model'\nversion='0.1.0'\nedition='2024'\n");
+    let path = "model/src/lib.rs";
+    let provider = r##"#![no_std]
+pub fn size() -> usize { c"é\xff".to_bytes().len() }
+pub fn raw() -> usize { cr#"a\n"#.to_bytes_with_nul().len() }
+pub fn empty() -> bool { c"".to_bytes().is_empty() }
+"##;
+    let main = f.source("src/main.rs", r#"fn main() {
+    let bytes: &[u8] = c"中\xfe".to_bytes_with_nul();
+    println!("{} {} {} {} {} {}", model::size(), model::raw(), model::empty(), bytes[0], bytes[3], bytes[4]);
+}
+"#);
+    let exe = f.root.join("target/debug/calls");
+    for (phase, s, expected) in [
+        ("initial", "é", "3 4 true 228 254 0\n"),
+        ("edited", "q", "2 4 true 228 254 0\n"),
+        ("repair", "é", "3 4 true 228 254 0\n"),
+    ] {
+        f.source(path, &provider.replace("é", s));
+        f.compare_library_readers(phase, "model", "model", &main, &exe, expected.as_bytes());
+    }
+    f.source(path, &provider.replace("é", "\\x00"));
+    let rejected = f.invoke("nul", f.native_cargo().args(["check", "--offline", "-p", "model"]));
+    assert_eq!(rejected.status.code(), Some(101));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("C string"));
+}
