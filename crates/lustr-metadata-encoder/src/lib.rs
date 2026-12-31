@@ -104,14 +104,20 @@ pub struct Constant {
 }
 
 #[derive(Clone, Debug)]
-pub struct UnitVariant {
+pub struct EnumVariant {
+    pub constructor: Option<StructCtor>,
+    pub fields: Vec<RecordField>,
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
 }
 
+impl EnumVariant {
+    fn width(&self) -> usize { 1 + usize::from(self.constructor.is_some()) + self.fields.len() }
+}
+
 impl Record {
     fn width(&self) -> usize {
-        1 + usize::from(self.constructor.is_some()) + self.fields.len() + self.parameters.len() + self.variants.as_ref().map_or(0, |vs| 2 * vs.len())
+        1 + usize::from(self.constructor.is_some()) + self.fields.len() + self.parameters.len() + self.variants.as_ref().map_or(0, |vs| vs.iter().map(EnumVariant::width).sum())
     }
 }
 
@@ -187,12 +193,12 @@ fn valid_transfer(
     }
 }
 
-/// A public nominal definition. Some(variants) is a fieldless enum,
+/// A public nominal definition. Some(variants) is an enum,
 /// including an empty enum. Structs may also have a constructor value.
 #[derive(Clone, Debug)]
 pub struct Record {
     pub constructor: Option<StructCtor>,
-    pub variants: Option<Vec<UnitVariant>>,
+    pub variants: Option<Vec<EnumVariant>>,
     pub docs: Vec<DocComment>,
     pub definition: NamedDefinition,
     pub parameters: Vec<NamedDefinition>,
@@ -210,7 +216,7 @@ pub struct RecordField {
 
 #[path = "../../../compiler/native/src/driver/field_type.rs"]
 mod field_type;
-pub use field_type::{ConstantBits, FieldType, InputType, StructCtor, TraitSubject};
+pub use field_type::{ConstantBits, FieldType, InputType, StructCtor, TraitSubject, VariantDefinition};
 
 const MAX_FIELD_NODES: usize = 65_535;
 const MAX_FIELD_DEPTH: usize = 64;
@@ -726,7 +732,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
     }
     if !valid_fields(&input.records.iter().map(|record| (
-        record.parameters.len(), record.fields.iter().map(|field| &field.ty).collect(),
+        record.parameters.len(), record.fields.iter().chain(record.variants.iter().flatten().flat_map(|v| &v.fields)).map(|field| &field.ty).collect(),
     )).collect::<Vec<_>>()) {
         return Err(failure("unresolved, recursive or ill-formed record field types"));
     }
@@ -778,7 +784,7 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
         }
         if let Some(variants) = &record.variants {
             if !record.parameters.is_empty() || !record.fields.is_empty() {
-                return Err(failure("invalid unit enum declaration"));
+                return Err(failure("invalid enum declaration"));
             }
             for v in variants {
                 let variant = &v.definition;
@@ -786,6 +792,24 @@ fn validate(input: &Input<'_>, sdk: &Sdk, link: bool, projection: Option<&Projec
                 if !named_in(variant, file) || !field_names.insert(&variant.name)
                     || variant.span.lo < previous || variant.span.hi > item.span.hi {
                     return Err(failure("variant identity, span or order differs from its enum"));
+                }
+                if v.constructor == Some(StructCtor::Unit) && !v.fields.is_empty()
+                    || v.fields.len() > u16::MAX as usize {
+                    return Err(failure("invalid enum constructor shape"));
+                }
+                let mut keys = BTreeSet::new();
+                let mut after = variant.name_span.hi;
+                for (i, f) in v.fields.iter().enumerate() {
+                    let d = &f.definition;
+                    check_docs(&f.docs, after, d.name_span.lo, file)?;
+                    let valid = if v.constructor == Some(StructCtor::Tuple) {
+                        d.name == format!("{i}") && d.span.file == file && d.name_span.file == file
+                            && d.span.lo == d.name_span.lo && d.span.lo < d.name_span.hi && d.name_span.hi <= d.span.hi
+                    } else { named_in(d, file) };
+                    if !valid || !f.public || !keys.insert(&d.name) || d.span.lo < after || d.span.hi > variant.span.hi {
+                        return Err(failure("enum field identity, visibility or order changed"));
+                    }
+                    after = d.span.hi;
                 }
                 previous = variant.span.hi;
             }

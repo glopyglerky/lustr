@@ -17243,10 +17243,10 @@ index b929f7a5a0e948627add7f24d9ceab2bf9ec23eb..3d0437c07c485ce8f09d08b9bc60fe7a
      /// clear code 2, not a host build under a foreign name.
 diff --git a/src/driver/field_type.rs b/src/driver/field_type.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b44f68e5e96eb6999a24c28bc7bfe567d3e9379d
+index 0000000000000000000000000000000000000000..46353b3aa8394a838de6112d91a4f6fca98670cb
 --- /dev/null
 +++ b/src/driver/field_type.rs
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,102 @@
 +//! Checked, by-value field types shared by the native declaration and
 +//! metadata layers. Each supplies its own scalar identities. Record slots
 +//! always refer to the defining crate, never to a session-local AdtId.
@@ -17306,6 +17306,16 @@ index 0000000000000000000000000000000000000000..b44f68e5e96eb6999a24c28bc7bfe567
 +    Array(Box<FieldType>, u64),
 +    Parameter(u32),
 +    Record(u32, Vec<FieldType>),
++}
++
++/// Shared by borrowed metadata views and the retained native environment.
++/// Enum fields inherit the variant's visibility. Shape distinguishes unit,
++/// zero-field tuple and zero-field struct variants.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct VariantDefinition<N> {
++    pub name: N,
++    pub constructor: Option<StructCtor>,
++    pub fields: Vec<(N, FieldType)>,
 +}
 +
 +/// Validate a move from each argument into exactly one destination.
@@ -17593,7 +17603,7 @@ index bd3d7ac482d7f4eb3367e07afe41af095f72f11f..b2c9ef35aa131c1c79d7947f09d6b102
                  }
 diff --git a/src/driver/imports.rs b/src/driver/imports.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f5e0f712e47b63d3dcff71bb7047d1e73e588ae1
+index 0000000000000000000000000000000000000000..faae6e34b0e40f9daf467b2805a1e0d4d598a645
 --- /dev/null
 +++ b/src/driver/imports.rs
 @@ -0,0 +1,290 @@
@@ -17707,8 +17717,8 @@ index 0000000000000000000000000000000000000000..f5e0f712e47b63d3dcff71bb7047d1e7
 +#[derive(PartialEq, Eq)]
 +pub struct RecordDefinition {
 +    pub constructor: Option<StructCtor>,
-+    /// Unit enums keep their original variant order.
-+    pub variants: Option<Vec<String>>,
++    /// Variants and their fields retain the original declaration order.
++    pub variants: Option<Vec<VariantDefinition<String>>>,
 +    pub module: Option<(String, def::DefPathHash, bool)>,
 +    pub name: String,
 +    pub hash: def::DefPathHash,
@@ -17721,7 +17731,7 @@ index 0000000000000000000000000000000000000000..f5e0f712e47b63d3dcff71bb7047d1e7
 +
 +#[path = "field_type.rs"]
 +mod field_type;
-+pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, TraitSubject, linear_transfer};
++pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, TraitSubject, VariantDefinition, linear_transfer};
 +
 +/// A validated nongeneric receiver and an associated lifetime mapped to a
 +/// shared reference. A missing implementation is itself a fact.

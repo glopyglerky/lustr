@@ -59,6 +59,16 @@ pub enum FieldType {
     Record(u32, Vec<FieldType>),
 }
 
+/// Shared by borrowed metadata views and the retained native environment.
+/// Enum fields inherit the variant's visibility. Shape distinguishes unit,
+/// zero-field tuple and zero-field struct variants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantDefinition<N> {
+    pub name: N,
+    pub constructor: Option<StructCtor>,
+    pub fields: Vec<(N, FieldType)>,
+}
+
 /// Validate a move from each argument into exactly one destination.
 /// The inverse stores destination + 1 so zero means unassigned.
 pub fn linear_transfer(moves: &[u32], arity: usize) -> bool

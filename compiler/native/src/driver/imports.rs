@@ -108,8 +108,8 @@ pub struct TransferDefinition {
 #[derive(PartialEq, Eq)]
 pub struct RecordDefinition {
     pub constructor: Option<StructCtor>,
-    /// Unit enums keep their original variant order.
-    pub variants: Option<Vec<String>>,
+    /// Variants and their fields retain the original declaration order.
+    pub variants: Option<Vec<VariantDefinition<String>>>,
     pub module: Option<(String, def::DefPathHash, bool)>,
     pub name: String,
     pub hash: def::DefPathHash,
@@ -122,7 +122,7 @@ pub struct RecordDefinition {
 
 #[path = "field_type.rs"]
 mod field_type;
-pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, TraitSubject, linear_transfer};
+pub use field_type::{ConstantBits, FieldType, InputType, MAX_CONSTANT_ELEMENTS, StructCtor, TraitSubject, VariantDefinition, linear_transfer};
 
 /// A validated nongeneric receiver and an associated lifetime mapped to a
 /// shared reference. A missing implementation is itself a fact.

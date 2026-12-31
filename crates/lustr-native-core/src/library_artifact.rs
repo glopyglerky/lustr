@@ -371,23 +371,23 @@ fn mapped_traits(types: Option<&Types>) -> Vec<metadata::Trait> {
 
 fn mapped_records(types: Option<&Types>) -> Vec<metadata::Record> {
     let Some(Types::Items { records, .. }) = types else { return Vec::new(); };
+    let constructor = |c| match c {
+        crate::driver::imports::StructCtor::Tuple => metadata::StructCtor::Tuple,
+        crate::driver::imports::StructCtor::Unit => metadata::StructCtor::Unit,
+    };
+    let field = |f: &crate::driver::library::completion::RecordField| metadata::RecordField {
+        definition: definition(&f.definition), docs: mapped_docs(&f.docs), public: f.public, ty: mapped_field(&f.ty),
+    };
     records.iter().map(|record| metadata::Record {
-        constructor: record.constructor.map(|c| match c {
-            crate::driver::imports::StructCtor::Tuple => metadata::StructCtor::Tuple,
-            crate::driver::imports::StructCtor::Unit => metadata::StructCtor::Unit,
-        }),
+        constructor: record.constructor.map(constructor),
         definition: definition(&record.definition),
         parameters: record.parameters.iter().map(definition).collect(),
         docs: mapped_docs(&record.docs),
-        variants: record.variants.as_ref().map(|vs| vs.iter().map(|v| metadata::UnitVariant {
+        variants: record.variants.as_ref().map(|vs| vs.iter().map(|v| metadata::EnumVariant {
+            constructor: v.constructor.map(constructor), fields: v.fields.iter().map(field).collect(),
             definition: definition(&v.definition), docs: mapped_docs(&v.docs),
         }).collect()),
-        fields: record.fields.iter().map(|field| metadata::RecordField {
-            definition: definition(&field.definition),
-            docs: mapped_docs(&field.docs),
-            public: field.public,
-            ty: mapped_field(&field.ty),
-        }).collect(),
+        fields: record.fields.iter().map(field).collect(),
     }).collect()
 }
 

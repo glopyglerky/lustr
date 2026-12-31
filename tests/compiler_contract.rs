@@ -9826,3 +9826,77 @@ fn main() {
         assert!(stderr.contains(code), "{stderr}");
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+#[ignore = "requires LUSTR_TEST_PACKAGE, LUSTR_TEST_OUTPUT and independent LUSTR_TEST_ORACLE"]
+fn cargo_native_enum_payloads_keep_variant_fields_and_constructor_mir() {
+    let f = Fixture::new("enum-payloads");
+    f.source("Cargo.toml", "[package]\nname='client'\nversion='0.1.0'\nedition='2024'\n[workspace]\n[dependencies]\nmodel={package='policy',path='policy'}\n");
+    f.source("policy/Cargo.toml", "[package]\nname='policy'\nversion='0.1.0'\nedition='2024'\n");
+    f.source("policy/src/lib.rs", "#![no_std]\nmod decision;\npub use decision::Choice;\npub struct Request { pub site: decision::Choice }\n");
+    let path = "policy/src/decision.rs";
+    let initial = "pub enum Choice { None, Local(u64, u32), Peer { size: u64, ready: bool } }\n";
+    f.source(path, initial);
+    let src = r#"use model::Choice;
+fn cost(kind: Choice) -> u64 {
+    match kind {
+        Choice::None => 0,
+        Choice::Local(bytes, count) => bytes + count as u64,
+        Choice::Peer { size, ready } => if ready { size } else { 0 },
+    }
+}
+fn main() {
+    let request = model::Request { site: Choice::Peer { size: 42, ready: true } };
+    println!("{} {} {}", cost(request.site), cost(Choice::Local(30, 11)), cost(Choice::None));
+}
+"#;
+    let main = f.source("src/main.rs", src);
+    let binary = f.root.join("target/debug/client");
+    f.compare_library_readers("initial", "policy", "model", &main, &binary, b"42 41 0\n");
+    // A call expression can bypass the constructor body. Force the SDK
+    // to evaluate the constant and reify a real function pointer too.
+    let sdk = std::env::var_os("LUSTR_TEST_ORACLE").unwrap();
+    let archive = std::fs::read_to_string(f.root.join("initial-build.stdout")).unwrap().lines().find_map(|line| {
+        let item: serde_json::Value = serde_json::from_str(line).ok()?;
+        if item["reason"] != "compiler-artifact" || item["target"]["name"] != "policy" { return None; }
+        item["filenames"].as_array()?.iter().filter_map(|v| v.as_str()).find(|p| p.ends_with(".rlib")).map(PathBuf::from)
+    }).expect("provider archive");
+    let ctor = f.source("ctor.rs", r#"use model::Choice;
+const SITE: Choice = Choice::Local(22, 3);
+fn main() {
+    let new: fn(u64, u32) -> Choice = std::hint::black_box(Choice::Local);
+    assert!(matches!(new(42, 5), Choice::Local(42, 5)));
+    assert!(matches!(SITE, Choice::Local(22, 3)));
+}
+"#);
+    let exe = f.root.join("sdk-constructor");
+    let mut reify = Command::new(&sdk);
+    reify.current_dir(&f.root).env_remove("LD_LIBRARY_PATH")
+        .args(["--edition=2024", "--extern"]).arg(format!("model={}", archive.display()));
+    let metadata = archive.with_extension("rmeta");
+    if metadata.is_file() { reify.arg("--extern").arg(format!("model={}", metadata.display())); }
+    f.succeeds("reify", reify.arg(ctor).arg("-o").arg(&exe));
+    f.succeeds("reify-run", &mut Command::new(exe));
+    f.source(path, "pub enum Choice { Peer { ready: bool, size: u64 }, None, Local(u64, u32) }\n");
+    f.compare_library_readers("reordered", "policy", "model", &main, &binary, b"42 41 0\n");
+    for (label, bad) in [
+        ("arity", src.replace("30, 11", "30")),
+        ("field", src.replace("size: 42", "bytes: 42")),
+        ("type", src.replace("ready: true", "ready: 1u64")),
+    ] {
+        f.source("src/main.rs", &bad);
+        for op in ["check", "build"] {
+            let rejected = f.invoke(&format!("{label}-{op}"), f.native_cargo().args([op, "--offline"]));
+            let err = String::from_utf8_lossy(&rejected.stderr);
+            assert_eq!(rejected.status.code(), Some(101), "{err}");
+            assert!(err.contains("src/main.rs") && !err.contains("panicked"), "{err}");
+        }
+    }
+    f.source("src/main.rs", src);
+    f.source(path, &initial.replace("u32", "bool"));
+    let stale = f.invoke("field-change", f.native_cargo().args(["check","--offline"]));
+    assert!(!stale.status.success() && String::from_utf8_lossy(&stale.stderr).contains("src/main.rs"));
+    f.source(path, initial);
+    f.compare_library_readers("repaired", "policy", "model", &main, &binary, b"42 41 0\n");
+}

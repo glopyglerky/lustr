@@ -237,7 +237,7 @@ pub struct ScalarFunction<'a> {
 #[derive(Debug)]
 pub struct RecordDefinition<'a> {
     pub constructor: Option<crate::StructCtor>,
-    pub variants: Option<Vec<&'a str>>,
+    pub variants: Option<Vec<crate::VariantDefinition<&'a str>>>,
     pub module: Option<(&'a str, u64, bool)>,
     pub name: &'a str,
     pub path_hash: u64,
@@ -1082,7 +1082,8 @@ fn read_scalar_index<'a>(mut krate: IndexedCrate<'a>, sdk: &Sdk) -> Option<Scala
     (data_items == 0 || !functions.is_empty() || data_items == leaf_count).then_some(())?;
     if ordinals.values().any(|set| set.iter().copied().ne(0..set.len() as u32)) { return None; }
     crate::valid_fields(&records.iter().map(|record| (
-        record.parameters.len(), record.fields.iter().map(|(_, ty, _)| ty).collect(),
+        record.parameters.len(), record.fields.iter().map(|(_, ty, _)| ty)
+            .chain(record.variants.iter().flatten().flat_map(|v| v.fields.iter().map(|(_, ty)| ty))).collect(),
     )).collect::<Vec<_>>()).then_some(())?;
     krate.identity.code_free = data_items == leaf_count && records.iter().all(|r| r.methods.is_empty())
         && krate.identity.traits.iter().all(|t| t.implementations.is_empty() || t.methods.is_empty());
@@ -1388,62 +1389,123 @@ impl<'a> FieldReader<'_, 'a> {
 /// The caller has already read TyKind::Adt and the owning DefId.
 fn read_enum_type(krate: &IndexedCrate<'_>, index: usize, ty: &mut Read<'_>) -> Option<()> {
     let (at, count) = krate.array("module_children_non_reexports", index)?;
-    (count <= 65_535 && count % 2 == 0 && ty.leb()? == count / 2).then_some(())?;
+    let n = ty.leb()?;
+    (count <= 65_535 && n <= count && count <= 2 * n).then_some(())?;
     let mut ids = Read::new(krate.data, at);
-    for slot in 0..count / 2 {
+    let mut left = count;
+    let mut remaining = 65_535usize;
+    for slot in 0..n {
         let variant = ids.leb()?;
-        let ctor = ids.leb()?;
-        (ty.local_def()? == variant && ty.take(2)? == [1, 1] && ty.local_def()? == ctor
+        let ctor = variant_ctor(krate, variant, slot)?;
+        left = left.checked_sub(1 + usize::from(ctor.is_some()))?;
+        if let Some((_, id)) = ctor { (ids.leb()? == id).then_some(())?; }
+        let (pos, len) = krate.array("associated_item_or_field_def_ids", variant)?;
+        remaining = remaining.checked_sub(len)?;
+        (ty.local_def()? == variant && inline_ctor(ty, ctor)?
             && ty.symbol()? == krate.type_name(variant, index)? && ty.byte()? == 1
-            && ty.leb()? == slot && ty.take(3)? == [0, 0, 0]).then_some(())?;
+            && ty.leb()? == slot && ty.leb()? == len).then_some(())?;
+        let mut fields = Read::new(krate.data, pos);
+        for _ in 0..len {
+            let field = fields.leb()?;
+            let mut key = krate.record("def_keys", field)?;
+            (key.byte()? == 1 && key.leb()? == variant && key.byte()? == 6
+                && ty.local_def()? == field && ty.symbol()? == key.symbol()? && key.leb()? == 0
+                && ty.field_access(krate, field, variant)?).then_some(())?;
+        }
+        (ty.take(2)? == [0, 0]).then_some(())?;
     }
-    (ty.take(2)? == [1, 0] && ty.take(13)? == krate.record("repr_options", index)?.take(13)?
+    (left == 0 && ty.take(2)? == [1, 0] && ty.take(13)? == krate.record("repr_options", index)?.take(13)?
         && ty.leb()? == 0).then_some(())
 }
 
 fn enum_members<'a>(
     krate: &IndexedCrate<'a>, index: usize, indices: &mut BTreeSet<usize>, hash: u64,
-) -> Option<Vec<&'a str>> {
+    reader: &mut FieldReader<'_, 'a>,
+) -> Option<Vec<crate::VariantDefinition<&'a str>>> {
     let (at, count) = krate.array("module_children_non_reexports", index)?;
-    (count % 2 == 0 && indices.len().checked_add(count)? <= 65_535).then_some(())?;
+    (indices.len().checked_add(count)? <= 65_535).then_some(())?;
     let mut ids = Read::new(krate.data, at);
-    let mut variants = Vec::with_capacity(count / 2);
+    let mut variants = Vec::new();
     let mut names = BTreeSet::new();
     let ty = krate.position("type_of", index)?;
     krate.record("type_of", index)?.decode_abbreviated(|value| {
         (value.byte()? == 5 && value.local_def()? == index).then_some(())?;
         read_enum_type(krate, index, value)
     })?;
-    for slot in 0..count / 2 {
+    let mut left = count;
+    while left != 0 {
+        let slot = variants.len();
         let variant = ids.leb()?;
-        let ctor = ids.leb()?;
+        let ctor = variant_ctor(krate, variant, slot)?;
+        left = left.checked_sub(1 + usize::from(ctor.is_some()))?;
         let name = krate.type_name(variant, index)?;
         let path = crate::identity::type_path_hash(hash, name);
-        let mut key = krate.record("def_keys", ctor)?;
-        let mut data = krate.record("variant_data", variant)?;
-        (names.insert(name) && key.byte()? == 1 && key.leb()? == variant && key.take(2)? == [11, 0]
-            && data.leb()? == slot && data.byte()? == 1 && data.leb()? == slot
-            && data.take(2)? == [1, 1] && data.leb()? == ctor && data.byte()? == 0
-            && krate.array("associated_item_or_field_def_ids", variant)?.1 == 0
-            && krate.array("attributes", ctor)?.1 == 0).then_some(())?;
+        (names.insert(name) && krate.position("type_of", variant)? == ty).then_some(())?;
         read_doc_comments(krate, variant)?;
-        for (id, kind, expected) in [(variant, 5, path), (ctor, 39, crate::identity::unit_constructor_hash(path))] {
+        let child = ctor.map(|(kind, id)| (id, 38 + kind as u8, crate::identity::unit_constructor_hash(path)));
+        for (id, kind, expected) in core::iter::once((variant, 5, path)).chain(child) {
             (id != 0 && indices.insert(id) && krate.value::<1>("def_kind", id)? == [kind]
                 && krate.position("def_ident_span", id)? != 0 && krate.position("def_span", id)? != 0
                 && krate.value("def_path_hashes", id)? == expected.to_le_bytes()
-                && krate.record("visibility", id)?.byte()? == 0 && krate.position("type_of", id)? == ty
+                && krate.record("visibility", id)?.byte()? == 0
                 && krate.record("generics_of", id)?.take(7)? == [0; 7]
                 && krate.record("explicit_clauses_of", id)?.take(2)? == [0; 2]).then_some(())?;
         }
-        variants.push(name);
+        let (pos, len) = krate.array("associated_item_or_field_def_ids", variant)?;
+        (indices.len().checked_add(len)? <= 65_535).then_some(())?;
+        let mut children = Read::new(krate.data, pos);
+        let mut fields = Vec::with_capacity(len);
+        let mut keys = BTreeSet::new();
+        for i in 0..len {
+            let field = children.leb()?;
+            (field != 0 && indices.insert(field) && krate.value::<1>("def_kind", field)? == [22]).then_some(())?;
+            let mut key = krate.record("def_keys", field)?;
+            (key.byte()? == 1 && key.leb()? == variant && key.byte()? == 6).then_some(())?;
+            let label = key.symbol()?;
+            let named = match ctor {
+                Some((crate::StructCtor::Tuple, _)) => label == alloc::format!("{i}"),
+                Some((crate::StructCtor::Unit, _)) => false,
+                None => valid_identifier(label),
+            };
+            let mut generics = krate.record("generics_of", field)?;
+            let mut clauses = krate.record("explicit_clauses_of", field)?;
+            (named && keys.insert(label) && key.leb()? == 0
+                && krate.value("def_path_hashes", field)? == crate::identity::function_path_hash(path, label).to_le_bytes()
+                && krate.value::<1>("safety", field)? == [1]
+                && krate.record("mut_restriction", field)?.byte()? == 0 && krate.position("default_fields", field)? == 0
+                && generics.byte()? == 1 && generics.local_def()? == index && generics.take(6)? == [0; 6]
+                && clauses.byte()? == 1 && clauses.local_def()? == index && clauses.leb()? == 0).then_some(())?;
+            read_doc_comments(krate, field)?;
+            fields.push((label, reader.read(&mut krate.record("type_of", field)?, &[], 0)?));
+        }
+        if let Some((kind, id)) = ctor {
+            let mut key = krate.record("def_keys", id)?;
+            (ids.leb()? == id && key.byte()? == 1 && key.leb()? == variant && key.take(2)? == [11, 0]
+                && krate.array("attributes", id)?.1 == 0).then_some(())?;
+            if kind == crate::StructCtor::Unit {
+                (len == 0 && krate.position("type_of", id)? == ty).then_some(())?;
+            } else {
+                (krate.position("fn_sig", id)? == krate.position("fn_sig", variant)?
+                    && krate.value::<1>("constness", id)? == [0]
+                    && krate.record("promoted_mir", id)?.leb()? == 0).then_some(())?;
+                let (args, output, moves) = read_move_body(krate, id, &[], reader, Some(slot))?;
+                (args.iter().eq(fields.iter().map(|f| &f.1)) && moves.into_iter().eq(0..len as u32)
+                    && output == crate::FieldType::Record(reader.slots.get(&index)?.0, Vec::new())).then_some(())?;
+            }
+        }
+        variants.push(crate::VariantDefinition { name, fields, constructor: ctor.map(|c| c.0) });
     }
     Some(variants)
 }
 
 /// The variant query and each inline AdtDef must agree on constructor kind and owner.
 fn struct_ctor(krate: &IndexedCrate<'_>, index: usize) -> Option<Option<(crate::StructCtor, usize)>> {
+    variant_ctor(krate, index, 0)
+}
+
+fn variant_ctor(krate: &IndexedCrate<'_>, index: usize, slot: usize) -> Option<Option<(crate::StructCtor, usize)>> {
     let mut variant = krate.record("variant_data", index)?;
-    (variant.take(3)? == [0, 1, 0]).then_some(())?;
+    (variant.leb()? == slot && variant.byte()? == 1 && variant.leb()? == slot).then_some(())?;
     let ctor = match variant.byte()? {
         0 => None,
         1 => {
@@ -1491,7 +1553,7 @@ fn read_record<'a>(
         (parameters.is_empty() && krate.array("inherent_impls", index)?.1 == 0
             && krate.array("module_children_reexports", index)?.1 == 0
             && krate.array("ambig_module_children", index)?.1 == 0).then_some(())?;
-        let variants = enum_members(krate, index, indices, path_hash)?;
+        let variants = enum_members(krate, index, indices, path_hash, reader)?;
         return Some(RecordDefinition {
             module: module.map(|(_, name, hash, public)| (name, hash, public)),
             name, path_hash, parameters, constructor: None, variants: Some(variants), fields: Vec::new(), methods: Vec::new(),
@@ -1564,7 +1626,7 @@ fn read_record<'a>(
                 (krate.position("fn_sig", id)? == krate.position("fn_sig", index)?
                     && krate.value::<1>("constness", id)? == [0]
                     && krate.record("promoted_mir", id)?.leb()? == 0).then_some(())?;
-                let (args, output, moves) = read_move_body(krate, id, &parameters, reader, true)?;
+                let (args, output, moves) = read_move_body(krate, id, &parameters, reader, Some(0))?;
                 let owner = reader.slots.get(&index)?.0;
                 (args.len() == count && args.iter().eq(fields.iter().map(|f| &f.1))
                     && moves.into_iter().eq(0..count as u32)
@@ -1646,14 +1708,15 @@ fn read_transfer<'a>(
     ).then_some(())?;
     read_doc_comments(krate, index)?;
     let parameters = type_parameters(krate, index, path_hash, indices, sdk, false)?;
-    let (inputs, output, moves) = read_move_body(krate, index, &parameters, fields, false)?;
+    let (inputs, output, moves) = read_move_body(krate, index, &parameters, fields, None)?;
     Some(TransferDefinition { module: module.map(|(_, name, hash, public)| (name, hash, public)),
         name, path_hash, parameters, inputs, output, moves })
 }
 
 fn read_move_body<'a>(
-    krate: &IndexedCrate<'a>, index: usize, parameters: &[&str], fields: &mut FieldReader<'_, 'a>, ctor: bool,
+    krate: &IndexedCrate<'a>, index: usize, parameters: &[&str], fields: &mut FieldReader<'_, 'a>, constructor: Option<usize>,
 ) -> Option<(Vec<crate::FieldType>, crate::FieldType, Vec<u32>)> {
+    let ctor = constructor.is_some();
     fn info(r: &mut Read<'_>) -> Option<()> {
         r.skip_span()?;
         (r.leb()? == 0).then_some(())
@@ -1691,7 +1754,7 @@ fn read_move_body<'a>(
                 }
                 crate::FieldType::Record(slot, args) => {
                     (r.take(2)? == [9, 2] && fields.slots.get(&r.local_def()?)?.0 == *slot
-                        && r.leb()? == 0 && r.leb()? == args.len()).then_some(())?;
+                        && r.leb()? == constructor.unwrap_or(0) && r.leb()? == args.len()).then_some(())?;
                     for arg in args {
                         (r.byte()? == 1 && &fields.read(&mut r, parameters, 0)? == arg).then_some(())?;
                     }

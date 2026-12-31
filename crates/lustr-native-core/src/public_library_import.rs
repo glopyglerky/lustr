@@ -9,7 +9,7 @@ use crate::{
     diag::{Diag, Span},
     driver,
     driver::graph::Namespace,
-    driver::imports::{CargoDefinitions, FieldType, InputType, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType, StructCtor, TraitSubject},
+    driver::imports::{CargoDefinitions, FieldType, InputType, ProjectionDefinition, RecordDefinition, ScalarFunction, ScalarType, StructCtor, TraitSubject, VariantDefinition},
     intern::{Interner, Sym},
     protocol::ExternMetadata,
     resolve::imports::{Bind, DefInfo, ExternInfo, InsertOut, ResKind, ResolvedTables, Target, VisKind},
@@ -19,8 +19,8 @@ use lustr_metadata_encoder::{IntegerType, Sdk, PublicKind, read_cargo_crate};
 
 use super::{Installed, Stamp, metadata_query::MetadataReader, stamp};
 
-fn struct_shape(record: &RecordDefinition) -> collect::VariantShape {
-    match record.constructor {
+fn shape(constructor: Option<StructCtor>) -> collect::VariantShape {
+    match constructor {
         Some(StructCtor::Unit) => collect::VariantShape::Unit,
         Some(StructCtor::Tuple) => collect::VariantShape::Tuple,
         None => collect::VariantShape::Named,
@@ -245,13 +245,17 @@ impl Import {
             name: dep.name.into(), svh: dep.svh, suffix: dep.filename_suffix.into(),
         }).collect();
         let code_free = projection.as_ref().map_or(leaf.code_free, |item| item.code_free);
+        let constructor = |c| match c {
+            lustr_metadata_encoder::StructCtor::Tuple => StructCtor::Tuple,
+            lustr_metadata_encoder::StructCtor::Unit => StructCtor::Unit,
+        };
         let records = leaf.records.iter().map(|record| RecordDefinition {
-            constructor: record.constructor.map(|c| match c {
-                lustr_metadata_encoder::StructCtor::Tuple => StructCtor::Tuple,
-                lustr_metadata_encoder::StructCtor::Unit => StructCtor::Unit,
-            }),
+            constructor: record.constructor.map(constructor),
             module: record.module.map(|(name, hash, public)| (name.to_owned(), def::DefPathHash(hash), public)),
-            variants: record.variants.as_ref().map(|vs| vs.iter().map(|v| (*v).into()).collect()),
+            variants: record.variants.as_ref().map(|vs| vs.iter().map(|v| VariantDefinition {
+                name: v.name.into(), constructor: v.constructor.map(constructor),
+                fields: v.fields.iter().map(|(name, ty)| ((*name).into(), native_field(ty))).collect(),
+            }).collect()),
             name: record.name.into(),
             hash: def::DefPathHash(record.path_hash),
             methods: record.methods.iter().map(|method| ScalarFunction {
@@ -515,14 +519,18 @@ impl Import {
             span: Span::default(),
             derive_bounds: Vec::new(),
         }).collect();
-        let variants = if let Some(names) = &record.variants {
-            names.iter().enumerate().map(|(slot, name)| collect::Variant {
-                name: program.interner.intern(name), shape: collect::VariantShape::Unit,
-                fields: Vec::new(), disc: slot as i128, non_exhaustive: false,
-            }).collect()
+        let variants = if let Some(variants) = &record.variants {
+            variants.iter().enumerate().map(|(slot, v)| collect::Variant {
+                name: program.interner.intern(&v.name), shape: shape(v.constructor),
+                fields: v.fields.iter().map(|(name, ty)| collect::Field {
+                    name: program.interner.intern(name), ty: self.field_ty(&mut program.tys, ty),
+                    span: Span::default(), derive_bounds: Vec::new(),
+                }).collect(),
+                disc: slot as i128, non_exhaustive: false,
+            }).collect::<Vec<_>>()
         } else {
             vec![collect::Variant {
-                name: info.flat, shape: struct_shape(record), fields, disc: 0, non_exhaustive: false,
+                name: info.flat, shape: shape(record.constructor), fields, disc: 0, non_exhaustive: false,
             }]
         };
         program.regions.adt_fields.insert(def, variants.iter().map(|v| v.fields.iter().map(|field| field.ty).collect()).collect());
@@ -661,7 +669,7 @@ impl Import {
         for record in &self.facts.records {
             let id = def::DefId { krate: self.facts.index, hash: record.hash };
             if let Some(variants) = &record.variants {
-                let names = variants.iter().map(|name| interner.intern(name)).collect();
+                let names = variants.iter().map(|v| interner.intern(&v.name)).collect();
                 if tables.variants.insert(id, names).is_some() {
                     return Err(Self::failure("extern enum variants conflict with an existing binding"));
                 }
@@ -1021,13 +1029,16 @@ impl driver::imports::Definitions for Import {
             {
                 return Err("checked extern type identity or representation changed".into());
             }
-            if let Some(names) = &record.variants {
+            if let Some(variants) = &record.variants {
                 if !record.fields.is_empty() || !record.parameters.is_empty() || !record.methods.is_empty()
-                    || adt.variants.len() != names.len()
+                    || adt.variants.len() != variants.len()
                     || tables.variants.get(&def).is_none_or(|vs| vs.iter().copied().ne(adt.variants.iter().map(|v| v.name)))
-                    || adt.variants.iter().zip(names).enumerate().any(|(slot, (variant, name))|
-                        program.interner.get(variant.name) != name || variant.disc != slot as i128
-                            || variant.shape != collect::VariantShape::Unit || !variant.fields.is_empty() || variant.non_exhaustive)
+                    || adt.variants.iter().zip(variants).enumerate().any(|(slot, (variant, v))|
+                        program.interner.get(variant.name) != v.name || variant.disc != slot as i128
+                            || variant.shape != shape(v.constructor) || variant.non_exhaustive
+                            || variant.fields.len() != v.fields.len()
+                            || variant.fields.iter().zip(&v.fields).any(|(f, (name, ty))|
+                                program.interner.get(f.name) != name || !self.matches_field(&program.tys, f.ty, ty)))
                 {
                     return Err("checked extern enum variants changed".into());
                 }
@@ -1043,7 +1054,7 @@ impl driver::imports::Definitions for Import {
                 (Some(StructCtor::Unit), None, None) => record.fields.is_empty(),
                 _ => false,
             };
-            if !valid_access || variant.shape != struct_shape(record)
+            if !valid_access || variant.shape != shape(record.constructor)
                 || record.constructor.is_some() && tables.flat[1].get(&info.flat) != Some(&def)
                 || variant.fields.len() != record.fields.len()
                 || variant.fields.iter().zip(&record.fields).enumerate().any(|(slot, (field, (name, ty, public)))| {

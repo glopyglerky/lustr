@@ -370,7 +370,9 @@ pub(crate) enum ExportTarget {
     ImportedItem(def::DiskDefId),
 }
 
-pub(crate) struct UnitVariant {
+pub(crate) struct EnumVariant {
+    pub constructor: Option<StructCtor>,
+    pub fields: Vec<RecordField>,
     pub definition: NamedDefinition,
     pub docs: Vec<DocComment>,
 }
@@ -379,7 +381,7 @@ pub(crate) struct UnitVariant {
 /// them. For an enum the variants are stored in discriminant order.
 pub(crate) struct Record {
     pub constructor: Option<StructCtor>,
-    pub variants: Option<Vec<UnitVariant>>,
+    pub variants: Option<Vec<EnumVariant>>,
     pub id: def::DefId,
     pub definition: NamedDefinition,
     pub parameters: Vec<NamedDefinition>,
@@ -596,7 +598,7 @@ pub(crate) fn complete_types(
     }
     let records = inventory.nominals.items(p).map(|item| match &item.kind {
         ast::ItemKind::Struct(record) => complete_record(p, map, item, record, &slots),
-        ast::ItemKind::Enum(enumeration) => complete_enum(p, map, item, enumeration),
+        ast::ItemKind::Enum(enumeration) => complete_enum(p, map, item, enumeration, &slots),
         _ => unreachable!(),
     }).collect::<Result<Vec<_>, _>>()?;
     let mut aliases = Vec::new();
@@ -849,9 +851,10 @@ pub(crate) fn complete_types(
 /// The type always comes from the collected field, never its spelling.
 fn complete_enum(
     p: &check::collect::Program, map: &diag::SourceMap, item: &ast::Item, source: &ast::EnumDef,
+    slots: &BTreeMap<def::DefId, u32>,
 ) -> Result<Record, Error> {
     use crate::resolve::imports::VisKind;
-    let unsupported = Error::Unintegrated("enum requires explicit discriminants, payloads or additional obligations");
+    let unsupported = Error::Unintegrated("enum has unrepresented discriminants, fields or additional obligations");
     let mismatch = || Error::Failed("enum differs from its checked variants or module");
     let token = source.name_span;
     let file = token.file;
@@ -883,15 +886,45 @@ fn complete_enum(
     let mut variants = Vec::with_capacity(source.variants.len());
     for (slot, (v, checked)) in source.variants.iter().zip(&adt.variants).enumerate() {
         let name = p.interner.get(v.name);
-        if !matches!(v.fields, ast::VariantFields::Unit) || v.discriminant.is_some()
-            || checked.non_exhaustive || !nominal(name) || v.span.file != file || v.span.ctxt != diag::CtxtId::ROOT {
+        use check::collect::VariantShape;
+        let (written, shape, constructor) = match &v.fields {
+            ast::VariantFields::Struct(fs) => (fs.as_slice(), VariantShape::Named, None),
+            ast::VariantFields::Tuple(fs) => (fs.as_slice(), VariantShape::Tuple, Some(StructCtor::Tuple)),
+            ast::VariantFields::Unit => (&[][..], VariantShape::Unit, Some(StructCtor::Unit)),
+        };
+        if v.discriminant.is_some() || checked.non_exhaustive || !nominal(name)
+            || v.span.file != file || v.span.ctxt != diag::CtxtId::ROOT {
             return Err(unsupported);
         }
-        if checked.name != v.name || checked.shape != check::collect::VariantShape::Unit
-            || !checked.fields.is_empty() || checked.disc != slot as i128 { return Err(mismatch()); }
+        if checked.name != v.name || checked.shape != shape
+            || checked.fields.len() != written.len() || checked.disc != slot as i128 { return Err(mismatch()); }
         let docs = v.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
-        variants.push(UnitVariant {
-            definition: NamedDefinition { name: name.into(), span: v.span, name_span: v.span }, docs,
+        let mut fields = Vec::with_capacity(written.len());
+        let mut span = v.span;
+        for (index, (field, actual)) in written.iter().zip(&checked.fields).enumerate() {
+            let key = p.interner.get(actual.name);
+            if shape == VariantShape::Tuple {
+                if key != index.to_string() { return Err(mismatch()); }
+            } else {
+                if actual.name != field.name { return Err(mismatch()); }
+                if !snake_case(key) { return Err(unsupported); }
+            }
+            if field.vis != ast::Vis::Private || field.span.ctxt != diag::CtxtId::ROOT
+                || actual.span.ctxt != diag::CtxtId::ROOT { return Err(unsupported); }
+            if actual.span != p.ast.ty_span(field.ty) || field.span.file != file || actual.span.file != file {
+                return Err(mismatch());
+            }
+            let docs = field.attrs.iter().map(|attr| doc_comment(p, map, file, attr)).collect::<Result<_, _>>()?;
+            let ty = record_field(p, actual.ty, slots, 0, &mut BTreeSet::new(), 0)?;
+            span.hi = actual.span.hi;
+            fields.push(RecordField {
+                definition: NamedDefinition { name: key.into(), name_span: field.span,
+                    span: diag::Span { hi: actual.span.hi, ..field.span } },
+                docs, public: true, ty,
+            });
+        }
+        variants.push(EnumVariant {
+            definition: NamedDefinition { name: name.into(), span, name_span: v.span }, docs, constructor, fields,
         });
     }
     Ok(Record {
