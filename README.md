@@ -79,6 +79,14 @@ could be faster on fresh builds. For [edited builds](docs/compiler-set/evidence/
 the ratios were 1.282× and 7.237×. Replay this sample with the same
 command and revision 5cadcf02.
 
+On [f27bb8d4](https://github.com/glopyglerky/lustr/commit/f27bb8d4794b28e7c8addc7b5d8cc6e169971f92),
+the [fresh build](docs/compiler-set/evidence/native-verification-20261227/direct-cold-f27bb8d4.json)
+ratios were 0.966× against Lust and 1.223× against rustc.
+The [edited build](docs/compiler-set/evidence/native-verification-20261227/direct-warm-f27bb8d4.json)
+ratios were 1.033× and 7.622× respectively. The 95% intervals against
+Lust include parity on five of six operations. Only the unchanged
+build interval lies entirely above parity. Replay with `f27bb8d4`.
+
 Compare the previous [fresh](docs/compiler-set/evidence/native-verification-20261227/direct-cold-60c15574.json)
 and [warm](docs/compiler-set/evidence/native-verification-20261227/direct-warm-60c15574.json) runs on the same shared Linux x86-64 host.
 Load varies across runs, so these measurements cannot isolate the
@@ -215,6 +223,16 @@ under verification. The corresponding rustc medians were 860.51 ms,
 418.39 ms and 57.33 ms. The direct speedups above do not carry over
 to a fresh or edited Cargo build of this verified workspace. This run
 also includes other compiler changes and cannot isolate archive cost.
+
+The [f27bb8d4 Cargo run](docs/compiler-set/evidence/native-verification-20261229/verified-cargo-f27bb8d4.json)
+took longer than stock Rust in all three phases on this shared host.
+Each cell gives the median of six runs in milliseconds.
+
+| Phase | Lustr | Lustr with verification | Stock Rust |
+| --- | ---: | ---: | ---: |
+| Fresh | 1,655.31 | 1,895.41 | 767.93 |
+| Edited provider | 727.06 | 856.51 | 410.05 |
+| Unchanged | 45.37 | 38.75 | 25.60 |
 
 A [separate SDK loader experiment](docs/compiler-set/evidence/native-verification-20261231/sdk-loader.md)
 compared 90 pairs across three runs. Streaming the bound metadata
